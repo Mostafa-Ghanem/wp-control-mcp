@@ -9,6 +9,7 @@ final class WPCMCP_Abilities {
 		return array(
 			'grenada-wp-control/wordpress-get-site-info','grenada-wp-control/wordpress-list-pages','grenada-wp-control/wordpress-get-page','grenada-wp-control/wordpress-get-site-health',
 			'grenada-wp-control/wordpress-create-page','grenada-wp-control/wordpress-update-page','grenada-wp-control/wordpress-publish-page',
+			'grenada-wp-control/elementor-get-page-structure','grenada-wp-control/elementor-get-widget-tree','grenada-wp-control/elementor-get-site-settings',
 		);
 	}
 
@@ -26,6 +27,9 @@ final class WPCMCP_Abilities {
 		self::register('grenada-wp-control/wordpress-create-page','Create WordPress Draft Page','Create a new WordPress page as draft only. Publishing is intentionally separated.',WPCMCP_Write_Abilities::create_page_input_schema(),WPCMCP_Page_Support::write_output_schema(),array('WPCMCP_Write_Abilities','create_page'),array('readonly'=>false,'destructive'=>false,'idempotent'=>false));
 		self::register('grenada-wp-control/wordpress-update-page','Update WordPress Page','Update editable page fields without changing publication status. Published pages require explicit live confirmation.',WPCMCP_Write_Abilities::update_page_input_schema(),WPCMCP_Page_Support::write_output_schema(),array('WPCMCP_Write_Abilities','update_page'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
 		self::register('grenada-wp-control/wordpress-publish-page','Publish WordPress Page','Publish one existing page only with explicit confirmation, publish permission, and a fresh modified timestamp.',WPCMCP_Write_Abilities::publish_page_input_schema(),WPCMCP_Page_Support::write_output_schema(),array('WPCMCP_Write_Abilities','publish_page'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-get-page-structure','Get Elementor Page Structure','Return a normalized, redacted Elementor element tree for an editable page without changing content.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Support::page_structure_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_page_structure'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-get-widget-tree','Get Elementor Widget Tree','Return a flattened, redacted widget and atomic-element tree with parent, depth, path, responsive settings, and global references.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Support::widget_tree_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_widget_tree'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-get-site-settings','Get Elementor Site Settings','Return redacted settings from the active Elementor Kit, including responsive keys and global references.',WPCMCP_Read_Abilities::empty_input_schema(),WPCMCP_Elementor_Support::site_settings_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_site_settings'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
 	}
 
 	private static function register($name,$label,$description,$input_schema,$output_schema,$callback,$annotations){

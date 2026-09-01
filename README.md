@@ -2,11 +2,11 @@
 
 Production-oriented WordPress MCP plugin built on the official WordPress MCP Adapter and Abilities API.
 
-## Phase 3
+## Phase 4 — Elementor Read
 
 Endpoint: `/wp-json/wp-control-mcp/mcp`
 
-The server exposes seven typed abilities:
+The server preserves the seven Phase 3 WordPress abilities and adds three read-only Elementor abilities:
 
 - `grenada-wp-control/wordpress-get-site-info`
 - `grenada-wp-control/wordpress-list-pages`
@@ -26,3 +26,12 @@ Safe-write rules:
 - No arbitrary PHP/shell/filesystem/SQL execution tools are exposed.
 
 Authentication is delegated to WordPress (Application Passwords work over HTTPS). The MCP transport also requires an authenticated user with `edit_pages`; publish additionally requires `publish_pages`.
+
+
+### Elementor read-only abilities
+
+- `grenada-wp-control/elementor-get-page-structure`
+- `grenada-wp-control/elementor-get-widget-tree`
+- `grenada-wp-control/elementor-get-site-settings`
+
+Elementor data is normalized and recursively redacted for secret-like setting keys. This phase does not write `_elementor_data`.

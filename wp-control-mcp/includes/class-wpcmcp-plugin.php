@@ -28,11 +28,11 @@ final class WPCMCP_Plugin {
 		}
 
 		$adapter->create_server(
-			'grenada-wp-control-phase3',
+			'grenada-wp-control-phase4-read',
 			'wp-control-mcp',
 			'mcp',
 			'Grenada WP Control',
-			'Safe WordPress control tools for site info, pages, health, and controlled page writes with audit logging.',
+			'Safe WordPress control tools for site info, pages, health, controlled page writes, and read-only Elementor structure inspection.',
 			WPCMCP_VERSION,
 			array( \WP\MCP\Transport\HttpTransport::class ),
 			\WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler::class,
