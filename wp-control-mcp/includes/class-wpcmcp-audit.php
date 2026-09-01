@@ -22,7 +22,7 @@ final class WPCMCP_Audit {
 		);
 	}
 
-	public static function log( $ability_name, $operation_type, $resource_type, $resource_id, $before, $after, $status, $error = '' ) {
+	public static function log( $ability_name, $operation_type, $resource_type, $resource_id, $before, $after, $status, $error = '', $checkpoint_id = 0 ) {
 		$request_id = wp_generate_uuid4();
 		$entry      = array(
 			'id'             => $request_id,
@@ -36,6 +36,7 @@ final class WPCMCP_Audit {
 			'after_hash'     => self::hash_state( $after ),
 			'status'         => sanitize_key( (string) $status ),
 			'error'          => sanitize_text_field( (string) $error ),
+			'checkpoint_id'  => absint( $checkpoint_id ),
 		);
 
 		$post_id = wp_insert_post(
