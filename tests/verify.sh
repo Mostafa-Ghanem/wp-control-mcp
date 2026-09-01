@@ -6,7 +6,7 @@ ACTIVE_FILES=("$PLUGIN/wp-control-mcp.php" "$PLUGIN/includes/class-wpcmcp-abilit
 while IFS= read -r -d '' file; do php -l "$file" >/dev/null; done < <(find "$PLUGIN" -type f -name '*.php' -print0)
 grep -q "Requires at least: 6.9" "$PLUGIN/wp-control-mcp.php"
 grep -q "Requires Plugins: mcp-adapter" "$PLUGIN/wp-control-mcp.php"
-grep -q "0.4.1-phase4-write" "$PLUGIN/wp-control-mcp.php"
+grep -q "0.4.2-phase4-atomic-readfix" "$PLUGIN/wp-control-mcp.php"
 grep -q "HttpTransport::class" "$PLUGIN/includes/class-wpcmcp-plugin.php"
 for ability in wordpress-get-site-info wordpress-list-pages wordpress-get-page wordpress-get-site-health wordpress-create-page wordpress-update-page wordpress-publish-page elementor-get-page-structure elementor-get-widget-tree elementor-get-site-settings elementor-update-widget elementor-regenerate-css elementor-clear-cache; do grep -q "grenada-wp-control/$ability" "$PLUGIN/includes/class-wpcmcp-abilities.php"; done
 ability_count="$(grep -o "grenada-wp-control/[a-z-]*" "$PLUGIN/includes/class-wpcmcp-abilities.php" | sort -u | wc -l | tr -d ' ')"
@@ -18,6 +18,8 @@ grep -q "WPCMCP_Elementor_Checkpoint::create" "$PLUGIN/includes/class-wpcmcp-ele
 grep -q "WPCMCP_Elementor_Checkpoint::restore" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "document->save" "$PLUGIN/includes/class-wpcmcp-elementor-checkpoint.php"
 grep -q "document->save" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
+grep -q "elementor/get-page-structure" "$PLUGIN/includes/class-wpcmcp-elementor-support.php"
+grep -q "wp_get_ability" "$PLUGIN/includes/class-wpcmcp-elementor-support.php"
 grep -q "checkpoint_id" "$PLUGIN/includes/class-wpcmcp-audit.php"
 if grep -nE "update_post_meta\\s*\\([^,]+,[[:space:]]*['_\"]_elementor_data" "${ACTIVE_FILES[@]}"; then echo "Direct Elementor data write found" >&2; exit 1; fi
 if grep -nE '\b(eval|shell_exec|exec|passthru|system)\s*\(' "${ACTIVE_FILES[@]}"; then echo "Forbidden arbitrary execution primitive found" >&2; exit 1; fi

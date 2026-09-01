@@ -8,24 +8,50 @@ final class WPCMCP_Elementor_Support {
 	public static function load_elementor_page( $input ) {
 		$page = WPCMCP_Page_Support::load_editable_page( $input );
 		if ( is_wp_error( $page ) ) { return $page; }
-		if ( ! metadata_exists( 'post', $page->ID, '_elementor_data' ) ) {
-			return new WP_Error( 'wpcmcp_not_elementor_page', __( 'This page does not contain Elementor editor data.', 'wp-control-mcp' ), array( 'status' => 404 ) );
+		$document = self::get_document( $page->ID );
+		if ( is_wp_error( $document ) ) { return $document; }
+		if ( method_exists( $document, 'is_built_with_elementor' ) && ! $document->is_built_with_elementor() ) {
+			return new WP_Error( 'wpcmcp_not_elementor_page', __( 'This page is not built with Elementor.', 'wp-control-mcp' ), array( 'status' => 404 ) );
 		}
 		return $page;
 	}
 
+	public static function get_document( $page_id ) {
+		if ( ! class_exists( '\\Elementor\\Plugin' ) || ! isset( \Elementor\Plugin::$instance->documents ) ) {
+			return new WP_Error( 'wpcmcp_elementor_unavailable', __( 'Elementor runtime is unavailable.', 'wp-control-mcp' ), array( 'status' => 503 ) );
+		}
+		$document = \Elementor\Plugin::$instance->documents->get( absint( $page_id ) );
+		if ( ! $document ) {
+			return new WP_Error( 'wpcmcp_elementor_document_not_found', __( 'Elementor document not found.', 'wp-control-mcp' ), array( 'status' => 404 ) );
+		}
+		if ( method_exists( $document, 'is_editable_by_current_user' ) && ! $document->is_editable_by_current_user() ) {
+			return new WP_Error( 'wpcmcp_elementor_document_forbidden', __( 'The Elementor document is not editable by the current user.', 'wp-control-mcp' ), array( 'status' => 403 ) );
+		}
+		return $document;
+	}
+
+	public static function execute_elementor_ability( $ability_name, $input ) {
+		if ( ! function_exists( 'wp_get_ability' ) ) {
+			return new WP_Error( 'wpcmcp_abilities_unavailable', __( 'WordPress Abilities API is unavailable.', 'wp-control-mcp' ), array( 'status' => 503 ) );
+		}
+		$ability = wp_get_ability( (string) $ability_name );
+		if ( ! $ability ) {
+			return new WP_Error( 'wpcmcp_elementor_ability_unavailable', sprintf( __( 'Required Elementor ability is unavailable: %s', 'wp-control-mcp' ), sanitize_text_field( (string) $ability_name ) ), array( 'status' => 503 ) );
+		}
+		$result = $ability->execute( is_array( $input ) ? $input : array() );
+		return $result;
+	}
+
 	public static function get_raw_data( $page_id ) {
-		$raw = get_post_meta( $page_id, '_elementor_data', true );
-		if ( is_array( $raw ) ) { return $raw; }
-		if ( ! is_string( $raw ) || '' === trim( $raw ) ) { return array(); }
-		$data = json_decode( $raw, true );
-		if ( JSON_ERROR_NONE !== json_last_error() || ! is_array( $data ) ) {
-			$data = json_decode( wp_unslash( $raw ), true );
+		$result = self::execute_elementor_ability( 'elementor/get-page-structure', array( 'post_id' => absint( $page_id ) ) );
+		if ( ! is_wp_error( $result ) && is_array( $result ) && isset( $result['elements'] ) && is_array( $result['elements'] ) ) {
+			return $result['elements'];
 		}
-		if ( JSON_ERROR_NONE !== json_last_error() || ! is_array( $data ) ) {
-			return new WP_Error( 'wpcmcp_elementor_json_invalid', __( 'Elementor data is not valid JSON.', 'wp-control-mcp' ), array( 'status' => 500 ) );
-		}
-		return $data;
+		if ( is_wp_error( $result ) && 'wpcmcp_elementor_ability_unavailable' !== $result->get_error_code() ) { return $result; }
+		$document = self::get_document( $page_id );
+		if ( is_wp_error( $document ) ) { return $document; }
+		$elements = $document->get_elements_data();
+		return is_array( $elements ) ? $elements : array();
 	}
 
 	public static function normalize_nodes( $nodes, $parent_id = '', $depth = 0, $path = '' ) {
@@ -36,6 +62,8 @@ final class WPCMCP_Elementor_Support {
 			$id          = isset( $node['id'] ) ? sanitize_text_field( (string) $node['id'] ) : '';
 			$el_type     = isset( $node['elType'] ) ? sanitize_key( (string) $node['elType'] ) : '';
 			$widget_type = isset( $node['widgetType'] ) ? sanitize_key( (string) $node['widgetType'] ) : '';
+			$version     = isset( $node['version'] ) ? sanitize_text_field( (string) $node['version'] ) : '';
+			$title       = isset( $node['title'] ) ? sanitize_text_field( (string) $node['title'] ) : '';
 			$settings    = isset( $node['settings'] ) && is_array( $node['settings'] ) ? self::redact_value( $node['settings'] ) : array();
 			$node_path   = '' === $path ? (string) $index : $path . '.' . $index;
 			$children    = isset( $node['elements'] ) && is_array( $node['elements'] ) ? self::normalize_nodes( $node['elements'], $id, $depth + 1, $node_path ) : array();
@@ -43,6 +71,8 @@ final class WPCMCP_Elementor_Support {
 				'id'              => $id,
 				'el_type'         => $el_type,
 				'widget_type'     => $widget_type,
+				'version'         => $version,
+				'title'           => $title,
 				'is_inner'        => ! empty( $node['isInner'] ),
 				'parent_id'       => (string) $parent_id,
 				'depth'           => (int) $depth,
@@ -70,6 +100,8 @@ final class WPCMCP_Elementor_Support {
 					'id'              => (string) $node['id'],
 					'el_type'         => (string) $node['el_type'],
 					'widget_type'     => (string) $node['widget_type'],
+					'version'         => isset( $node['version'] ) ? (string) $node['version'] : '',
+					'title'           => isset( $node['title'] ) ? (string) $node['title'] : '',
 					'parent_id'       => (string) $node['parent_id'],
 					'depth'           => (int) $node['depth'],
 					'path'            => (string) $node['path'],
