@@ -1,45 +1,35 @@
-=== WP Control MCP ===
+=== Grenada WP Control ===
 Contributors: mostafa-ghanem
-Tags: mcp, ai, abilities, elementor, automation, audit
 Requires at least: 6.9
 Requires PHP: 7.4
-Stable tag: 0.1.0
+Stable tag: 0.2.0-phase1
 License: GPLv2 or later
 
-Secure MCP-ready WordPress control abilities with audit logging, snapshots, rollback and targeted Elementor editing.
+Minimal read-only WordPress MCP control plane built on the official WordPress MCP Adapter.
 
 == Description ==
 
-WP Control MCP registers production-oriented WordPress Abilities and exposes them through the official WordPress MCP Adapter.
+Phase 1 exposes exactly four read-only abilities:
 
-Phase 1 abilities:
-* health-check
-* list-content
-* get-content
-* update-content
-* get-elementor-tree
-* update-elementor-settings
-* list-snapshots
-* restore-snapshot
-* list-audit-log
+* Get site info
+* List pages
+* Get page
+* Get site health
 
-Write operations automatically create safety snapshots and log an audit event.
-
-== Requirements ==
-
-* WordPress 6.9+
-* PHP 7.4+
-* Official WordPress MCP Adapter plugin
-* HTTPS strongly recommended
+Requires the official mcp-adapter plugin and native WordPress authentication.
 
 == Installation ==
 
-1. Install and activate the official MCP Adapter plugin.
-2. Upload and activate WP Control MCP.
-3. Open Tools > WP Control MCP.
-4. Generate a token for a dedicated service user.
-5. Configure your MCP client to use the displayed custom endpoint `/wp-json/wp-control-mcp/mcp` and Bearer token.
+1. Install and activate official WordPress mcp-adapter 0.6.1+.
+2. Install and activate Grenada WP Control.
+3. Create a dedicated WordPress service user with edit_pages.
+4. Create an Application Password for that service user.
+5. Test /wp-json/wp-control-mcp/mcp using the MCP initialize/session flow.
 
-== Security ==
+== Changelog ==
 
-The plugin never provides arbitrary PHP eval, arbitrary shell execution, or unrestricted filesystem tools. Its Bearer token is accepted only on /wp-json/mcp/* and /wp-json/wp-control/* routes.
+= 0.2.0-phase1 =
+* Rebuilt Phase 1 as four read-only, typed WordPress Abilities.
+* Uses official HttpTransport custom MCP server.
+* Uses native WordPress authentication.
+* Removes Phase 2+ write, Elementor-write, snapshot, audit, and custom token behavior from the active Phase 1 package.

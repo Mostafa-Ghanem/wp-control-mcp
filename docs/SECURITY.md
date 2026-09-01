@@ -1,7 +1,14 @@
-# Security model
+# Security model — Phase 1
 
-Token authentication is scoped only to WP Control routes (`wp-control-mcp` and `wp-control/v1`), including sites using a custom REST prefix or `?rest_route=`. Tokens map to one WordPress user and normal WordPress capabilities plus per-object checks still apply.
+Phase 1 is intentionally read-only.
 
-Every supported write creates a snapshot before mutation. Elementor writes use SHA-256 optimistic concurrency; content writes can use `post_modified_gmt`. Restore creates a new pre-restore snapshot. Audit logs store action metadata and payload hashes rather than raw mutation payloads.
+- Authentication is native WordPress authentication. For remote HTTPS use, use a dedicated service user's Application Password.
+- The MCP transport requires an authenticated user with `edit_pages`.
+- Every ability also requires `edit_pages`; `wordpress-get-page` additionally checks `edit_post` for the requested page.
+- No normal WordPress password is stored by this plugin.
+- No API token, secret, or credential is stored by this plugin.
+- No write operation, raw SQL, arbitrary PHP, shell execution, or unrestricted filesystem operation is exposed.
+- The MCP server is a custom server containing exactly four explicit read-only ability-backed tools.
+- Cloudflare is not required for Phase 1 and must not contain WordPress business logic.
 
-Phase 1 deliberately excludes arbitrary PHP evaluation, arbitrary shell commands, raw SQL execution, and unrestricted filesystem writes. Use HTTPS and a dedicated least-privilege service user.
+Later write phases must add audit logging, checkpoints, validation, and rollback before write abilities are enabled.

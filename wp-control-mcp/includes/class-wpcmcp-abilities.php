@@ -3,7 +3,16 @@
 defined( 'ABSPATH' ) || exit;
 
 final class WPCMCP_Abilities {
-	const CATEGORY = 'wp-control';
+	const CATEGORY = 'grenada-wp-control';
+
+	public static function tool_names() {
+		return array(
+			'grenada-wp-control/wordpress-get-site-info',
+			'grenada-wp-control/wordpress-list-pages',
+			'grenada-wp-control/wordpress-get-page',
+			'grenada-wp-control/wordpress-get-site-health',
+		);
+	}
 
 	public static function register_category() {
 		if ( ! function_exists( 'wp_register_ability_category' ) ) {
@@ -12,8 +21,8 @@ final class WPCMCP_Abilities {
 		wp_register_ability_category(
 			self::CATEGORY,
 			array(
-				'label'       => __( 'WP Control', 'wp-control-mcp' ),
-				'description' => __( 'Secure site management, auditing, snapshots and Elementor controls.', 'wp-control-mcp' ),
+				'label'       => __( 'Grenada WP Control', 'wp-control-mcp' ),
+				'description' => __( 'Read-only WordPress site, page, and health abilities exposed through MCP.', 'wp-control-mcp' ),
 			)
 		);
 	}
@@ -22,308 +31,137 @@ final class WPCMCP_Abilities {
 		if ( ! function_exists( 'wp_register_ability' ) ) {
 			return;
 		}
-
-		self::register( 'wp-control/health-check', 'Health Check', 'Inspect WordPress, MCP Adapter, Elementor and runtime readiness.', array(), array( __CLASS__, 'health_check' ), 'manage_options', true, true );
-		self::register( 'wp-control/list-content', 'List Content', 'List editable WordPress content with IDs, titles, statuses and modification timestamps.', self::schema_list_content(), array( __CLASS__, 'list_content' ), 'edit_posts', true, true );
-		self::register( 'wp-control/get-content', 'Get Content', 'Read a WordPress post or page including raw editable content.', self::schema_post_id(), array( __CLASS__, 'get_content' ), 'edit_posts', true, true );
-		self::register( 'wp-control/update-content', 'Update Content', 'Safely update selected post fields after creating an automatic rollback snapshot.', self::schema_update_content(), array( __CLASS__, 'update_content' ), 'edit_posts', false, false );
-		self::register( 'wp-control/get-elementor-tree', 'Get Elementor Tree', 'Read Elementor JSON document data and checksum for safe targeted edits.', self::schema_post_id(), array( __CLASS__, 'get_elementor_tree' ), 'edit_posts', true, true );
-		self::register( 'wp-control/update-elementor-settings', 'Update Elementor Element Settings', 'Update settings on one Elementor element by ID with automatic snapshot and checksum conflict protection.', self::schema_update_elementor(), array( __CLASS__, 'update_elementor_settings' ), 'edit_posts', false, false );
-		self::register( 'wp-control/list-snapshots', 'List Snapshots', 'List safety snapshots for a WordPress post or page.', self::schema_list_snapshots(), array( __CLASS__, 'list_snapshots' ), 'edit_posts', true, true );
-		self::register( 'wp-control/restore-snapshot', 'Restore Snapshot', 'Restore a previous safety snapshot while creating a pre-restore snapshot first.', self::schema_restore_snapshot(), array( __CLASS__, 'restore_snapshot' ), 'edit_posts', false, false );
-		self::register( 'wp-control/list-audit-log', 'List Audit Log', 'Read recent WP Control MCP audit events.', self::schema_audit(), array( __CLASS__, 'list_audit' ), 'manage_options', true, true );
+		self::register( 'grenada-wp-control/wordpress-get-site-info', 'Get WordPress Site Info', 'Return safe site identity and runtime version information.', self::empty_input_schema(), self::site_info_output_schema(), array( __CLASS__, 'get_site_info' ) );
+		self::register( 'grenada-wp-control/wordpress-list-pages', 'List WordPress Pages', 'List pages the authenticated service user is allowed to edit, with pagination and optional search/status filters.', self::list_pages_input_schema(), self::list_pages_output_schema(), array( __CLASS__, 'list_pages' ) );
+		self::register( 'grenada-wp-control/wordpress-get-page', 'Get WordPress Page', 'Return raw editable data for one WordPress page after a per-page capability check.', self::get_page_input_schema(), self::page_output_schema(), array( __CLASS__, 'get_page' ) );
+		self::register( 'grenada-wp-control/wordpress-get-site-health', 'Get WordPress Site Health', 'Return safe MCP readiness and WordPress runtime diagnostics without changing the site.', self::empty_input_schema(), self::site_health_output_schema(), array( __CLASS__, 'get_site_health' ) );
 	}
 
-	private static function register( $name, $label, $description, $input_schema, $callback, $capability, $readonly, $idempotent ) {
-		$args = array(
-			'label'               => __( $label, 'wp-control-mcp' ),
-			'description'         => __( $description, 'wp-control-mcp' ),
-			'category'            => self::CATEGORY,
-			'input_schema'        => self::object_schema( $input_schema ),
-			'output_schema'       => array( 'type' => 'object', 'additionalProperties' => true ),
-			'execute_callback'    => $callback,
-			'permission_callback' => function () use ( $capability ) {
-				return current_user_can( $capability );
-			},
-			'meta'                => array(
-				'mcp'         => array( 'public' => true ),
-				'annotations' => array(
-					'readonly'    => (bool) $readonly,
-					'destructive' => ! $readonly,
-					'idempotent'  => (bool) $idempotent,
+	private static function register( $name, $label, $description, $input_schema, $output_schema, $callback ) {
+		wp_register_ability(
+			$name,
+			array(
+				'label'               => __( $label, 'wp-control-mcp' ),
+				'description'         => __( $description, 'wp-control-mcp' ),
+				'category'            => self::CATEGORY,
+				'input_schema'        => $input_schema,
+				'output_schema'       => $output_schema,
+				'execute_callback'    => $callback,
+				'permission_callback' => static function () { return current_user_can( 'edit_pages' ); },
+				'meta'                => array(
+					'public'      => true,
+					'mcp'         => array( 'public' => true ),
+					'annotations' => array( 'readonly' => true, 'destructive' => false, 'idempotent' => true ),
 				),
-			),
+			)
 		);
-		wp_register_ability( $name, $args );
 	}
 
-	public static function health_check() {
-		return self::health_data();
-	}
-
-	public static function health_data() {
-		global $wpdb;
+	public static function get_site_info() {
 		return array(
-			'plugin_version'       => WPCMCP_VERSION,
-			'wordpress_version'    => get_bloginfo( 'version' ),
-			'php_version'          => PHP_VERSION,
-			'database_version'     => $wpdb->db_version(),
-			'https'                => is_ssl(),
-			'rest_url'             => rest_url(),
-			'mcp_endpoint'         => rest_url( 'wp-control-mcp/mcp' ),
-			'mcp_default_endpoint' => rest_url( 'mcp/mcp-adapter-default-server' ),
-			'mcp_adapter_loaded'   => class_exists( '\\WP\\MCP\\Core\\McpAdapter' ),
-			'abilities_available'  => function_exists( 'wp_register_ability' ),
-			'elementor_active'     => WPCMCP_Elementor::is_active(),
-			'api_token'            => WPCMCP_Auth::token_info(),
-			'permalink_structure'  => get_option( 'permalink_structure' ),
-			'wp_debug'             => defined( 'WP_DEBUG' ) && WP_DEBUG,
-			'disable_wp_cron'      => defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON,
-			'memory_limit'         => ini_get( 'memory_limit' ),
-			'max_execution_time'   => ini_get( 'max_execution_time' ),
+			'site_name'         => (string) get_bloginfo( 'name' ),
+			'site_description'  => (string) get_bloginfo( 'description' ),
+			'site_url'          => (string) site_url( '/' ),
+			'home_url'          => (string) home_url( '/' ),
+			'wordpress_version' => (string) get_bloginfo( 'version' ),
+			'php_version'       => (string) PHP_VERSION,
+			'language'          => (string) get_locale(),
+			'timezone'          => (string) wp_timezone_string(),
+			'is_multisite'      => is_multisite(),
+			'https'             => is_ssl(),
+			'show_on_front'     => (string) get_option( 'show_on_front', 'posts' ),
+			'front_page_id'     => (int) get_option( 'page_on_front', 0 ),
 		);
 	}
 
-	public static function list_content( $input ) {
-		$post_type = isset( $input['post_type'] ) ? sanitize_key( $input['post_type'] ) : 'page';
-		$limit     = isset( $input['limit'] ) ? max( 1, min( 100, absint( $input['limit'] ) ) ) : 20;
-		$search    = isset( $input['search'] ) ? sanitize_text_field( $input['search'] ) : '';
-		$type_obj  = get_post_type_object( $post_type );
-		if ( ! $type_obj || ! current_user_can( $type_obj->cap->edit_posts ) ) {
-			return new WP_Error( 'wpcmcp_forbidden_post_type', __( 'You cannot access this post type.', 'wp-control-mcp' ) );
-		}
+	public static function list_pages( $input = array() ) {
+		$input    = is_array( $input ) ? $input : array();
+		$page     = isset( $input['page'] ) ? max( 1, absint( $input['page'] ) ) : 1;
+		$per_page = isset( $input['per_page'] ) ? max( 1, min( 100, absint( $input['per_page'] ) ) ) : 20;
+		$search   = isset( $input['search'] ) ? sanitize_text_field( $input['search'] ) : '';
+		$status   = isset( $input['status'] ) ? sanitize_key( $input['status'] ) : 'any';
+		$orderby  = isset( $input['orderby'] ) ? sanitize_key( $input['orderby'] ) : 'modified';
+		$order    = isset( $input['order'] ) ? strtoupper( sanitize_key( $input['order'] ) ) : 'DESC';
+		if ( ! in_array( $status, array( 'any', 'publish', 'draft', 'pending', 'private', 'future' ), true ) ) { $status = 'any'; }
+		if ( ! in_array( $orderby, array( 'modified', 'date', 'title', 'id' ), true ) ) { $orderby = 'modified'; }
+		if ( ! in_array( $order, array( 'ASC', 'DESC' ), true ) ) { $order = 'DESC'; }
 
 		$query = new WP_Query(
 			array(
-				'post_type'      => $post_type,
-				'post_status'    => array( 'publish', 'draft', 'pending', 'private', 'future' ),
-				'posts_per_page' => $limit,
-				's'              => $search,
-				'orderby'        => 'modified',
-				'order'          => 'DESC',
-				'no_found_rows'  => false,
+				'post_type' => 'page', 'post_status' => $status, 'posts_per_page' => $per_page,
+				'paged' => $page, 's' => $search, 'orderby' => $orderby, 'order' => $order,
+				'perm' => 'editable', 'ignore_sticky_posts' => true, 'no_found_rows' => false,
 			)
 		);
 		$items = array();
 		foreach ( $query->posts as $post ) {
-			if ( ! current_user_can( 'edit_post', $post->ID ) ) {
-				continue;
-			}
-			$items[] = array(
-				'id'                => (int) $post->ID,
-				'post_type'         => $post->post_type,
-				'title'             => get_the_title( $post ),
-				'status'            => $post->post_status,
-				'slug'              => $post->post_name,
-				'modified_gmt'      => $post->post_modified_gmt,
-				'permalink'         => get_permalink( $post ),
-				'elementor_enabled' => metadata_exists( 'post', $post->ID, '_elementor_data' ),
-			);
+			if ( current_user_can( 'edit_post', $post->ID ) ) { $items[] = self::page_summary( $post ); }
 		}
-		return array( 'items' => $items, 'total' => (int) $query->found_posts );
+		return array( 'items' => $items, 'total' => (int) $query->found_posts, 'total_pages' => (int) $query->max_num_pages, 'page' => $page, 'per_page' => $per_page );
 	}
 
-	public static function get_content( $input ) {
-		$post_id = absint( $input['post_id'] );
-		$post    = get_post( $post_id );
-		if ( ! $post ) {
-			return new WP_Error( 'wpcmcp_post_not_found', __( 'Content not found.', 'wp-control-mcp' ) );
-		}
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this content.', 'wp-control-mcp' ) );
-		}
+	public static function get_page( $input = array() ) {
+		$input   = is_array( $input ) ? $input : array();
+		$page_id = isset( $input['page_id'] ) ? absint( $input['page_id'] ) : 0;
+		$post    = $page_id ? get_post( $page_id ) : null;
+		if ( ! $post || 'page' !== $post->post_type ) { return new WP_Error( 'wpcmcp_page_not_found', __( 'Page not found.', 'wp-control-mcp' ), array( 'status' => 404 ) ); }
+		if ( ! current_user_can( 'edit_post', $page_id ) ) { return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot access this page.', 'wp-control-mcp' ), array( 'status' => 403 ) ); }
 		return array(
-			'id'                => $post_id,
-			'post_type'         => $post->post_type,
-			'title'             => $post->post_title,
-			'content'           => $post->post_content,
-			'excerpt'           => $post->post_excerpt,
-			'status'            => $post->post_status,
-			'slug'              => $post->post_name,
-			'modified_gmt'      => $post->post_modified_gmt,
-			'permalink'         => get_permalink( $post_id ),
-			'elementor_enabled' => metadata_exists( 'post', $post_id, '_elementor_data' ),
+			'id' => (int) $post->ID, 'title' => (string) $post->post_title, 'content' => (string) $post->post_content,
+			'excerpt' => (string) $post->post_excerpt, 'status' => (string) $post->post_status, 'slug' => (string) $post->post_name,
+			'modified_gmt' => (string) $post->post_modified_gmt, 'date_gmt' => (string) $post->post_date_gmt,
+			'permalink' => (string) get_permalink( $post ), 'parent_id' => (int) $post->post_parent, 'author_id' => (int) $post->post_author,
+			'template' => (string) get_page_template_slug( $post ), 'featured_media_id' => (int) get_post_thumbnail_id( $post ),
+			'elementor_enabled' => metadata_exists( 'post', $post->ID, '_elementor_data' ),
 		);
 	}
 
-	public static function update_content( $input ) {
-		$post_id = absint( $input['post_id'] );
-		$post    = get_post( $post_id );
-		if ( ! $post ) {
-			return new WP_Error( 'wpcmcp_post_not_found', __( 'Content not found.', 'wp-control-mcp' ) );
-		}
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this content.', 'wp-control-mcp' ) );
-		}
-		if ( ! empty( $input['expected_modified_gmt'] ) && $post->post_modified_gmt !== $input['expected_modified_gmt'] ) {
-			return new WP_Error( 'wpcmcp_conflict', __( 'Content changed since it was read. Fetch it again before updating.', 'wp-control-mcp' ), array( 'status' => 409 ) );
-		}
-
-		$allowed = array(
-			'title'   => 'post_title',
-			'content' => 'post_content',
-			'excerpt' => 'post_excerpt',
-			'status'  => 'post_status',
-			'slug'    => 'post_name',
-		);
-		$update = array( 'ID' => $post_id );
-		foreach ( $allowed as $input_key => $post_key ) {
-			if ( array_key_exists( $input_key, $input ) ) {
-				$update[ $post_key ] = $input[ $input_key ];
-			}
-		}
-		if ( 1 === count( $update ) ) {
-			return new WP_Error( 'wpcmcp_no_changes', __( 'No editable fields were provided.', 'wp-control-mcp' ) );
-		}
-		if ( isset( $update['post_status'] ) && 'publish' === $update['post_status'] ) {
-			$type_obj = get_post_type_object( $post->post_type );
-			if ( ! $type_obj || ! current_user_can( $type_obj->cap->publish_posts ) ) {
-				return new WP_Error( 'wpcmcp_cannot_publish', __( 'You cannot publish this content type.', 'wp-control-mcp' ) );
-			}
-		}
-
-		$snapshot_id = WPCMCP_Snapshots::create_post_snapshot( $post_id, 'before update-content' );
-		if ( is_wp_error( $snapshot_id ) ) {
-			return $snapshot_id;
-		}
-
-		$result = wp_update_post( wp_slash( $update ), true );
-		if ( is_wp_error( $result ) ) {
-			WPCMCP_Audit::log( 'wp-control/update-content', 'update', 'failed', array( 'object_type' => 'post', 'object_id' => $post_id, 'snapshot_id' => $snapshot_id, 'summary' => $result->get_error_message(), 'payload' => $update ) );
-			return $result;
-		}
-		$updated = get_post( $post_id );
-		WPCMCP_Audit::log( 'wp-control/update-content', 'update', 'success', array( 'object_type' => 'post', 'object_id' => $post_id, 'snapshot_id' => $snapshot_id, 'summary' => 'Content updated', 'payload' => $update ) );
-
+	public static function get_site_health() {
+		global $wpdb;
+		$mcp_adapter_loaded = class_exists( '\\WP\\MCP\\Core\\McpAdapter' );
+		$http_transport = class_exists( '\\WP\\MCP\\Transport\\HttpTransport' );
+		$abilities_api = function_exists( 'wp_register_ability' );
+		$https = is_ssl();
 		return array(
-			'updated'      => true,
-			'post_id'      => $post_id,
-			'snapshot_id'  => $snapshot_id,
-			'modified_gmt' => $updated ? $updated->post_modified_gmt : null,
-			'permalink'    => get_permalink( $post_id ),
+			'status' => ( $mcp_adapter_loaded && $http_transport && $abilities_api && $https ) ? 'ready' : 'degraded',
+			'plugin_version' => WPCMCP_VERSION, 'wordpress_version' => (string) get_bloginfo( 'version' ), 'php_version' => (string) PHP_VERSION,
+			'database_version' => (string) $wpdb->db_version(), 'https' => $https, 'rest_url' => (string) rest_url(),
+			'mcp_endpoint' => (string) rest_url( 'wp-control-mcp/mcp' ), 'abilities_api_available' => $abilities_api,
+			'mcp_adapter_loaded' => $mcp_adapter_loaded, 'mcp_adapter_version' => self::plugin_version_by_directory( 'mcp-adapter' ),
+			'http_transport_available' => $http_transport, 'elementor_active' => defined( 'ELEMENTOR_VERSION' ),
+			'elementor_version' => defined( 'ELEMENTOR_VERSION' ) ? (string) ELEMENTOR_VERSION : '',
+			'elementor_pro_active' => defined( 'ELEMENTOR_PRO_VERSION' ), 'elementor_pro_version' => defined( 'ELEMENTOR_PRO_VERSION' ) ? (string) ELEMENTOR_PRO_VERSION : '',
+			'wp_debug' => defined( 'WP_DEBUG' ) && WP_DEBUG, 'wp_debug_display' => defined( 'WP_DEBUG_DISPLAY' ) && WP_DEBUG_DISPLAY,
+			'environment_type' => function_exists( 'wp_get_environment_type' ) ? (string) wp_get_environment_type() : 'production',
+			'memory_limit' => (string) ini_get( 'memory_limit' ), 'max_execution_time' => (string) ini_get( 'max_execution_time' ),
+			'permalink_structure' => (string) get_option( 'permalink_structure', '' ), 'external_object_cache' => wp_using_ext_object_cache(),
+			'wp_cron_disabled' => defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON,
 		);
 	}
 
-	public static function get_elementor_tree( $input ) {
-		$post_id = absint( $input['post_id'] );
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this content.', 'wp-control-mcp' ) );
-		}
-		$doc = WPCMCP_Elementor::get_document_data( $post_id );
-		if ( is_wp_error( $doc ) ) {
-			return $doc;
-		}
-		return array( 'post_id' => $post_id, 'checksum' => $doc['checksum'], 'elements' => $doc['data'] );
+	private static function page_summary( $post ) {
+		return array( 'id' => (int) $post->ID, 'title' => (string) $post->post_title, 'status' => (string) $post->post_status, 'slug' => (string) $post->post_name, 'modified_gmt' => (string) $post->post_modified_gmt, 'permalink' => (string) get_permalink( $post ), 'parent_id' => (int) $post->post_parent, 'elementor_enabled' => metadata_exists( 'post', $post->ID, '_elementor_data' ) );
 	}
 
-	public static function update_elementor_settings( $input ) {
-		$post_id = absint( $input['post_id'] );
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this content.', 'wp-control-mcp' ) );
+	private static function plugin_version_by_directory( $directory ) {
+		if ( ! function_exists( 'get_plugins' ) ) { require_once ABSPATH . 'wp-admin/includes/plugin.php'; }
+		foreach ( get_plugins() as $plugin_file => $data ) {
+			if ( 0 === strpos( $plugin_file, trailingslashit( $directory ) ) ) { return isset( $data['Version'] ) ? (string) $data['Version'] : ''; }
 		}
-		$snapshot_id = WPCMCP_Snapshots::create_post_snapshot( $post_id, 'before update-elementor-settings' );
-		if ( is_wp_error( $snapshot_id ) ) {
-			return $snapshot_id;
-		}
-		$result = WPCMCP_Elementor::update_element_settings(
-			$post_id,
-			$input['element_id'],
-			$input['settings'],
-			isset( $input['mode'] ) ? $input['mode'] : 'merge',
-			isset( $input['expected_checksum'] ) ? $input['expected_checksum'] : ''
-		);
-		if ( is_wp_error( $result ) ) {
-			WPCMCP_Audit::log( 'wp-control/update-elementor-settings', 'update', 'failed', array( 'object_type' => 'post', 'object_id' => $post_id, 'snapshot_id' => $snapshot_id, 'summary' => $result->get_error_message(), 'payload' => $input ) );
-			return $result;
-		}
-		$result['snapshot_id'] = $snapshot_id;
-		WPCMCP_Audit::log( 'wp-control/update-elementor-settings', 'update', 'success', array( 'object_type' => 'post', 'object_id' => $post_id, 'snapshot_id' => $snapshot_id, 'summary' => 'Elementor element settings updated', 'payload' => array( 'element_id' => $input['element_id'], 'settings' => $input['settings'] ) ) );
-		return $result;
+		return '';
 	}
 
-	public static function list_snapshots( $input ) {
-		$post_id = absint( $input['post_id'] );
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot access snapshots for this content.', 'wp-control-mcp' ) );
-		}
-		$limit = isset( $input['limit'] ) ? $input['limit'] : 20;
-		return array( 'items' => WPCMCP_Snapshots::list_for_post( $post_id, $limit ) );
-	}
-
-	public static function restore_snapshot( $input ) {
-		$result = WPCMCP_Snapshots::restore( absint( $input['snapshot_id'] ) );
-		if ( is_wp_error( $result ) ) {
-			WPCMCP_Audit::log( 'wp-control/restore-snapshot', 'restore', 'failed', array( 'summary' => $result->get_error_message(), 'payload' => $input ) );
-			return $result;
-		}
-		WPCMCP_Audit::log( 'wp-control/restore-snapshot', 'restore', 'success', array( 'object_type' => 'post', 'object_id' => $result['post_id'], 'snapshot_id' => absint( $input['snapshot_id'] ), 'summary' => 'Snapshot restored', 'payload' => $input ) );
-		return $result;
-	}
-
-	public static function list_audit( $input ) {
-		$limit  = isset( $input['limit'] ) ? $input['limit'] : 50;
-		$offset = isset( $input['offset'] ) ? $input['offset'] : 0;
-		return array( 'items' => WPCMCP_Audit::list_entries( $limit, $offset ) );
-	}
-
-	private static function object_schema( $properties ) {
-		$required = array();
-		foreach ( $properties as $name => $schema ) {
-			if ( ! empty( $schema['x-required'] ) ) {
-				$required[] = $name;
-				unset( $properties[ $name ]['x-required'] );
-			}
-		}
-		$schema = array( 'type' => 'object', 'properties' => $properties, 'additionalProperties' => false );
-		if ( $required ) {
-			$schema['required'] = $required;
-		}
-		return $schema;
-	}
-
-	private static function schema_post_id() {
-		return array( 'post_id' => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ) );
-	}
-	private static function schema_list_content() {
-		return array(
-			'post_type' => array( 'type' => 'string', 'default' => 'page' ),
-			'limit'     => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 20 ),
-			'search'    => array( 'type' => 'string', 'default' => '' ),
-		);
-	}
-	private static function schema_update_content() {
-		return array(
-			'post_id'               => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ),
-			'title'                 => array( 'type' => 'string' ),
-			'content'               => array( 'type' => 'string' ),
-			'excerpt'               => array( 'type' => 'string' ),
-			'status'                => array( 'type' => 'string', 'enum' => array( 'draft', 'pending', 'private', 'publish', 'future' ) ),
-			'slug'                  => array( 'type' => 'string' ),
-			'expected_modified_gmt' => array( 'type' => 'string' ),
-		);
-	}
-	private static function schema_update_elementor() {
-		return array(
-			'post_id'           => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ),
-			'element_id'        => array( 'type' => 'string', 'minLength' => 1, 'x-required' => true ),
-			'settings'          => array( 'type' => 'object', 'additionalProperties' => true, 'x-required' => true ),
-			'mode'              => array( 'type' => 'string', 'enum' => array( 'merge', 'replace' ), 'default' => 'merge' ),
-			'expected_checksum' => array( 'type' => 'string', 'minLength' => 64, 'maxLength' => 64 ),
-		);
-	}
-	private static function schema_list_snapshots() {
-		return array(
-			'post_id' => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ),
-			'limit'   => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 20 ),
-		);
-	}
-	private static function schema_restore_snapshot() {
-		return array( 'snapshot_id' => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ) );
-	}
-	private static function schema_audit() {
-		return array(
-			'limit'  => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 50 ),
-			'offset' => array( 'type' => 'integer', 'minimum' => 0, 'default' => 0 ),
-		);
+	private static function empty_input_schema() { return array( 'type' => 'object', 'properties' => array(), 'additionalProperties' => false ); }
+	private static function get_page_input_schema() { return array( 'type' => 'object', 'properties' => array( 'page_id' => array( 'type' => 'integer', 'minimum' => 1 ) ), 'required' => array( 'page_id' ), 'additionalProperties' => false ); }
+	private static function list_pages_input_schema() { return array( 'type' => 'object', 'properties' => array( 'page' => array( 'type' => 'integer', 'minimum' => 1, 'default' => 1 ), 'per_page' => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 20 ), 'search' => array( 'type' => 'string', 'default' => '' ), 'status' => array( 'type' => 'string', 'enum' => array( 'any', 'publish', 'draft', 'pending', 'private', 'future' ), 'default' => 'any' ), 'orderby' => array( 'type' => 'string', 'enum' => array( 'modified', 'date', 'title', 'id' ), 'default' => 'modified' ), 'order' => array( 'type' => 'string', 'enum' => array( 'asc', 'desc' ), 'default' => 'desc' ) ), 'additionalProperties' => false ); }
+	private static function site_info_output_schema() { return array( 'type' => 'object', 'properties' => array( 'site_name' => array( 'type' => 'string' ), 'site_description' => array( 'type' => 'string' ), 'site_url' => array( 'type' => 'string' ), 'home_url' => array( 'type' => 'string' ), 'wordpress_version' => array( 'type' => 'string' ), 'php_version' => array( 'type' => 'string' ), 'language' => array( 'type' => 'string' ), 'timezone' => array( 'type' => 'string' ), 'is_multisite' => array( 'type' => 'boolean' ), 'https' => array( 'type' => 'boolean' ), 'show_on_front' => array( 'type' => 'string' ), 'front_page_id' => array( 'type' => 'integer' ) ), 'required' => array( 'site_name','site_description','site_url','home_url','wordpress_version','php_version','language','timezone','is_multisite','https','show_on_front','front_page_id' ), 'additionalProperties' => false ); }
+	private static function page_summary_schema() { return array( 'type' => 'object', 'properties' => array( 'id'=>array('type'=>'integer'),'title'=>array('type'=>'string'),'status'=>array('type'=>'string'),'slug'=>array('type'=>'string'),'modified_gmt'=>array('type'=>'string'),'permalink'=>array('type'=>'string'),'parent_id'=>array('type'=>'integer'),'elementor_enabled'=>array('type'=>'boolean') ), 'required' => array('id','title','status','slug','modified_gmt','permalink','parent_id','elementor_enabled'), 'additionalProperties'=>false ); }
+	private static function list_pages_output_schema() { return array( 'type'=>'object','properties'=>array('items'=>array('type'=>'array','items'=>self::page_summary_schema()),'total'=>array('type'=>'integer'),'total_pages'=>array('type'=>'integer'),'page'=>array('type'=>'integer'),'per_page'=>array('type'=>'integer')),'required'=>array('items','total','total_pages','page','per_page'),'additionalProperties'=>false ); }
+	private static function page_output_schema() { return array( 'type'=>'object','properties'=>array('id'=>array('type'=>'integer'),'title'=>array('type'=>'string'),'content'=>array('type'=>'string'),'excerpt'=>array('type'=>'string'),'status'=>array('type'=>'string'),'slug'=>array('type'=>'string'),'modified_gmt'=>array('type'=>'string'),'date_gmt'=>array('type'=>'string'),'permalink'=>array('type'=>'string'),'parent_id'=>array('type'=>'integer'),'author_id'=>array('type'=>'integer'),'template'=>array('type'=>'string'),'featured_media_id'=>array('type'=>'integer'),'elementor_enabled'=>array('type'=>'boolean')),'required'=>array('id','title','content','excerpt','status','slug','modified_gmt','date_gmt','permalink','parent_id','author_id','template','featured_media_id','elementor_enabled'),'additionalProperties'=>false ); }
+	private static function site_health_output_schema() {
+		$string_fields = array('status','plugin_version','wordpress_version','php_version','database_version','rest_url','mcp_endpoint','mcp_adapter_version','elementor_version','elementor_pro_version','environment_type','memory_limit','max_execution_time','permalink_structure');
+		$boolean_fields = array('https','abilities_api_available','mcp_adapter_loaded','http_transport_available','elementor_active','elementor_pro_active','wp_debug','wp_debug_display','external_object_cache','wp_cron_disabled');
+		$properties = array(); foreach ( $string_fields as $field ) { $properties[$field] = array('type'=>'string'); } foreach ( $boolean_fields as $field ) { $properties[$field] = array('type'=>'boolean'); }
+		return array('type'=>'object','properties'=>$properties,'required'=>array_merge($string_fields,$boolean_fields),'additionalProperties'=>false);
 	}
 }
