@@ -10,7 +10,7 @@ grep -q "0.4.3-phase4-atomic-write" "$PLUGIN/wp-control-mcp.php"
 grep -q "HttpTransport::class" "$PLUGIN/includes/class-wpcmcp-plugin.php"
 for ability in wordpress-get-site-info wordpress-list-pages wordpress-get-page wordpress-get-site-health wordpress-create-page wordpress-update-page wordpress-publish-page elementor-get-page-structure elementor-get-widget-tree elementor-get-site-settings elementor-update-widget elementor-regenerate-css elementor-clear-cache; do grep -q "grenada-wp-control/$ability" "$PLUGIN/includes/class-wpcmcp-abilities.php"; done
 ability_count="$(grep -o "grenada-wp-control/[a-z-]*" "$PLUGIN/includes/class-wpcmcp-abilities.php" | sort -u | wc -l | tr -d ' ')"
-test "$ability_count" = "13"
+test "$ability_count" = "21"
 grep -q "confirm_live" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "expected_modified_gmt" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "dry_run" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
@@ -29,3 +29,15 @@ echo "Grenada WP Control Phase 4 safe Elementor write static verification passed
 
 grep -Fq "'\$\$type' === \$key" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "wpcmcp_elementor_setting_not_present" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
+
+
+grep -q "0.5.0-phase5-lifecycle" "$PLUGIN/wp-control-mcp.php"
+grep -q "MANAGED_PREFIX = 'grenada-managed-'" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
+grep -q "token_get_all( \$code, TOKEN_PARSE )" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
+grep -q "WP_Filesystem" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
+grep -q "activate_plugin" "$PLUGIN/includes/class-wpcmcp-plugin-theme-abilities.php"
+grep -q "deactivate_plugins" "$PLUGIN/includes/class-wpcmcp-plugin-theme-abilities.php"
+grep -q "plugin-create-managed" "$PLUGIN/includes/class-wpcmcp-abilities.php"
+grep -q "theme-get-active" "$PLUGIN/includes/class-wpcmcp-abilities.php"
+if grep -nE "php_code|source_code|arbitrary_php|run_any_shell|write_any_file" "$PLUGIN/includes/class-wpcmcp-plugin-theme-abilities.php" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"; then echo "Unsafe generic code input found" >&2; exit 1; fi
+echo "Grenada WP Control Phase 5 managed lifecycle static verification passed."

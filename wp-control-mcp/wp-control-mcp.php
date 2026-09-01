@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Grenada WP Control
  * Description: Secure WordPress MCP abilities for site diagnostics and controlled page operations.
- * Version: 0.4.3-phase4-atomic-write
+ * Version: 0.5.0-phase5-lifecycle
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Requires Plugins: mcp-adapter
@@ -10,7 +10,7 @@
  * Text Domain: wp-control-mcp
  */
 defined('ABSPATH')||exit;
-define('WPCMCP_VERSION','0.4.3-phase4-atomic-write');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
+define('WPCMCP_VERSION','0.5.0-phase5-lifecycle');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
 require_once WPCMCP_DIR.'includes/class-wpcmcp-audit.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-checkpoint.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-page-support.php';
@@ -19,6 +19,8 @@ require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-support.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-read-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-write-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-write-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin-theme-support.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin-theme-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin.php';
 WPCMCP_Plugin::instance()->boot();

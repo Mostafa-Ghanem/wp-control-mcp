@@ -31,7 +31,7 @@ final class WPCMCP_Audit {
 			'ability_name'   => sanitize_text_field( (string) $ability_name ),
 			'operation_type' => sanitize_key( (string) $operation_type ),
 			'resource_type'  => sanitize_key( (string) $resource_type ),
-			'resource_id'    => absint( $resource_id ),
+			'resource_id'    => sanitize_text_field( (string) $resource_id ),
 			'before_hash'    => self::hash_state( $before ),
 			'after_hash'     => self::hash_state( $after ),
 			'status'         => sanitize_key( (string) $status ),
