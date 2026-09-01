@@ -10,12 +10,13 @@ final class WPCMCP_Abilities {
 			'grenada-wp-control/wordpress-get-site-info','grenada-wp-control/wordpress-list-pages','grenada-wp-control/wordpress-get-page','grenada-wp-control/wordpress-get-site-health',
 			'grenada-wp-control/wordpress-create-page','grenada-wp-control/wordpress-update-page','grenada-wp-control/wordpress-publish-page',
 			'grenada-wp-control/elementor-get-page-structure','grenada-wp-control/elementor-get-widget-tree','grenada-wp-control/elementor-get-site-settings',
+			'grenada-wp-control/elementor-update-widget','grenada-wp-control/elementor-regenerate-css','grenada-wp-control/elementor-clear-cache',
 		);
 	}
 
 	public static function register_category() {
 		if(!function_exists('wp_register_ability_category')){return;}
-		wp_register_ability_category(self::CATEGORY,array('label'=>__('Grenada WP Control','wp-control-mcp'),'description'=>__('Safe WordPress site, page, health, and controlled page-write abilities exposed through MCP.','wp-control-mcp')));
+		wp_register_ability_category(self::CATEGORY,array('label'=>__('Grenada WP Control','wp-control-mcp'),'description'=>__('Safe WordPress site, page, health, controlled page-write, and guarded Elementor abilities exposed through MCP.','wp-control-mcp')));
 	}
 
 	public static function register_abilities() {
@@ -30,6 +31,9 @@ final class WPCMCP_Abilities {
 		self::register('grenada-wp-control/elementor-get-page-structure','Get Elementor Page Structure','Return a normalized, redacted Elementor element tree for an editable page without changing content.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Support::page_structure_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_page_structure'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
 		self::register('grenada-wp-control/elementor-get-widget-tree','Get Elementor Widget Tree','Return a flattened, redacted widget and atomic-element tree with parent, depth, path, responsive settings, and global references.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Support::widget_tree_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_widget_tree'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
 		self::register('grenada-wp-control/elementor-get-site-settings','Get Elementor Site Settings','Return redacted settings from the active Elementor Kit, including responsive keys and global references.',WPCMCP_Read_Abilities::empty_input_schema(),WPCMCP_Elementor_Support::site_settings_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_site_settings'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-update-widget','Update Elementor Widget','Patch settings on one exact Elementor widget. Requires fresh version data, guarded live confirmation, checkpoint, verification, CSS regeneration, audit, and automatic rollback on failure.',WPCMCP_Elementor_Write_Abilities::update_widget_input_schema(),WPCMCP_Elementor_Write_Abilities::update_widget_output_schema(),array('WPCMCP_Elementor_Write_Abilities','update_widget'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-regenerate-css','Regenerate Elementor Page CSS','Regenerate Elementor CSS for one editable Elementor page only.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Write_Abilities::maintenance_output_schema(),array('WPCMCP_Elementor_Write_Abilities','regenerate_css'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-clear-cache','Clear Elementor Page Cache','Clear safe page-scoped Elementor generated CSS and element cache for one editable Elementor page.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Write_Abilities::maintenance_output_schema(),array('WPCMCP_Elementor_Write_Abilities','clear_cache'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
 	}
 
 	private static function register($name,$label,$description,$input_schema,$output_schema,$callback,$annotations){
