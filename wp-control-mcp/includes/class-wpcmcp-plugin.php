@@ -15,6 +15,7 @@ final class WPCMCP_Plugin {
 	private function __construct() {}
 
 	public function boot() {
+		add_action( 'init', array( 'WPCMCP_Audit', 'register_post_type' ), 5 );
 		add_action( 'wp_abilities_api_categories_init', array( 'WPCMCP_Abilities', 'register_category' ) );
 		add_action( 'wp_abilities_api_init', array( 'WPCMCP_Abilities', 'register_abilities' ) );
 		add_action( 'mcp_adapter_init', array( $this, 'register_mcp_server' ) );
@@ -27,11 +28,11 @@ final class WPCMCP_Plugin {
 		}
 
 		$adapter->create_server(
-			'grenada-wp-control-phase1',
+			'grenada-wp-control-phase3',
 			'wp-control-mcp',
 			'mcp',
 			'Grenada WP Control',
-			'Read-only Phase 1 WordPress control tools for site information, pages, and health.',
+			'Safe WordPress control tools for site info, pages, health, and controlled page writes with audit logging.',
 			WPCMCP_VERSION,
 			array( \WP\MCP\Transport\HttpTransport::class ),
 			\WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler::class,
@@ -52,17 +53,9 @@ final class WPCMCP_Plugin {
 	}
 
 	public function dependency_notices() {
-		if ( ! current_user_can( 'activate_plugins' ) ) {
-			return;
-		}
-		if ( version_compare( get_bloginfo( 'version' ), '6.9', '<' ) ) {
-			echo '<div class="notice notice-error"><p>' . esc_html__( 'Grenada WP Control requires WordPress 6.9 or newer.', 'wp-control-mcp' ) . '</p></div>';
-		}
-		if ( ! function_exists( 'wp_register_ability' ) ) {
-			echo '<div class="notice notice-error"><p>' . esc_html__( 'The WordPress Abilities API is unavailable.', 'wp-control-mcp' ) . '</p></div>';
-		}
-		if ( ! class_exists( '\\WP\\MCP\\Core\\McpAdapter' ) ) {
-			echo '<div class="notice notice-warning"><p>' . esc_html__( 'Install and activate the official WordPress MCP Adapter to expose the Phase 1 abilities over MCP.', 'wp-control-mcp' ) . '</p></div>';
-		}
+		if ( ! current_user_can( 'activate_plugins' ) ) { return; }
+		if ( version_compare( get_bloginfo( 'version' ), '6.9', '<' ) ) { echo '<div class="notice notice-error"><p>' . esc_html__( 'Grenada WP Control requires WordPress 6.9 or newer.', 'wp-control-mcp' ) . '</p></div>'; }
+		if ( ! function_exists( 'wp_register_ability' ) ) { echo '<div class="notice notice-error"><p>' . esc_html__( 'The WordPress Abilities API is unavailable.', 'wp-control-mcp' ) . '</p></div>'; }
+		if ( ! class_exists( '\\WP\\MCP\\Core\\McpAdapter' ) ) { echo '<div class="notice notice-warning"><p>' . esc_html__( 'Install and activate the official WordPress MCP Adapter to expose Grenada WP Control over MCP.', 'wp-control-mcp' ) . '</p></div>'; }
 	}
 }
