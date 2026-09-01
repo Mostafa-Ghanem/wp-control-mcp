@@ -6,9 +6,7 @@ final class WPCMCP_Plugin {
 	private static $instance;
 
 	public static function instance() {
-		if ( null === self::$instance ) {
-			self::$instance = new self();
-		}
+		if ( null === self::$instance ) { self::$instance = new self(); }
 		return self::$instance;
 	}
 
@@ -16,6 +14,7 @@ final class WPCMCP_Plugin {
 
 	public function boot() {
 		add_action( 'init', array( 'WPCMCP_Audit', 'register_post_type' ), 5 );
+		add_action( 'init', array( 'WPCMCP_Elementor_Checkpoint', 'register_post_type' ), 6 );
 		add_action( 'wp_abilities_api_categories_init', array( 'WPCMCP_Abilities', 'register_category' ) );
 		add_action( 'wp_abilities_api_init', array( 'WPCMCP_Abilities', 'register_abilities' ) );
 		add_action( 'mcp_adapter_init', array( $this, 'register_mcp_server' ) );
@@ -23,16 +22,14 @@ final class WPCMCP_Plugin {
 	}
 
 	public function register_mcp_server( $adapter ) {
-		if ( ! class_exists( '\\WP\\MCP\\Core\\McpAdapter' ) || ! class_exists( '\\WP\\MCP\\Transport\\HttpTransport' ) ) {
-			return;
-		}
+		if ( ! class_exists( '\\WP\\MCP\\Core\\McpAdapter' ) || ! class_exists( '\\WP\\MCP\\Transport\\HttpTransport' ) ) { return; }
 
 		$adapter->create_server(
-			'grenada-wp-control-phase4-read',
+			'grenada-wp-control-phase4-write',
 			'wp-control-mcp',
 			'mcp',
 			'Grenada WP Control',
-			'Safe WordPress control tools for site info, pages, health, controlled page writes, and read-only Elementor structure inspection.',
+			'Safe WordPress control tools for site info, pages, health, controlled page writes, Elementor reads, guarded widget updates, and page-scoped Elementor maintenance.',
 			WPCMCP_VERSION,
 			array( \WP\MCP\Transport\HttpTransport::class ),
 			\WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler::class,
@@ -41,12 +38,8 @@ final class WPCMCP_Plugin {
 			array(),
 			array(),
 			static function () {
-				if ( ! is_user_logged_in() ) {
-					return new WP_Error( 'wpcmcp_not_authenticated', __( 'WordPress authentication is required.', 'wp-control-mcp' ), array( 'status' => 401 ) );
-				}
-				if ( ! current_user_can( 'edit_pages' ) ) {
-					return new WP_Error( 'wpcmcp_insufficient_permissions', __( 'The MCP service user must be allowed to edit pages.', 'wp-control-mcp' ), array( 'status' => 403 ) );
-				}
+				if ( ! is_user_logged_in() ) { return new WP_Error( 'wpcmcp_not_authenticated', __( 'WordPress authentication is required.', 'wp-control-mcp' ), array( 'status' => 401 ) ); }
+				if ( ! current_user_can( 'edit_pages' ) ) { return new WP_Error( 'wpcmcp_insufficient_permissions', __( 'The MCP service user must be allowed to edit pages.', 'wp-control-mcp' ), array( 'status' => 403 ) ); }
 				return true;
 			}
 		);
