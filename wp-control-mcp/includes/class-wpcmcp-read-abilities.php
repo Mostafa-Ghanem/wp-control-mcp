@@ -50,7 +50,7 @@ final class WPCMCP_Read_Abilities {
 			'elementor_pro_active'=>defined('ELEMENTOR_PRO_VERSION'),'elementor_pro_version'=>defined('ELEMENTOR_PRO_VERSION')?(string)ELEMENTOR_PRO_VERSION:'',
 			'wp_debug'=>defined('WP_DEBUG')&&WP_DEBUG,'wp_debug_display'=>defined('WP_DEBUG_DISPLAY')&&WP_DEBUG_DISPLAY,
 			'environment_type'=>function_exists('wp_get_environment_type')?(string)wp_get_environment_type():'production','memory_limit'=>(string)ini_get('memory_limit'),'max_execution_time'=>(string)ini_get('max_execution_time'),
-			'permalink_structure'=>(string)get_option('permalink_structure',''),'external_object_cache'=>wp_using_ext_object_cache(),'wp_cron_disabled'=>defined('DISABLE_WP_CRON')&&DISABLE_WP_CRON,
+			'permalink_structure'=>(string)get_option('permalink_structure',''),'external_object_cache'=>(bool)wp_using_ext_object_cache(),'wp_cron_disabled'=>defined('DISABLE_WP_CRON')&&DISABLE_WP_CRON,
 		);
 	}
 

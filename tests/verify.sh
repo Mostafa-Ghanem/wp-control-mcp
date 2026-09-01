@@ -31,7 +31,7 @@ grep -Fq "'\$\$type' === \$key" "$PLUGIN/includes/class-wpcmcp-elementor-write-a
 grep -q "wpcmcp_elementor_setting_not_present" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 
 
-grep -q "0.5.0-phase5-lifecycle" "$PLUGIN/wp-control-mcp.php"
+grep -q "0.5.1-phase5-healthfix" "$PLUGIN/wp-control-mcp.php"
 grep -q "MANAGED_PREFIX = 'grenada-managed-'" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
 grep -q "token_get_all( \$code, TOKEN_PARSE )" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
 grep -q "WP_Filesystem" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
