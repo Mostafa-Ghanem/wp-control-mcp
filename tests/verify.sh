@@ -6,7 +6,7 @@ ACTIVE_FILES=("$PLUGIN/wp-control-mcp.php" "$PLUGIN/includes/class-wpcmcp-abilit
 while IFS= read -r -d '' file; do php -l "$file" >/dev/null; done < <(find "$PLUGIN" -type f -name '*.php' -print0)
 grep -q "Requires at least: 6.9" "$PLUGIN/wp-control-mcp.php"
 grep -q "Requires Plugins: mcp-adapter" "$PLUGIN/wp-control-mcp.php"
-grep -q "0.4.2-phase4-atomic-readfix" "$PLUGIN/wp-control-mcp.php"
+grep -q "0.4.3-phase4-atomic-write" "$PLUGIN/wp-control-mcp.php"
 grep -q "HttpTransport::class" "$PLUGIN/includes/class-wpcmcp-plugin.php"
 for ability in wordpress-get-site-info wordpress-list-pages wordpress-get-page wordpress-get-site-health wordpress-create-page wordpress-update-page wordpress-publish-page elementor-get-page-structure elementor-get-widget-tree elementor-get-site-settings elementor-update-widget elementor-regenerate-css elementor-clear-cache; do grep -q "grenada-wp-control/$ability" "$PLUGIN/includes/class-wpcmcp-abilities.php"; done
 ability_count="$(grep -o "grenada-wp-control/[a-z-]*" "$PLUGIN/includes/class-wpcmcp-abilities.php" | sort -u | wc -l | tr -d ' ')"
@@ -26,3 +26,6 @@ if grep -nE '\b(eval|shell_exec|exec|passthru|system)\s*\(' "${ACTIVE_FILES[@]}"
 if grep -nE '\b(file_put_contents|fopen|unlink|rename)\s*\(' "${ACTIVE_FILES[@]}"; then echo "Forbidden direct filesystem write primitive found" >&2; exit 1; fi
 if grep -nE '\$wpdb->(query|insert|update|delete)\s*\(' "${ACTIVE_FILES[@]}"; then echo "Direct SQL write found" >&2; exit 1; fi
 echo "Grenada WP Control Phase 4 safe Elementor write static verification passed."
+
+grep -Fq "'\$\$type' === \$key" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
+grep -q "wpcmcp_elementor_setting_not_present" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"

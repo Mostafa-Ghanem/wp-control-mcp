@@ -32,6 +32,13 @@ final class WPCMCP_Elementor_Write_Abilities {
 
 		$raw = WPCMCP_Elementor_Support::get_raw_data( $page->ID );
 		if ( is_wp_error( $raw ) ) { return $raw; }
+		$current_settings = self::find_widget_settings( $raw, $widget_id );
+		if ( is_wp_error( $current_settings ) ) { return $current_settings; }
+		foreach ( array_keys( $patch ) as $patch_key ) {
+			if ( ! array_key_exists( $patch_key, $current_settings ) ) {
+				return new WP_Error( 'wpcmcp_elementor_setting_not_present', sprintf( __( 'The setting key "%s" is not present on this widget; the safe-write slice only patches existing top-level settings.', 'wp-control-mcp' ), sanitize_text_field( (string) $patch_key ) ), array( 'status' => 400 ) );
+			}
+		}
 		$plan = self::build_widget_patch( $raw, $widget_id, $patch );
 		if ( is_wp_error( $plan ) ) { return $plan; }
 
@@ -267,6 +274,12 @@ final class WPCMCP_Elementor_Write_Abilities {
 	private static function sanitize_patch_value( $value, $key, $depth ) {
 		if ( $depth > 12 ) {
 			return new WP_Error( 'wpcmcp_elementor_patch_too_deep', __( 'settings_patch exceeds the nesting safety limit.', 'wp-control-mcp' ), array( 'status' => 400 ) );
+		}
+		if ( '$$type' === $key ) {
+			if ( ! is_string( $value ) || ! preg_match( '/^[A-Za-z0-9-]{1,64}$/', $value ) ) {
+				return new WP_Error( 'wpcmcp_elementor_atomic_type_invalid', __( 'Atomic $$type must be a short alphanumeric type identifier.', 'wp-control-mcp' ), array( 'status' => 400 ) );
+			}
+			return sanitize_key( $value );
 		}
 		if ( '' !== $key ) {
 			if ( ! preg_match( '/^[A-Za-z0-9_-]{1,128}$/', $key ) || '__globals__' === $key || preg_match( self::$blocked_key_pattern, $key ) ) {
