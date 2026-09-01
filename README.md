@@ -1,65 +1,28 @@
-# Grenada WP Control — Phase 1 Minimal MCP
+# Grenada WP Control MCP
 
-This branch is the clean Phase 1 implementation from the project handoff. It intentionally exposes **four read-only abilities only** on a custom server built with the official `WordPress/mcp-adapter`.
+Production-oriented WordPress MCP plugin built on the official WordPress MCP Adapter and Abilities API.
 
-## Requirements
+## Phase 3
 
-- WordPress 6.9+
-- PHP 7.4+
-- Official `WordPress/mcp-adapter` 0.6.1+
-- HTTPS
-- A dedicated WordPress service user with `edit_pages`
-- A WordPress Application Password for that user
+Endpoint: `/wp-json/wp-control-mcp/mcp`
 
-## MCP endpoint
+The server exposes seven typed abilities:
 
-```text
-https://YOUR-SITE/wp-json/wp-control-mcp/mcp
-```
+- `grenada-wp-control/wordpress-get-site-info`
+- `grenada-wp-control/wordpress-list-pages`
+- `grenada-wp-control/wordpress-get-page`
+- `grenada-wp-control/wordpress-get-site-health`
+- `grenada-wp-control/wordpress-create-page`
+- `grenada-wp-control/wordpress-update-page`
+- `grenada-wp-control/wordpress-publish-page`
 
-The HTTP transport uses the MCP session lifecycle: `initialize` → capture `Mcp-Session-Id` → `notifications/initialized` → `tools/list` / `tools/call`.
+Safe-write rules:
 
-## Phase 1 abilities
+- Create is draft-only.
+- Update cannot change publication status. Updating a page that is already published additionally requires `confirm_live=true` and a fresh `expected_modified_gmt`.
+- Publish is a separate tool and requires `confirm=true`, `publish_pages`, and a fresh `expected_modified_gmt`.
+- Optimistic concurrency protection rejects stale writes with HTTP 409-style `WP_Error` metadata.
+- Every successful or failed page write emits a private audit entry containing actor, ability, target, timestamp, status, request ID, and before/after hashes. Secrets and raw page content are not written into audit logs.
+- No arbitrary PHP/shell/filesystem/SQL execution tools are exposed.
 
-WordPress ability names:
-
-```text
-grenada-wp-control/wordpress-get-site-info
-grenada-wp-control/wordpress-list-pages
-grenada-wp-control/wordpress-get-page
-grenada-wp-control/wordpress-get-site-health
-```
-
-The MCP Adapter sanitizes `/` to `-`, so the corresponding MCP tool names are:
-
-```text
-grenada-wp-control-wordpress-get-site-info
-grenada-wp-control-wordpress-list-pages
-grenada-wp-control-wordpress-get-page
-grenada-wp-control-wordpress-get-site-health
-```
-
-## Security
-
-Phase 1 has no write tools, arbitrary PHP execution, shell execution, raw SQL, unrestricted filesystem access, custom bearer-token store, or custom REST control API.
-
-Authentication is delegated to WordPress. For remote HTTPS testing and Composio, use a dedicated service user's **Application Password**, not the user's normal WordPress password.
-
-## Verification
-
-Static verification:
-
-```bash
-bash tests/verify.sh
-```
-
-End-to-end MCP smoke test after deployment:
-
-```bash
-SITE_URL=https://example.com \
-WP_USER=service-user \
-WP_APP_PASSWORD='xxxx xxxx xxxx xxxx xxxx xxxx' \
-bash tests/mcp-smoke.sh
-```
-
-The smoke test verifies a real `initialize`, session establishment, `tools/list`, and a real `tools/call`.
+Authentication is delegated to WordPress (Application Passwords work over HTTPS). The MCP transport also requires an authenticated user with `edit_pages`; publish additionally requires `publish_pages`.

@@ -1,5 +1,3 @@
 <?php
-
+// Intentionally keep audit entries and site content on uninstall.
 defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
-
-// Phase 1 stores no plugin-owned settings, credentials, tables, or files.
