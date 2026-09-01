@@ -18,7 +18,7 @@ final class WPCMCP_Plugin_Theme_Abilities {
 	}
 
 	public static function plugin_create_managed( $input ) {
-		if ( ! current_user_can( 'edit_pages' ) ) { return new WP_Error( 'wpcmcp_plugin_forbidden', __( 'Permission denied.', 'wp-control-mcp' ), array( 'status' => 403 ) ); }
+		if ( ! current_user_can( WPCMCP_Roles::CAP_MANAGE_EXTENSIONS ) ) { return new WP_Error( 'wpcmcp_plugin_forbidden', __( 'Permission denied.', 'wp-control-mcp' ), array( 'status' => 403 ) ); }
 		$short = sanitize_key( $input['slug'] ?? '' ); if ( ! preg_match( '/^[a-z0-9-]{2,60}$/', $short ) ) { return new WP_Error( 'wpcmcp_managed_slug_invalid', __( 'Managed plugin slug is invalid.', 'wp-control-mcp' ), array( 'status' => 400 ) ); }
 		$slug = WPCMCP_Plugin_Theme_Support::MANAGED_PREFIX . $short; $plugin_file = $slug . '/' . $slug . '.php';
 		$name = sanitize_text_field( $input['name'] ?? '' ); if ( '' === $name ) { return new WP_Error( 'wpcmcp_plugin_name_required', __( 'Plugin name is required.', 'wp-control-mcp' ), array( 'status' => 400 ) ); }
@@ -46,6 +46,7 @@ final class WPCMCP_Plugin_Theme_Abilities {
 	}
 
 	public static function plugin_activate( $input ) {
+		if ( ! current_user_can( WPCMCP_Roles::CAP_MANAGE_EXTENSIONS ) ) { return new WP_Error( 'wpcmcp_plugin_forbidden', __( 'Extension-management permission denied.', 'wp-control-mcp' ), array( 'status' => 403 ) ); }
 		if ( empty( $input['confirm'] ) ) { return new WP_Error( 'wpcmcp_confirmation_required', __( 'confirm=true is required to activate a managed plugin.', 'wp-control-mcp' ), array( 'status' => 400 ) ); }
 		WPCMCP_Plugin_Theme_Support::load_plugin_api(); $file = WPCMCP_Plugin_Theme_Support::ensure_managed_plugin( $input['plugin_file'] ?? '' ); if ( is_wp_error( $file ) ) { return $file; }
 		$tests = self::plugin_run_tests( array( 'plugin_file' => $file ) ); if ( is_wp_error( $tests ) || empty( $tests['tests_passed'] ) ) { return is_wp_error( $tests ) ? $tests : new WP_Error( 'wpcmcp_plugin_tests_failed', __( 'Managed plugin tests failed.', 'wp-control-mcp' ), array( 'status' => 400 ) ); }
@@ -57,6 +58,7 @@ final class WPCMCP_Plugin_Theme_Abilities {
 	}
 
 	public static function plugin_deactivate( $input ) {
+		if ( ! current_user_can( WPCMCP_Roles::CAP_MANAGE_EXTENSIONS ) ) { return new WP_Error( 'wpcmcp_plugin_forbidden', __( 'Extension-management permission denied.', 'wp-control-mcp' ), array( 'status' => 403 ) ); }
 		if ( empty( $input['confirm'] ) ) { return new WP_Error( 'wpcmcp_confirmation_required', __( 'confirm=true is required to deactivate a managed plugin.', 'wp-control-mcp' ), array( 'status' => 400 ) ); }
 		WPCMCP_Plugin_Theme_Support::load_plugin_api(); $file = WPCMCP_Plugin_Theme_Support::ensure_managed_plugin( $input['plugin_file'] ?? '' ); if ( is_wp_error( $file ) ) { return $file; }
 		$before = array( 'plugin_file' => $file, 'active' => is_plugin_active( $file ) ); if ( ! $before['active'] ) { return array( 'plugin_file' => $file, 'active' => false, 'changed' => false, 'verified' => true ); }

@@ -13,6 +13,7 @@ final class WPCMCP_Plugin {
 	private function __construct() {}
 
 	public function boot() {
+		add_action( 'init', array( 'WPCMCP_Roles', 'ensure_role' ), 1 );
 		add_action( 'init', array( 'WPCMCP_Audit', 'register_post_type' ), 5 );
 		add_action( 'init', array( 'WPCMCP_Elementor_Checkpoint', 'register_post_type' ), 6 );
 		add_action( 'wp_abilities_api_categories_init', array( 'WPCMCP_Abilities', 'register_category' ) );

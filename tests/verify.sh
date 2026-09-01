@@ -31,7 +31,7 @@ grep -Fq "'\$\$type' === \$key" "$PLUGIN/includes/class-wpcmcp-elementor-write-a
 grep -q "wpcmcp_elementor_setting_not_present" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 
 
-grep -q "0.5.1-phase5-healthfix" "$PLUGIN/wp-control-mcp.php"
+grep -q "0.5.2-phase5-capabilities" "$PLUGIN/wp-control-mcp.php"
 grep -q "MANAGED_PREFIX = 'grenada-managed-'" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
 grep -q "token_get_all( \$code, TOKEN_PARSE )" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
 grep -q "WP_Filesystem" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
@@ -41,3 +41,10 @@ grep -q "plugin-create-managed" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 grep -q "theme-get-active" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 if grep -nE "php_code|source_code|arbitrary_php|run_any_shell|write_any_file" "$PLUGIN/includes/class-wpcmcp-plugin-theme-abilities.php" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"; then echo "Unsafe generic code input found" >&2; exit 1; fi
 echo "Grenada WP Control Phase 5 managed lifecycle static verification passed."
+
+grep -q "CAP_MANAGE_EXTENSIONS = 'wpcmcp_manage_extensions'" "$PLUGIN/includes/class-wpcmcp-roles.php"
+grep -q "Grenada MCP Service" "$PLUGIN/includes/class-wpcmcp-roles.php"
+grep -q "static function() use (\$capability)" "$PLUGIN/includes/class-wpcmcp-abilities.php"
+grep -q "WPCMCP_Roles::CAP_MANAGE_EXTENSIONS" "$PLUGIN/includes/class-wpcmcp-abilities.php"
+if grep -q "permission_callback'=>static function(){return current_user_can('edit_pages');}" "$PLUGIN/includes/class-wpcmcp-abilities.php"; then echo "Global edit_pages permission callback remains" >&2; exit 1; fi
+echo "Grenada WP Control Phase 5 capability isolation verification passed."
