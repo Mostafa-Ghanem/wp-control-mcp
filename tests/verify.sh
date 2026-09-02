@@ -69,5 +69,5 @@ grep -q "get_option( 'cron'" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.p
 grep -q "wp_using_ext_object_cache" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php"
 if grep -nE 'update_option|delete_option|add_option|wp_cache_flush|wp_clear_scheduled_hook|wp_unschedule|chmod|file_put_contents|fopen|unlink|rename|\$wpdb->(query|insert|update|delete)' "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-abilities.php"; then echo "Phase 6 diagnostics contain a write primitive" >&2; exit 1; fi
 if grep -nE "debug.log.*content|file_get_contents|readfile" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-abilities.php"; then echo "Phase 6 diagnostics expose log/file contents" >&2; exit 1; fi
-grep -Fq '( $d[\'wp_debug\'] && $d[\'wp_debug_display\'] ) || $d[\'php_display_errors\']' "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php"
+grep -Fq "( \$d['wp_debug'] && \$d['wp_debug_display'] ) || \$d['php_display_errors']" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php"
 echo "Grenada WP Control Phase 6 read-only diagnostics static verification passed."
