@@ -4,7 +4,7 @@ Status: **Slice 1 implementation**
 
 Branch: `phase6/performance-debug-security`
 Base: Phase 5 completion commit `ec399f53f1eec34ed8f5204b7a62ce06ceedd6a0`
-Target version: `0.6.0-phase6-diagnostics`
+Target version: `0.6.1-phase6-diagnostics`
 
 ## Scope
 

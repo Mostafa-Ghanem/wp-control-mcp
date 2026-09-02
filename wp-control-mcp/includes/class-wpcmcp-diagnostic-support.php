@@ -266,7 +266,7 @@ final class WPCMCP_Diagnostic_Support {
 
 	public static function security_check_debug_exposure() {
 		$d = self::debug_snapshot();
-		$exposure = 'production' === $d['environment_type'] && ( $d['wp_debug_display'] || $d['php_display_errors'] );
+		$exposure = 'production' === $d['environment_type'] && ( ( $d['wp_debug'] && $d['wp_debug_display'] ) || $d['php_display_errors'] );
 		return array( 'environment_type'=>$d['environment_type'], 'wp_debug'=>$d['wp_debug'], 'wp_debug_display'=>$d['wp_debug_display'], 'php_display_errors'=>$d['php_display_errors'], 'script_debug'=>$d['script_debug'], 'exposure_detected'=>$exposure );
 	}
 
@@ -284,7 +284,7 @@ final class WPCMCP_Diagnostic_Support {
 		$admins = get_users( array( 'role' => 'administrator', 'fields' => 'ID' ) );
 		$signals = array();
 		if ( ! is_ssl() ) { $signals[] = 'https_not_detected'; }
-		if ( 'production' === $d['environment_type'] && $d['wp_debug_display'] ) { $signals[] = 'wp_debug_display_enabled_in_production'; }
+		if ( 'production' === $d['environment_type'] && $d['wp_debug'] && $d['wp_debug_display'] ) { $signals[] = 'wp_debug_display_enabled_in_production'; }
 		if ( 'production' === $d['environment_type'] && $d['php_display_errors'] ) { $signals[] = 'php_display_errors_enabled_in_production'; }
 		if ( username_exists( 'admin' ) ) { $signals[] = 'default_admin_login_present'; }
 		if ( $p['wp_config_world_writable'] ) { $signals[] = 'wp_config_world_writable'; }

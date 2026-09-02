@@ -47,7 +47,7 @@ grep -q "WPCMCP_Roles::CAP_MANAGE_EXTENSIONS" "$PLUGIN/includes/class-wpcmcp-abi
 if grep -q "permission_callback'=>static function(){return current_user_can('edit_pages');}" "$PLUGIN/includes/class-wpcmcp-abilities.php"; then echo "Global edit_pages permission callback remains" >&2; exit 1; fi
 echo "Grenada WP Control Phase 5 capability isolation verification passed."
 
-grep -q "0.6.0-phase6-diagnostics" "$PLUGIN/wp-control-mcp.php"
+grep -q "0.6.1-phase6-diagnostics" "$PLUGIN/wp-control-mcp.php"
 grep -q "plugin-update-managed-file" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 grep -q "theme-create-child-theme" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 grep -q "theme-update-managed-file" "$PLUGIN/includes/class-wpcmcp-abilities.php"
@@ -69,4 +69,5 @@ grep -q "get_option( 'cron'" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.p
 grep -q "wp_using_ext_object_cache" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php"
 if grep -nE 'update_option|delete_option|add_option|wp_cache_flush|wp_clear_scheduled_hook|wp_unschedule|chmod|file_put_contents|fopen|unlink|rename|\$wpdb->(query|insert|update|delete)' "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-abilities.php"; then echo "Phase 6 diagnostics contain a write primitive" >&2; exit 1; fi
 if grep -nE "debug.log.*content|file_get_contents|readfile" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-abilities.php"; then echo "Phase 6 diagnostics expose log/file contents" >&2; exit 1; fi
+grep -Fq '( $d[\'wp_debug\'] && $d[\'wp_debug_display\'] ) || $d[\'php_display_errors\']' "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php"
 echo "Grenada WP Control Phase 6 read-only diagnostics static verification passed."
