@@ -10,7 +10,7 @@ grep -q "0.4.3-phase4-atomic-write" "$PLUGIN/wp-control-mcp.php"
 grep -q "HttpTransport::class" "$PLUGIN/includes/class-wpcmcp-plugin.php"
 for ability in wordpress-get-site-info wordpress-list-pages wordpress-get-page wordpress-get-site-health wordpress-create-page wordpress-update-page wordpress-publish-page elementor-get-page-structure elementor-get-widget-tree elementor-get-site-settings elementor-update-widget elementor-regenerate-css elementor-clear-cache; do grep -q "grenada-wp-control/$ability" "$PLUGIN/includes/class-wpcmcp-abilities.php"; done
 ability_count="$(grep -o "grenada-wp-control/[a-z-]*" "$PLUGIN/includes/class-wpcmcp-abilities.php" | sort -u | wc -l | tr -d ' ')"
-test "$ability_count" = "21"
+test "$ability_count" = "26"
 grep -q "confirm_live" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "expected_modified_gmt" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "dry_run" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
@@ -48,3 +48,13 @@ grep -q "static function() use (\$capability)" "$PLUGIN/includes/class-wpcmcp-ab
 grep -q "WPCMCP_Roles::CAP_MANAGE_EXTENSIONS" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 if grep -q "permission_callback'=>static function(){return current_user_can('edit_pages');}" "$PLUGIN/includes/class-wpcmcp-abilities.php"; then echo "Global edit_pages permission callback remains" >&2; exit 1; fi
 echo "Grenada WP Control Phase 5 capability isolation verification passed."
+
+grep -q "0.5.3-phase5-managed-code" "$PLUGIN/wp-control-mcp.php"
+grep -q "plugin-update-managed-file" "$PLUGIN/includes/class-wpcmcp-abilities.php"
+grep -q "theme-create-child-theme" "$PLUGIN/includes/class-wpcmcp-abilities.php"
+grep -q "theme-update-managed-file" "$PLUGIN/includes/class-wpcmcp-abilities.php"
+grep -q "expected_sha256" "$PLUGIN/includes/class-wpcmcp-managed-code-support.php"
+grep -q "WPCMCP_Code_Checkpoint::create" "$PLUGIN/includes/class-wpcmcp-managed-code-abilities.php"
+grep -q "atomic_write" "$PLUGIN/includes/class-wpcmcp-managed-code-abilities.php"
+grep -q "wpcmcp_managed_plugin_active" "$PLUGIN/includes/class-wpcmcp-managed-code-abilities.php"
+if grep -nE "execute_arbitrary_php|run_any_shell_command|write_any_file|execute_any_sql" "$PLUGIN/includes/class-wpcmcp-abilities.php"; then echo "Generic dangerous ability found" >&2; exit 1; fi

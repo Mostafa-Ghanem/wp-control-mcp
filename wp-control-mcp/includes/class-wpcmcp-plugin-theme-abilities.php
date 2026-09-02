@@ -42,7 +42,7 @@ final class WPCMCP_Plugin_Theme_Abilities {
 		WPCMCP_Plugin_Theme_Support::load_plugin_api(); $file = WPCMCP_Plugin_Theme_Support::ensure_managed_plugin( $input['plugin_file'] ?? '' ); if ( is_wp_error( $file ) ) { return $file; }
 		$source = WPCMCP_Plugin_Theme_Support::read_managed_source( $file ); if ( is_wp_error( $source ) ) { return $source; }
 		$syntax = WPCMCP_Plugin_Theme_Support::syntax_check( $source ); $plugins = get_plugins();
-		return array( 'plugin_file' => $file, 'managed' => true, 'exists' => isset( $plugins[ $file ] ), 'syntax_valid' => ! is_wp_error( $syntax ), 'active' => is_plugin_active( $file ), 'tests_passed' => isset( $plugins[ $file ] ) && ! is_wp_error( $syntax ) );
+		return array( 'plugin_file' => $file, 'managed' => true, 'exists' => isset( $plugins[ $file ] ), 'syntax_valid' => ! is_wp_error( $syntax ), 'active' => is_plugin_active( $file ), 'tests_passed' => isset( $plugins[ $file ] ) && ! is_wp_error( $syntax ), 'sha256' => WPCMCP_Managed_Code_Support::sha256( $source ) );
 	}
 
 	public static function plugin_activate( $input ) {

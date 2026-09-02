@@ -16,6 +16,7 @@ final class WPCMCP_Plugin {
 		add_action( 'init', array( 'WPCMCP_Roles', 'ensure_role' ), 1 );
 		add_action( 'init', array( 'WPCMCP_Audit', 'register_post_type' ), 5 );
 		add_action( 'init', array( 'WPCMCP_Elementor_Checkpoint', 'register_post_type' ), 6 );
+		add_action( 'init', array( 'WPCMCP_Code_Checkpoint', 'register_post_type' ), 7 );
 		add_action( 'wp_abilities_api_categories_init', array( 'WPCMCP_Abilities', 'register_category' ) );
 		add_action( 'wp_abilities_api_init', array( 'WPCMCP_Abilities', 'register_abilities' ) );
 		add_action( 'mcp_adapter_init', array( $this, 'register_mcp_server' ) );
