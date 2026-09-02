@@ -6,7 +6,6 @@ ACTIVE_FILES=("$PLUGIN/wp-control-mcp.php" "$PLUGIN/includes/class-wpcmcp-abilit
 while IFS= read -r -d '' file; do php -l "$file" >/dev/null; done < <(find "$PLUGIN" -type f -name '*.php' -print0)
 grep -q "Requires at least: 6.9" "$PLUGIN/wp-control-mcp.php"
 grep -q "Requires Plugins: mcp-adapter" "$PLUGIN/wp-control-mcp.php"
-grep -q "0.4.3-phase4-atomic-write" "$PLUGIN/wp-control-mcp.php"
 grep -q "HttpTransport::class" "$PLUGIN/includes/class-wpcmcp-plugin.php"
 for ability in wordpress-get-site-info wordpress-list-pages wordpress-get-page wordpress-get-site-health wordpress-create-page wordpress-update-page wordpress-publish-page elementor-get-page-structure elementor-get-widget-tree elementor-get-site-settings elementor-update-widget elementor-regenerate-css elementor-clear-cache; do grep -q "grenada-wp-control/$ability" "$PLUGIN/includes/class-wpcmcp-abilities.php"; done
 ability_count="$(grep -o "grenada-wp-control/[a-z-]*" "$PLUGIN/includes/class-wpcmcp-abilities.php" | sort -u | wc -l | tr -d ' ')"
@@ -31,7 +30,6 @@ grep -Fq "'\$\$type' === \$key" "$PLUGIN/includes/class-wpcmcp-elementor-write-a
 grep -q "wpcmcp_elementor_setting_not_present" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 
 
-grep -q "0.5.2-phase5-capabilities" "$PLUGIN/wp-control-mcp.php"
 grep -q "MANAGED_PREFIX = 'grenada-managed-'" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
 grep -q "token_get_all( \$code, TOKEN_PARSE )" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
 grep -q "WP_Filesystem" "$PLUGIN/includes/class-wpcmcp-plugin-theme-support.php"
@@ -49,7 +47,7 @@ grep -q "WPCMCP_Roles::CAP_MANAGE_EXTENSIONS" "$PLUGIN/includes/class-wpcmcp-abi
 if grep -q "permission_callback'=>static function(){return current_user_can('edit_pages');}" "$PLUGIN/includes/class-wpcmcp-abilities.php"; then echo "Global edit_pages permission callback remains" >&2; exit 1; fi
 echo "Grenada WP Control Phase 5 capability isolation verification passed."
 
-grep -q "0.5.4-phase5-managed-code-guard" "$PLUGIN/wp-control-mcp.php"
+grep -q "0.5.5-phase5-checkpoint-fix" "$PLUGIN/wp-control-mcp.php"
 grep -q "plugin-update-managed-file" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 grep -q "theme-create-child-theme" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 grep -q "theme-update-managed-file" "$PLUGIN/includes/class-wpcmcp-abilities.php"
@@ -58,3 +56,5 @@ grep -q "WPCMCP_Code_Checkpoint::create" "$PLUGIN/includes/class-wpcmcp-managed-
 grep -q "atomic_write" "$PLUGIN/includes/class-wpcmcp-managed-code-abilities.php"
 grep -q "wpcmcp_managed_plugin_active" "$PLUGIN/includes/class-wpcmcp-managed-code-abilities.php"
 if grep -nE "execute_arbitrary_php|run_any_shell_command|write_any_file|execute_any_sql" "$PLUGIN/includes/class-wpcmcp-abilities.php"; then echo "Generic dangerous ability found" >&2; exit 1; fi
+for pt in $(grep -ohE "const POST_TYPE\s*=\s*'[a-z_]+'" "$PLUGIN/includes/"*.php | sed -E "s/.*'([a-z_]+)'/\1/"); do test "${#pt}" -le 20 || { echo "Post type name too long: $pt" >&2; exit 1; }; done
+echo "Grenada WP Control Phase 5 managed-code static verification passed."

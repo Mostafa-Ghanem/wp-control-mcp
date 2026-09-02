@@ -35,3 +35,11 @@ Authentication is delegated to WordPress (Application Passwords work over HTTPS)
 - `grenada-wp-control/elementor-get-site-settings`
 
 Elementor data is normalized and recursively redacted for secret-like setting keys. This phase does not write `_elementor_data`.
+
+## Phase 5 — Managed plugins and child themes (26 tools)
+
+Lifecycle: `plugin-list`, `plugin-get-info`, `plugin-create-managed`, `plugin-run-tests`, `plugin-activate`, `plugin-deactivate`, `theme-list`, `theme-get-active`.
+
+Managed code: `plugin-update-managed-file`, `theme-create-child-theme`, `theme-get-managed-file`, `theme-update-managed-file`, `theme-check-template-errors`.
+
+Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file and theme `style.css`/`theme.json`; plugin must be inactive before its source changes; every write requires `expected_sha256`, `confirm=true`, passes a preflight (PHP tokenizer / JSON), checkpoints the old source, writes atomically, re-reads and verifies the hash, rolls back on failure, and audits hashes only. Nothing auto-activates and no arbitrary PHP/shell/SQL/path writer exists. All extension tools require the custom `wpcmcp_manage_extensions` capability.

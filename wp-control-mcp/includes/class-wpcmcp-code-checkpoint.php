@@ -3,7 +3,8 @@
 defined( 'ABSPATH' ) || exit;
 
 final class WPCMCP_Code_Checkpoint {
-	const POST_TYPE = 'wpcmcp_code_checkpoint';
+	// WordPress limits post type names to 20 characters; keep this short or register_post_type() fails.
+	const POST_TYPE = 'wpcmcp_code_cp';
 
 	public static function register_post_type() {
 		register_post_type( self::POST_TYPE, array(
