@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Grenada WP Control
  * Description: Secure WordPress MCP abilities for site diagnostics and controlled page operations.
- * Version: 0.5.3-phase5-managed-code
+ * Version: 0.5.4-phase5-managed-code-guard
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Requires Plugins: mcp-adapter
@@ -10,7 +10,7 @@
  * Text Domain: wp-control-mcp
  */
 defined('ABSPATH')||exit;
-define('WPCMCP_VERSION','0.5.3-phase5-managed-code');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
+define('WPCMCP_VERSION','0.5.4-phase5-managed-code-guard');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
 require_once WPCMCP_DIR.'includes/class-wpcmcp-roles.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-audit.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-checkpoint.php';

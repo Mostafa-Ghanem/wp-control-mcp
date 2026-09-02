@@ -49,7 +49,7 @@ grep -q "WPCMCP_Roles::CAP_MANAGE_EXTENSIONS" "$PLUGIN/includes/class-wpcmcp-abi
 if grep -q "permission_callback'=>static function(){return current_user_can('edit_pages');}" "$PLUGIN/includes/class-wpcmcp-abilities.php"; then echo "Global edit_pages permission callback remains" >&2; exit 1; fi
 echo "Grenada WP Control Phase 5 capability isolation verification passed."
 
-grep -q "0.5.3-phase5-managed-code" "$PLUGIN/wp-control-mcp.php"
+grep -q "0.5.4-phase5-managed-code-guard" "$PLUGIN/wp-control-mcp.php"
 grep -q "plugin-update-managed-file" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 grep -q "theme-create-child-theme" "$PLUGIN/includes/class-wpcmcp-abilities.php"
 grep -q "theme-update-managed-file" "$PLUGIN/includes/class-wpcmcp-abilities.php"
