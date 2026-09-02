@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Grenada WP Control
  * Description: Secure WordPress MCP abilities for site diagnostics and controlled page operations.
- * Version: 0.5.5-phase5-checkpoint-fix
+ * Version: 0.6.0-phase6-diagnostics
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Requires Plugins: mcp-adapter
@@ -10,7 +10,7 @@
  * Text Domain: wp-control-mcp
  */
 defined('ABSPATH')||exit;
-define('WPCMCP_VERSION','0.5.5-phase5-checkpoint-fix');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
+define('WPCMCP_VERSION','0.6.0-phase6-diagnostics');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
 require_once WPCMCP_DIR.'includes/class-wpcmcp-roles.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-audit.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-checkpoint.php';
@@ -25,6 +25,8 @@ require_once WPCMCP_DIR.'includes/class-wpcmcp-code-checkpoint.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-managed-code-support.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin-theme-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-managed-code-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-diagnostic-support.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-diagnostic-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin.php';
 WPCMCP_Plugin::instance()->boot();
