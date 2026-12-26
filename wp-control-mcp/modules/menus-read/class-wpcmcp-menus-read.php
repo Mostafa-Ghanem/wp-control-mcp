@@ -105,14 +105,29 @@ final class WPCMCP_Menus_Read {
 		if ( ! $menu || (int) $menu->term_id !== $menu_id ) {
 			return self::not_found();
 		}
-		// OBJECT keeps the stored menu_order. The default ARRAY_A makes core renumber it 1..n.
-		$raw = wp_get_nav_menu_items( $menu_id, array( 'post_status' => 'any', 'output' => 'OBJECT' ) );
+		// Outside wp-admin core drops items whose object is gone or in the trash. Without them a write could not see,
+		// reorder or restore the whole menu, so clear core's mark while it reads and remember which items had it.
+		$invalid = array();
+		$unmark  = static function ( $item ) use ( &$invalid ) {
+			if ( is_object( $item ) && ! empty( $item->_invalid ) ) {
+				$invalid[ (int) $item->ID ] = true;
+				$item->_invalid             = false;
+			}
+			return $item;
+		};
+		add_filter( 'wp_setup_nav_menu_item', $unmark, PHP_INT_MAX );
+		try {
+			// OBJECT keeps the stored menu_order. The default ARRAY_A makes core renumber it 1..n.
+			$raw = wp_get_nav_menu_items( $menu_id, array( 'post_status' => 'any', 'output' => 'OBJECT' ) );
+		} finally {
+			remove_filter( 'wp_setup_nav_menu_item', $unmark, PHP_INT_MAX );
+		}
 		if ( ! is_array( $raw ) ) {
 			return self::not_found();
 		}
 		$items = array();
 		foreach ( $raw as $item ) {
-			$items[] = self::item_state( $item );
+			$items[] = self::item_state( $item, isset( $invalid[ (int) $item->ID ] ) );
 		}
 		usort(
 			$items,
@@ -131,7 +146,7 @@ final class WPCMCP_Menus_Read {
 		);
 	}
 
-	private static function item_state( $item ) {
+	private static function item_state( $item, $invalid ) {
 		return array(
 			'id'          => (int) $item->ID,
 			'title'       => (string) ( $item->title ?? '' ),
@@ -146,8 +161,7 @@ final class WPCMCP_Menus_Read {
 			'description' => (string) ( $item->description ?? '' ),
 			'attr_title'  => (string) ( $item->attr_title ?? '' ),
 			'xfn'         => (string) ( $item->xfn ?? '' ),
-			// Core sets _invalid when the object of a post_type or taxonomy item no longer exists.
-			'invalid'     => ! empty( $item->_invalid ),
+			'invalid'     => $invalid,
 		);
 	}
 

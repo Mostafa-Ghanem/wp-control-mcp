@@ -17,6 +17,8 @@ check( 'items are in menu order', ! is_wp_error( $r ) && array( 11, 12, 13 ) ===
 $i = is_wp_error( $r ) ? array() : $r['items'][1];
 check( 'item fields and types', array( 'id' => 12, 'title' => 'Second', 'url' => 'https://example.test/12', 'type' => 'custom', 'object' => 'custom', 'object_id' => 12, 'parent_id' => 11, 'position' => 2, 'target' => '_blank', 'classes' => array( 'cta', 'big' ), 'description' => '', 'attr_title' => '', 'xfn' => '', 'invalid' => false ) === $i, $i );
 check( 'a broken item is flagged', true === ( $r['items'][2]['invalid'] ?? null ) );
+check( 'position is the stored menu_order, not a renumbered one', array( 1, 2, 13 ) === array_column( $r['items'] ?? array(), 'position' ), $r );
+check( 'core hides broken items again after the read', array( 11, 12 ) === array_column( wp_get_nav_menu_items( 3 ), 'ID' ) );
 check( 'menu summary', array( 'id' => 3, 'name' => 'Main', 'slug' => 'main', 'locations' => array( 'primary' ) ) === ( $r['menu'] ?? null ), $r );
 check( 'state_hash is the guard hash of menu_state()', WPCMCP_Guard::state_hash( WPCMCP_Menus_Read::menu_state( 3 ) ) === ( $r['state_hash'] ?? '' ) );
 $h = $r['state_hash'] ?? ''; $w['menu_items'][3][0]->title = 'Changed';

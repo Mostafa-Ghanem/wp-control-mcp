@@ -40,6 +40,8 @@ wps_reset();
 function add_filter( $h, $cb, $p = 10, $n = 1 ) { $GLOBALS['wps_hooks'][ $h ][ $p ][] = array( $cb, $n ); return true; }
 function add_action( $h, $cb, $p = 10, $n = 1 ) { return add_filter( $h, $cb, $p, $n ); }
 function has_filter( $h ) { return ! empty( $GLOBALS['wps_hooks'][ $h ] ); }
+if ( ! function_exists( 'remove_filter' ) ) { function remove_filter( $h, $cb, $p = 10 ) { foreach ( isset( $GLOBALS['wps_hooks'][ $h ][ $p ] ) ? $GLOBALS['wps_hooks'][ $h ][ $p ] : array() as $i => $x ) { if ( $cb === $x[0] ) { unset( $GLOBALS['wps_hooks'][ $h ][ $p ][ $i ] ); return true; } } return false; } }
+if ( ! function_exists( 'is_admin' ) ) { function is_admin() { return ! empty( $GLOBALS['wps']['is_admin'] ); } }
 function remove_all_filters( $h ) { unset( $GLOBALS['wps_hooks'][ $h ] ); return true; }
 function apply_filters( $h, $v = null, ...$a ) {
 	$hooks = isset( $GLOBALS['wps_hooks'][ $h ] ) ? $GLOBALS['wps_hooks'][ $h ] : array(); ksort( $hooks );
@@ -153,7 +155,18 @@ function get_the_terms( $id, $tax ) { $t = wp_get_object_terms( is_object( $id )
 /* Classic menus. */
 function wp_get_nav_menus() { return array_values( $GLOBALS['wps']['menus'] ); }
 function wp_get_nav_menu_object( $m ) { $id = is_object( $m ) ? $m->term_id : (int) $m; return isset( $GLOBALS['wps']['menus'][ $id ] ) ? $GLOBALS['wps']['menus'][ $id ] : false; }
-function wp_get_nav_menu_items( $m, $a = array() ) { $o = wp_get_nav_menu_object( $m ); return $o ? ( isset( $GLOBALS['wps']['menu_items'][ $o->term_id ] ) ? $GLOBALS['wps']['menu_items'][ $o->term_id ] : array() ) : false; }
+/* Like core: only published items by default, invalid items are dropped outside wp-admin, and the default ARRAY_A output renumbers menu_order. */
+function wp_get_nav_menu_items( $m, $a = array() ) {
+	$o = wp_get_nav_menu_object( $m ); if ( ! $o ) { return false; }
+	$a += array( 'post_status' => 'publish', 'output' => 'ARRAY_A' ); $items = array();
+	foreach ( isset( $GLOBALS['wps']['menu_items'][ $o->term_id ] ) ? $GLOBALS['wps']['menu_items'][ $o->term_id ] : array() as $p ) {
+		if ( 'any' !== $a['post_status'] && ! in_array( $p->post_status, (array) $a['post_status'], true ) ) { continue; }
+		$p = apply_filters( 'wp_setup_nav_menu_item', clone $p );
+		if ( is_admin() || empty( $p->_invalid ) ) { $items[] = $p; }
+	}
+	if ( 'ARRAY_A' === $a['output'] ) { usort( $items, static function ( $x, $y ) { return $x->menu_order - $y->menu_order; } ); foreach ( $items as $i => $p ) { $p->menu_order = $i + 1; } }
+	return apply_filters( 'wp_get_nav_menu_items', $items, $o, $a );
+}
 function get_nav_menu_locations() { return $GLOBALS['wps']['locations']; }
 function get_registered_nav_menus() { return $GLOBALS['wps']['registered_locations']; }
 

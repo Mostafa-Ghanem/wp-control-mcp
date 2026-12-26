@@ -25,7 +25,7 @@ Each item from `menu-get` has these fields, in this order:
 - Items are sorted by `position`, then by `id`.
 - `position` is the stored `menu_order`.
 - `classes` drops empty class names.
-- `invalid` is true when core marks the item's object as missing. See "Behaviour on a real site".
+- `invalid` is true when core marks the item as broken: its page, term or post type is gone, or its page is in the trash. Visitors do not see such an item, but it is still part of the menu.
 
 ## state_hash
 
@@ -44,7 +44,8 @@ Each item from `menu-get` has these fields, in this order:
 
 These points come from the official source listing of `wp_get_nav_menu_items()` on developer.wordpress.org. They have not been checked on a live site.
 
-- Core removes invalid items unless `is_admin()` is true. REST and MCP requests are not admin requests, so an item whose object was deleted is normally left out. Then `invalid` is false for every item that is returned.
+- Core removes invalid items unless `is_admin()` is true, and REST and MCP requests are not admin requests. The module clears core's mark with a `wp_setup_nav_menu_item` filter during its own read, so these items are returned with `invalid: true`. Other reads are not affected.
+- Core returns no items when the menu's `count` is 0, and `count` includes published items only. A menu that has only draft items therefore reads as empty.
 - The default `output` is `ARRAY_A`, and with it core renumbers `menu_order` as 1..n. This module passes `'output' => 'OBJECT'` so that `position` is the stored value.
 - `wp_get_nav_menu_object()` also matches a menu by slug or name. The module checks that the term ID matches the ID that was asked for.
 
@@ -55,4 +56,4 @@ These points come from the official source listing of `wp_get_nav_menu_items()` 
 
 ## Tests
 
-`tests/acceptance/N01-menus-read-test.php` runs 18 checks against the in-memory WordPress stubs in `tests/lib/wp-stubs.php`. Those checks show the module's logic. They do not run WordPress.
+`tests/acceptance/N01-menus-read-test.php` runs 20 checks against the in-memory WordPress stubs in `tests/lib/wp-stubs.php`. Those checks show the module's logic. They do not run WordPress.
