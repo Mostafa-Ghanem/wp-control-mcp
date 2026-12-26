@@ -6,9 +6,20 @@ require __DIR__ . '/../lib/harness.php';
  * Taxonomy and term functions that the stubs do not have. They follow WordPress where the module depends on it:
  * a numeric string is looked up as a name or slug and becomes a new term when nothing matches (the trap that
  * integer term IDs avoid), term_exists() returns array( term_id, term_taxonomy_id ), and wp_insert_term() puts the
- * existing term ID in its error data.
+ * existing term ID in its error data. Names follow WordPress 6.9: the pre_term_name filters strip tags and encode &,
+ * wp_insert_term() removes one level of slashes, names match without case and among siblings only, and a slug that
+ * another name already uses gets a number instead of an error.
  */
-function sanitize_title( $s ) { return trim( (string) preg_replace( '/[^a-z0-9]+/', '-', strtolower( (string) $s ) ), '-' ); }
+function sanitize_title( $s ) {
+	$s = preg_replace( '/&.+?;/', '', strtolower( strip_tags( (string) $s ) ) );
+	$s = preg_replace( '/[^%a-z0-9 _-]/', '', str_replace( array( '.', '/' ), '-', $s ) );
+	return trim( (string) preg_replace( '/-+/', '-', preg_replace( '/\s+/', '-', $s ) ), '-' );
+}
+/* The pre_term_name filters (sanitize_text_field, wp_filter_kses, _wp_specialchars): slashed in, slashed out. */
+function sanitize_term_field( $field, $value, $id, $taxonomy, $context ) {
+	if ( 'db' !== $context || 'name' !== $field ) { return 'slug' === $field ? sanitize_title( $value ) : $value; }
+	return addslashes( htmlspecialchars( stripslashes( sanitize_text_field( $value ) ), ENT_NOQUOTES, 'UTF-8', false ) );
+}
 function get_taxonomy( $name ) { return isset( $GLOBALS['wps']['tax'][ $name ] ) ? $GLOBALS['wps']['tax'][ $name ] : false; }
 function taxonomy_exists( $name ) { return false !== get_taxonomy( $name ); }
 function get_taxonomies( $args = array(), $output = 'names' ) {
@@ -29,20 +40,16 @@ function register_taxonomy( $name, $types, $caps, $args = array() ) {
 }
 function term_row( $id ) { return isset( $GLOBALS['wps']['term_rows'][ $id ] ) ? $GLOBALS['wps']['term_rows'][ $id ] : null; }
 function term_copy( $id ) { $row = term_row( $id ); return $row ? clone $row : null; }
-function term_find( $value, $taxonomy ) {
-	$slug = sanitize_title( $value );
-	foreach ( $GLOBALS['wps']['term_rows'] as $row ) {
-		if ( $row->taxonomy === $taxonomy && ( $row->name === $value || $row->slug === $slug ) ) { return (int) $row->term_id; }
-	}
-	return 0;
-}
 function term_exists( $term, $taxonomy = '', $parent = null ) {
 	if ( is_int( $term ) ) {
 		$row = term_row( $term );
-		return $row && ( '' === $taxonomy || $row->taxonomy === $taxonomy ) ? array( 'term_id' => $term, 'term_taxonomy_id' => $term + 100 ) : null;
+		return $row && ( '' === $taxonomy || $row->taxonomy === $taxonomy ) ? array( 'term_id' => (string) $term, 'term_taxonomy_id' => (string) ( $term + 100 ) ) : null;
 	}
-	$id = term_find( (string) $term, $taxonomy );
-	return $id ? array( 'term_id' => $id, 'term_taxonomy_id' => $id + 100 ) : null;
+	$term = trim( wp_unslash( (string) $term ) );
+	$args = array( 'taxonomy' => $taxonomy, 'get' => 'all', 'orderby' => 'term_id', 'number' => 1 ) + ( is_numeric( $parent ) ? array( 'parent' => (int) $parent ) : array() );
+	$rows = get_terms( $args + array( 'slug' => sanitize_title( $term ) ) );
+	$rows = $rows ? $rows : get_terms( $args + array( 'name' => $term ) );
+	return $rows ? array( 'term_id' => (string) $rows[0]->term_id, 'term_taxonomy_id' => (string) ( $rows[0]->term_id + 100 ) ) : null;
 }
 function get_term( $term, $taxonomy = '' ) {
 	$id = (int) $term;
@@ -59,9 +66,18 @@ function get_terms( $args = array() ) {
 	foreach ( $GLOBALS['wps']['term_rows'] as $row ) {
 		if ( $row->taxonomy !== $tax ) { continue; }
 		if ( ! empty( $args['search'] ) && false === stripos( $row->name, $args['search'] ) && false === stripos( $row->slug, $args['search'] ) ) { continue; }
+		// hide_empty is on unless the caller turns it off. An empty string as name or slug does not filter.
+		if ( ( ! isset( $args['get'] ) || 'all' !== $args['get'] ) && ( ! isset( $args['hide_empty'] ) || $args['hide_empty'] ) && ! $row->count ) { continue; }
+		if ( isset( $args['parent'] ) && '' !== $args['parent'] && $row->parent !== (int) $args['parent'] ) { continue; }
+		if ( isset( $args['name'] ) && '' !== $args['name'] ) {
+			$wanted = array_map( function ( $n ) use ( $tax ) { return strtolower( stripslashes( sanitize_term_field( 'name', $n, 0, $tax, 'db' ) ) ); }, (array) $args['name'] );
+			if ( ! in_array( strtolower( $row->name ), $wanted, true ) ) { continue; }
+		}
+		if ( isset( $args['slug'] ) && '' !== $args['slug'] && ! in_array( $row->slug, array_map( 'sanitize_title', (array) $args['slug'] ), true ) ) { continue; }
 		$rows[] = clone $row;
 	}
-	usort( $rows, function ( $a, $b ) { return strcmp( $a->name, $b->name ); } );
+	$by_id = isset( $args['orderby'] ) && 'term_id' === $args['orderby'];
+	usort( $rows, function ( $a, $b ) use ( $by_id ) { return $by_id ? $a->term_id - $b->term_id : strcasecmp( $a->name, $b->name ); } );
 	if ( isset( $args['fields'] ) && 'count' === $args['fields'] ) { return count( $rows ); }
 	$offset = isset( $args['offset'] ) ? (int) $args['offset'] : 0;
 	$number = isset( $args['number'] ) ? (int) $args['number'] : 0;
@@ -70,14 +86,23 @@ function get_terms( $args = array() ) {
 function wp_insert_term( $term, $taxonomy, $args = array() ) {
 	if ( ! taxonomy_exists( $taxonomy ) ) { return new WP_Error( 'invalid_taxonomy', 'Invalid taxonomy.' ); }
 	if ( ! empty( $GLOBALS['wps']['fail_insert_term'] ) ) { $GLOBALS['wps']['fail_insert_term'] = false; return new WP_Error( 'db_insert_error', 'Insert failed.' ); }
-	$term = trim( (string) $term );
-	if ( '' === $term ) { return new WP_Error( 'empty_term_name', 'A name is required.' ); }
-	$slug = isset( $args['slug'] ) && '' !== $args['slug'] ? sanitize_title( $args['slug'] ) : sanitize_title( $term );
-	$dup  = term_find( $term, $taxonomy );
-	if ( ! $dup ) { $dup = term_find( $slug, $taxonomy ); }
-	if ( $dup ) { return new WP_Error( 'term_exists', 'A term with the name provided already exists in this taxonomy.', $dup ); }
-	$id = ++$GLOBALS['wps']['next_id'];
-	$GLOBALS['wps']['term_rows'][ $id ] = (object) array( 'term_id' => $id, 'name' => $term, 'slug' => $slug, 'taxonomy' => $taxonomy, 'parent' => 0, 'count' => 0, 'description' => '' );
+	if ( '' === trim( (string) $term ) ) { return new WP_Error( 'empty_term_name', 'A name is required.' ); }
+	$name = wp_unslash( sanitize_term_field( 'name', $term, 0, $taxonomy, 'db' ) );
+	if ( '' === $name ) { return new WP_Error( 'invalid_term_name', 'Invalid term name.' ); }
+	$parent   = isset( $args['parent'] ) ? (int) $args['parent'] : 0;
+	$provided = ! empty( $args['slug'] );
+	$slug     = sanitize_title( $provided ? $args['slug'] : $name );
+	$siblings = array( 'taxonomy' => $taxonomy, 'hide_empty' => false ) + ( get_taxonomy( $taxonomy )->hierarchical ? array( 'parent' => $parent ) : array() );
+	$by_slug  = '' !== $slug ? get_terms( array( 'taxonomy' => $taxonomy, 'get' => 'all', 'slug' => $slug ) ) : array();
+	foreach ( get_terms( $siblings + array( 'name' => array( wp_slash( $name ) ) ) ) as $row ) {
+		if ( ! $provided || $row->slug === $slug || $by_slug ) { return new WP_Error( 'term_exists', 'A term with the name provided already exists.', $row->term_id ); }
+	}
+	$slugs = array_column( $GLOBALS['wps']['term_rows'], 'slug' );
+	for ( $base = $slug, $n = 2; '' !== $slug && in_array( $slug, $slugs, true ); $n++ ) { $slug = "$base-$n"; }
+	$id   = ++$GLOBALS['wps']['next_id'];
+	$slug = '' === $slug ? (string) $id : $slug; // A name without a usable slug gets its ID as slug.
+	$GLOBALS['wps']['term_rows'][ $id ] = (object) array( 'term_id' => $id, 'name' => $name, 'slug' => $slug, 'taxonomy' => $taxonomy, 'parent' => $parent, 'count' => 0, 'description' => '' );
+	if ( ! empty( $GLOBALS['wps']['throw_after_insert'] ) ) { $GLOBALS['wps']['throw_after_insert'] = false; throw new RuntimeException( 'A created_term hook failed.' ); }
 	if ( ! empty( $GLOBALS['wps']['hide_next_term'] ) ) { $GLOBALS['wps']['hide_next_term'] = false; $GLOBALS['wps']['hidden_term'] = $id; }
 	return array( 'term_id' => $id, 'term_taxonomy_id' => $id + 100 );
 }
@@ -108,7 +133,7 @@ function wp_set_object_terms( $object_id, $terms, $taxonomy, $append = false ) {
 	if ( $append ) { foreach ( wp_get_object_terms( $object_id, $taxonomy ) as $t ) { $all[] = (int) $t->term_id; } }
 	$all = array_values( array_unique( $all ) );
 	$GLOBALS['wps']['terms'][ $object_id ][ $taxonomy ] = array_map( 'term_copy', $all );
-	return array_map( function ( $id ) { return $id + 100; }, $all );
+	return array_map( function ( $id ) { return (string) ( $id + 100 ); }, $ids ); // Append mode returns only the terms it was given.
 }
 
 /* Helpers. */
@@ -140,8 +165,8 @@ foreach ( array(
 ) as $t => $a ) {
 	register_post_type( $t, array( 'public' => true, 'show_ui' => true ) + $a );
 }
-register_taxonomy( 'category', 'post', array( 'manage_terms' => 'manage_categories', 'assign_terms' => 'edit_posts' ), array( 'label' => 'Categories', 'hierarchical' => true ) );
-register_taxonomy( 'post_tag', 'post', array( 'manage_terms' => 'manage_post_tags', 'assign_terms' => 'edit_posts' ), array( 'label' => 'Tags' ) );
+register_taxonomy( 'category', 'post', array( 'manage_terms' => 'manage_categories', 'assign_terms' => 'assign_categories' ), array( 'label' => 'Categories', 'hierarchical' => true ) );
+register_taxonomy( 'post_tag', 'post', array( 'manage_terms' => 'manage_post_tags', 'assign_terms' => 'assign_post_tags' ), array( 'label' => 'Tags' ) );
 register_taxonomy( 'genre', 'project', array( 'manage_terms' => 'manage_genres', 'assign_terms' => 'assign_genres' ), array( 'label' => 'Genres' ) );
 register_taxonomy( 'topic', array( 'post', 'attachment' ), array( 'manage_terms' => 'manage_topics', 'assign_terms' => 'edit_posts' ), array( 'label' => 'Topics' ) );
 register_taxonomy( 'internal_tax', 'post', array( 'manage_terms' => 'manage_options', 'assign_terms' => 'edit_posts' ), array( 'show_ui' => false, 'public' => false ) );
@@ -228,6 +253,32 @@ $new_id = (int) ( err( $r, 'restore_info' )['created_term_id'] ?? 0 );
 check( 'a created term that cannot be read back is reported, not hidden', 'wpcmcp_write_failed' === code( $r ) && 'wpcmcp_term_missing' === err( $r, 'cause' ) && false === err( $r, 'rolled_back' ) && $new_id > 0 && 1 === named( 'Unreadable' ), $r );
 check( 'the failed create is audited as failed', 'failed' === last_audit( 'status' ) );
 
+/* term-create reports the name and slug that WordPress stored, and compares names the way WordPress does. */
+$r = create_term_confirmed( array( 'name' => 'Q&A <b>Desk</b>' ) );
+check( 'the stored name and slug are reported', ! is_wp_error( $r ) && 'Q&amp;A Desk' === $r['after']['name'] && 'qa-desk' === $r['after']['slug'] && $r['after']['name'] === term_row( $r['term_id'] )->name, $r );
+check( 'the dry run already shows the name WordPress will store', ! is_wp_error( $r ) && 'Q&amp;A Desk' === $r['before']['name'] && '' === $r['before']['slug'], $r );
+$dup = create_term_confirmed( array( 'name' => 'q&a desk', 'slug' => 'other-desk' ) );
+check( 'an encoded name is found again, without case', 'wpcmcp_term_exists' === code( $dup ) && ! is_wp_error( $r ) && $r['term_id'] === err( $dup, 'existing_term_id' ), $dup );
+$r = create_term_confirmed( array( 'name' => 'AC\\DC' ) );
+check( 'a backslash in a name is kept', ! is_wp_error( $r ) && 'AC\\DC' === $r['after']['name'] && 'AC\\DC' === term_row( $r['term_id'] )->name, $r );
+$dup = create_term_confirmed( array( 'name' => 'AC\\DC', 'slug' => 'ac-dc-2' ) );
+check( 'a name with a backslash is found again', 'wpcmcp_term_exists' === code( $dup ) && ! is_wp_error( $r ) && $r['term_id'] === err( $dup, 'existing_term_id' ), $dup );
+$c = create_term_confirmed( array( 'name' => 'C' ) );
+$dup = create_term_confirmed( array( 'name' => 'C++' ) );
+check( 'a name whose automatic slug is taken is refused', 'wpcmcp_term_exists' === code( $dup ) && ! is_wp_error( $c ) && $c['term_id'] === err( $dup, 'existing_term_id' ), $dup );
+$r = create_term_confirmed( array( 'name' => 'C++', 'slug' => 'C Plus Plus' ) );
+check( 'the same name works with its own slug, and the stored slug is reported', ! is_wp_error( $r ) && 'C++' === $r['after']['name'] && 'c-plus-plus' === $r['after']['slug'], $r );
+$r = create_term_confirmed( array( 'name' => '0' ) );
+check( 'the name 0 is accepted', ! is_wp_error( $r ) && '0' === $r['after']['name'], $r );
+$r = create_term_confirmed( array( 'name' => '+++' ) );
+check( 'a name without a slug of its own does not match every term', ! is_wp_error( $r ) && '+++' === $r['after']['name'] && (string) $r['term_id'] === $r['after']['slug'], $r );
+check( 'a name of tags only is refused', 'wpcmcp_term_name_required' === code( create_term( array( 'name' => '<b></b>', 'dry_run' => true ) ) ) );
+$w['throw_after_insert'] = true;
+$r = create_term_confirmed( array( 'name' => 'Hooked' ) );
+$left = 0;
+foreach ( $w['term_rows'] as $row ) { if ( 'Hooked' === $row->name ) { $left = $row->term_id; } }
+check( 'a term left behind by a failing hook is reported', 'wpcmcp_write_failed' === code( $r ) && false === err( $r, 'rolled_back' ) && $left > 0 && $left === ( err( $r, 'restore_info' )['existing_term_id'] ?? 0 ), $r );
+
 /* content-set-terms. */
 $r = set_terms( array( 'term_ids' => array( 23, 22 ), 'mode' => 'replace' ) );
 check( 'replace mode sets two terms and drops the old one', ! is_wp_error( $r ) && true === $r['applied'] && array( 21 ) === $r['before']['terms']['category'] && array( 22, 23 ) === $r['after']['terms']['category'], $r );
@@ -267,6 +318,11 @@ foreach ( array( 'internal_tax', 'wp_theme' ) as $t ) {
 check( 'a missing item and an attachment look missing', 'wpcmcp_content_not_found' === code( set_terms( array( 'post_id' => 999 ) ) ) && 'wpcmcp_content_not_found' === code( set_terms( array( 'post_id' => 5 ) ) ) );
 $w['denied'] = array( 'edit_post:1' );
 check( 'edit_post is checked for the item', 'wpcmcp_forbidden' === code( set_terms() ) );
+$w['denied'] = array( 'assign_categories' );
+check( 'assign_terms of the built-in taxonomy is checked, not only edit_posts', 'wpcmcp_forbidden' === code( set_terms() ) );
+$w['denied'] = array( 'assign_term:22' );
+$before_calls = term_calls_count();
+check( 'assign_term is checked for each term, as the REST API does', 'wpcmcp_forbidden' === code( set_terms( array( 'term_ids' => array( 23, 22 ) ) ) ) && $before_calls === term_calls_count() );
 $w['denied'] = array( 'assign_genres' );
 check( 'the assign capability of the taxonomy is checked', 'wpcmcp_forbidden' === code( set_terms( array( 'post_id' => 3, 'taxonomy' => 'genre', 'term_ids' => array( 41 ) ) ) ) );
 $w['denied'] = array();

@@ -70,7 +70,7 @@ final class WPCMCP_Terms {
 			array(
 				'name'          => 'term-create',
 				'label'         => 'Create Term',
-				'description'   => 'Creates one top-level term in a taxonomy from taxonomy-list. Needs confirm=true and the expected_state_hash from a dry_run call with the same input. Needs the manage_terms capability of the taxonomy. Categories need manage_categories, which the service role does not have, so creating a category is refused; a tag or a custom taxonomy works when its manage capability is granted. A name or slug that is already in use is refused, and the error data holds existing_term_id. This module never deletes or merges terms: if the write fails after the term was created, the term stays and restore_info holds its ID.',
+				'description'   => 'Creates one top-level term in a taxonomy from taxonomy-list. Needs confirm=true and the expected_state_hash from a dry_run call with the same input. Needs the manage_terms capability of the taxonomy. Categories need manage_categories, which the service role does not have, so creating a category is refused; a tag or a custom taxonomy works when its manage capability is granted. A name or slug that is already in use is refused, and the error data holds existing_term_id. WordPress removes tags from the name and stores & as &amp;: after holds the name and slug that were stored. This module never deletes or merges terms: if the write fails after the term was created, the term stays and restore_info holds its ID.',
 				'mode'          => 'write',
 				'capability'    => 'edit_posts',
 				'callback'      => array( __CLASS__, 'create_term' ),
@@ -196,7 +196,8 @@ final class WPCMCP_Terms {
 		if ( ! self::may( $object, 'manage_terms' ) ) {
 			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot create terms in this taxonomy. Its manage_terms capability is missing. For categories that is manage_categories, which the service role does not have.', 'wp-control-mcp' ), array( 'status' => 403 ) );
 		}
-		$name = isset( $input['name'] ) && is_string( $input['name'] ) ? trim( sanitize_text_field( $input['name'] ) ) : '';
+		// The form WordPress stores: tags removed, & encoded. The dry run shows it and the duplicate check compares it.
+		$name = isset( $input['name'] ) && is_string( $input['name'] ) ? trim( wp_unslash( sanitize_term_field( 'name', wp_slash( $input['name'] ), 0, $taxonomy, 'db' ) ) ) : '';
 		if ( '' === $name ) {
 			return new WP_Error( 'wpcmcp_term_name_required', __( 'A term name is required.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
@@ -214,24 +215,30 @@ final class WPCMCP_Terms {
 				'resource_type' => 'term',
 				'resource_id'   => $taxonomy,
 				'input'         => $input,
-				'read'          => function () use ( $taxonomy, $name, $slug ) {
-					return self::create_state( $taxonomy, $name, $slug );
+				'read'          => function () use ( $taxonomy, $name, $slug, &$created ) {
+					// After the write, report the name and slug that WordPress stored, not the ones that were sent.
+					return $created ? self::created_state( $taxonomy, $created ) : self::create_state( $taxonomy, $name, $slug );
 				},
 				'apply'         => function () use ( $taxonomy, $name, $slug, &$created ) {
-					$inserted = wp_insert_term( $name, $taxonomy, '' !== $slug ? array( 'slug' => $slug ) : array() );
+					$inserted = wp_insert_term( wp_slash( $name ), $taxonomy, '' !== $slug ? array( 'slug' => $slug ) : array() );
 					if ( is_wp_error( $inserted ) || ! is_array( $inserted ) || empty( $inserted['term_id'] ) ) {
 						return new WP_Error( 'wpcmcp_term_insert_failed', 'The term could not be created.' );
 					}
 					$created = (int) $inserted['term_id'];
 					return true;
 				},
-				'verify'        => function () use ( $taxonomy, &$created ) {
-					$term = $created ? get_term( $created, $taxonomy ) : null;
-					return is_object( $term ) && ! is_wp_error( $term ) && $taxonomy === (string) $term->taxonomy ? true : new WP_Error( 'wpcmcp_term_missing', 'The new term could not be read back.' );
+				'verify'        => function ( $after ) use ( &$created ) {
+					// The read returns an error when the term is missing. The stored name is reported, not compared: a site filter may change it.
+					return $created > 0 && $created === $after['existing_term_id'];
 				},
-				'restore'       => function () use ( &$created ) {
+				'restore'       => function () use ( $taxonomy, $name, $slug, &$created ) {
 					// Nothing is deleted. A term that a failed write left behind is reported, and the caller decides.
-					return $created ? array( 'created_term_id' => $created ) : true;
+					if ( $created ) {
+						return array( 'created_term_id' => $created );
+					}
+					// A hook can fail after WordPress stored the term, and then its ID was never returned.
+					$found = self::existing_term_id( $taxonomy, $name, $slug );
+					return $found ? array( 'existing_term_id' => $found ) : true;
 				},
 			)
 		);
@@ -277,6 +284,9 @@ final class WPCMCP_Terms {
 			$term    = $term_id > 0 ? get_term( $term_id, $taxonomy ) : null;
 			if ( ! is_object( $term ) || is_wp_error( $term ) || $taxonomy !== (string) $term->taxonomy ) {
 				return new WP_Error( 'wpcmcp_term_not_found', __( 'A term ID is not a term of this taxonomy. Call term-list for the IDs you can use.', 'wp-control-mcp' ), array( 'status' => 404 ) );
+			}
+			if ( ! current_user_can( 'assign_term', $term_id ) ) {
+				return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot assign one of these terms.', 'wp-control-mcp' ), array( 'status' => 403 ) );
 			}
 			$ids[] = $term_id;
 		}
@@ -347,16 +357,39 @@ final class WPCMCP_Terms {
 		return '' !== $cap && current_user_can( $cap );
 	}
 
-	/* The ID of the term that already has this name or slug, or 0. */
+	/*
+	 * The ID of the term that already has this name or slug, or 0. Without a slug, the one WordPress would make from the
+	 * name counts. Not term_exists(): it looks a name up as a slug first, so "C++" with its own slug would match "C", and
+	 * a name that gives an empty slug would match any term.
+	 */
 	private static function existing_term_id( $taxonomy, $name, $slug ) {
-		$found = term_exists( $name, $taxonomy );
-		if ( ! $found && '' !== $slug ) {
-			$found = term_exists( $slug, $taxonomy );
+		$slug    = '' !== $slug ? $slug : sanitize_title( $name );
+		$lookups = array( array( 'name' => array( wp_slash( $name ) ) ) );
+		if ( '' !== $slug ) {
+			$lookups[] = array( 'slug' => array( $slug ) );
 		}
-		if ( is_array( $found ) && isset( $found['term_id'] ) ) {
-			return (int) $found['term_id'];
+		foreach ( $lookups as $lookup ) {
+			$found = get_terms( $lookup + array( 'taxonomy' => $taxonomy, 'hide_empty' => false, 'orderby' => 'term_id', 'number' => 1, 'suppress_filter' => true ) );
+			if ( is_array( $found ) && $found ) {
+				$term = reset( $found );
+				return (int) $term->term_id;
+			}
 		}
-		return is_numeric( $found ) ? (int) $found : 0;
+		return 0;
+	}
+
+	/* The state after a term create, read from the stored term. */
+	private static function created_state( $taxonomy, $term_id ) {
+		$term = get_term( $term_id, $taxonomy );
+		if ( ! is_object( $term ) || is_wp_error( $term ) || $taxonomy !== (string) $term->taxonomy ) {
+			return new WP_Error( 'wpcmcp_term_missing', 'The new term could not be read back.' );
+		}
+		return array(
+			'taxonomy'         => $taxonomy,
+			'name'             => (string) $term->name,
+			'slug'             => (string) $term->slug,
+			'existing_term_id' => (int) $term->term_id,
+		);
 	}
 
 	/* The state of a term create: what a write would collide with. Its hash changes when a matching term appears. */

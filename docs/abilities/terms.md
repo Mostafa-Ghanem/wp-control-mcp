@@ -19,11 +19,13 @@ All four need `edit_posts`, and are reached through the meta endpoint (see `docs
 
 - **Served.** A taxonomy is served when it has `show_ui` or is `public`, its name does not start with `wp_` or `wpcmcp_`, and at least one of its object types is a content type that `content-read` serves.
 - **Listed.** `taxonomy-list` lists served taxonomies the user can assign (`assign_terms`) or manage (`manage_terms`). `object_types` names only the served content types. `can_assign` and `can_manage` say which of the two the user holds.
-- **Used.** `term-list` needs assign or manage. `term-create` needs manage. `content-set-terms` needs assign and `edit_post` on the item. The taxonomy must be attached to the item's content type.
+- **Used.** `term-list` needs assign or manage. `term-create` needs manage. `content-set-terms` needs assign, `assign_term` on each ID it is given (the check the REST API makes), and `edit_post` on the item. The taxonomy must be attached to the item's content type.
 
 ## Writes
 
 - **`term-create`** refuses a name or slug that is already in use, before the guard runs, and the error data holds `existing_term_id`. Otherwise it goes through the guard. Its state is the name, the slug and the ID of any term that matches, so `expected_state_hash` must come from a `dry_run` call with the same input.
+- **Stored name and slug.** WordPress filters a term name before it stores it: tags are removed and `&` becomes `&amp;`. `before.name` (also in a dry run) is the name as WordPress will store it. `after.name` and `after.slug` are read back from the stored term, so use those. A backslash in a name is kept.
+- **What counts as in use.** The stored form of the name is compared without case, in the whole taxonomy. Without `slug`, the slug WordPress would make from the name counts too, so `C++` is refused when a term has the slug `c`; send your own `slug` to create it. WordPress itself would allow the same name under another parent, and would number a slug that is taken. This module refuses both and returns the ID.
 - **`content-set-terms`** uses `WPCMCP_Content_Read::content_state()` as its state. Its `same` callback ignores `modified_gmt`, because restoring terms can leave that field changed. Verification compares the term IDs of the taxonomy with the IDs that were requested. Restore sets the earlier IDs back.
 - **Term IDs are integers.** The schema refuses a numeric string. WordPress would look a string up as a name or slug and create a new term with that name if nothing matched.
 - **Wrong taxonomy.** An ID that is not a term of the given taxonomy is refused with `wpcmcp_term_not_found`, whether it does not exist or belongs to another taxonomy. The module checks this itself, not only through `get_term()`.
@@ -35,14 +37,14 @@ All four need `edit_posts`, and are reached through the meta endpoint (see `docs
 
 ## Terms are never deleted
 
-This module has no term delete or merge. If `term-create` fails after WordPress has created the term, the term stays. The error reports it as `restore_info.created_term_id`, and `rolled_back` is `false`.
+This module has no term delete or merge. If `term-create` fails after WordPress has created the term, the term stays. The error reports it as `restore_info.created_term_id`, and `rolled_back` is `false`. If a hook of another plugin fails before WordPress returns the ID, the term is looked up by name and reported as `restore_info.existing_term_id`.
 
 ## Errors
 
 | Code | Status | When |
 |---|---|---|
 | `wpcmcp_taxonomy_not_allowed` | 403 | the taxonomy is unknown, internal, or not served. A taxonomy the user cannot use is reported the same way |
-| `wpcmcp_forbidden` | 403 | the user lacks `manage_terms` (create), `assign_terms` (set), either one (list), or `edit_post` on the item |
+| `wpcmcp_forbidden` | 403 | the user lacks `manage_terms` (create), `assign_terms` or `assign_term` on a given ID (set), either one (list), or `edit_post` on the item |
 | `wpcmcp_content_not_found` | 404 | `content-set-terms` for a missing item, or for an item of a type that is not served. Both give the same reply |
 | `wpcmcp_taxonomy_not_attached` | 400 | the taxonomy is not used by the item's content type |
 | `wpcmcp_term_not_found` | 404 | a term ID is not a term of this taxonomy |
@@ -62,7 +64,7 @@ This module has no term delete or merge. If `term-create` fails after WordPress 
 
 ## Tests
 
-- `bash tests/acceptance/run.sh C03`: 60 checks on the in-memory WordPress stubs. The stubs do not define the taxonomy and term functions, so `tests/acceptance/C03-terms-test.php` defines them. They follow WordPress where the module depends on it.
+- `bash tests/acceptance/run.sh C03`: 73 checks on the in-memory WordPress stubs. The stubs do not define the taxonomy and term functions, so `tests/acceptance/C03-terms-test.php` defines them. They follow WordPress where the module depends on it.
 - `bash tests/verify.sh`: `F02-manifest-test.php` checks that the four ability names match `tests/manifest/terms.txt`.
 
 The stub tests show the logic. They do not show behaviour on a real WordPress site, and they were run on PHP 8.4 only.
