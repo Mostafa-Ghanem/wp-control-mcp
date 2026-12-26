@@ -1,0 +1,328 @@
+<?php
+/** X02: PHP snippets are pre-parsed, bounded, and still pass through X01's gate. */
+$x02_phase = isset( $argv[1] ) ? (string) $argv[1] : '';
+$x02_result_path = isset( $argv[2] ) ? (string) $argv[2] : '';
+$x02_root = rtrim( sys_get_temp_dir(), '/\\' ) . DIRECTORY_SEPARATOR . 'wpcmcp-x02-' . getmypid();
+if ( ! is_dir( $x02_root ) ) {
+	mkdir( $x02_root, 0700, true );
+}
+if ( ! defined( 'WPCMCP_ALLOW_CODE_EXECUTION' ) ) {
+	define( 'WPCMCP_ALLOW_CODE_EXECUTION', 'lock-constant' !== $x02_phase );
+}
+if ( ! defined( 'WPCMCP_CODE_LOG' ) ) {
+	define( 'WPCMCP_CODE_LOG', $x02_root . DIRECTORY_SEPARATOR . 'code-gate.log' );
+}
+if ( ! defined( 'WPCMCP_BACKUP_DIR' ) ) {
+	define( 'WPCMCP_BACKUP_DIR', $x02_root . DIRECTORY_SEPARATOR . 'backups' );
+}
+if ( ! defined( 'DB_PASSWORD' ) ) {
+	define( 'DB_PASSWORD', 'x02-db-password-secret' );
+}
+if ( ! defined( 'AUTH_KEY' ) ) {
+	define( 'AUTH_KEY', 'x02-auth-key-secret' );
+}
+
+require_once __DIR__ . '/../lib/harness.php';
+
+if ( ! function_exists( 'wp_get_current_user' ) ) {
+	function wp_get_current_user() {
+		$id   = get_current_user_id();
+		$data = isset( $GLOBALS['wps']['x02_users'][ $id ] ) ? $GLOBALS['wps']['x02_users'][ $id ] : array();
+		return (object) array(
+			'ID'         => $id,
+			'roles'      => isset( $data['roles'] ) ? $data['roles'] : array(),
+			'caps'       => isset( $data['direct'] ) ? array_fill_keys( $data['direct'], true ) : array(),
+			'allcaps'    => isset( $data['caps'] ) ? array_fill_keys( $data['caps'], true ) : array(),
+			'user_pass'  => isset( $data['password'] ) ? $data['password'] : '',
+			'user_login' => isset( $data['login'] ) ? $data['login'] : 'x02-admin',
+		);
+	}
+}
+if ( ! function_exists( 'get_users' ) ) {
+	function get_users( $args = array() ) {
+		$out = array();
+		foreach ( $GLOBALS['wps']['x02_users'] as $id => $data ) {
+			if ( in_array( $args['capability'], $data['caps'], true ) ) {
+				$out[] = (string) $id;
+			}
+		}
+		return array_slice( $out, 0, $args['number'] );
+	}
+}
+if ( ! function_exists( 'get_site_option' ) ) {
+	function get_site_option( $name, $default = false ) { return get_option( $name, $default ); }
+}
+if ( ! function_exists( 'wp_verify_nonce' ) ) {
+	function wp_verify_nonce( $nonce, $action = -1 ) { return 'x02-valid-nonce' === $nonce && 'wpcmcp-code-gate-window' === $action ? 1 : false; }
+}
+if ( ! function_exists( 'wp_salt' ) ) {
+	function wp_salt( $scheme = 'auth' ) { return 'x02-only-test-salt'; }
+}
+if ( ! function_exists( 'wp_check_password' ) ) {
+	function wp_check_password( $password, $hash, $user_id = 0 ) { return hash_equals( (string) $hash, (string) $password ); }
+}
+if ( ! function_exists( 'wp_mail' ) ) {
+	function wp_mail( $to, $subject, $message, $headers = '', $attachments = array() ) { return true; }
+}
+if ( ! function_exists( 'wp_upload_dir' ) ) {
+	function wp_upload_dir( $time = null, $create_dir = true, $refresh_cache = false ) { return array( 'basedir' => $GLOBALS['x02_root'] . DIRECTORY_SEPARATOR . 'uploads', 'baseurl' => 'https://example.test/uploads', 'error' => false ); }
+}
+if ( ! function_exists( 'add_option' ) ) {
+	function add_option( $name, $value, $deprecated = '', $autoload = 'yes' ) {
+		if ( array_key_exists( $name, $GLOBALS['wps']['options'] ) ) { return false; }
+		$GLOBALS['wps']['options'][ $name ] = $value;
+		return true;
+	}
+}
+if ( ! function_exists( 'is_multisite' ) ) {
+	function is_multisite() { return ! empty( $GLOBALS['wps']['x02_multisite'] ); }
+}
+if ( ! function_exists( 'is_super_admin' ) ) {
+	function is_super_admin( $user_id = false ) { return ! empty( $GLOBALS['wps']['x02_super_admins'][ $user_id ? $user_id : get_current_user_id() ] ); }
+}
+if ( ! function_exists( 'wp_nonce_field' ) ) {
+	function wp_nonce_field( $action = -1, $name = '_wpnonce', $referer = true, $display = true ) { return '<input type="hidden" name="' . esc_attr( $name ) . '" value="x02-valid-nonce">'; }
+}
+if ( ! function_exists( 'esc_attr' ) ) {
+	function esc_attr( $text ) { return htmlspecialchars( (string) $text, ENT_QUOTES ); }
+}
+if ( ! function_exists( 'add_submenu_page' ) ) {
+	function add_submenu_page( $parent, $page_title, $menu_title, $capability, $slug, $callback = '' ) { return $slug; }
+}
+
+function x02_set_user( $id = 7, $roles = array( 'administrator' ), $caps = array( 'manage_options', 'wpcmcp_execute_code' ), $direct = null ) {
+	$GLOBALS['wps']['user']    = $id;
+	$GLOBALS['wps']['caps']    = null;
+	$GLOBALS['wps']['denied']  = array();
+	$GLOBALS['wps']['x02_users'][ $id ] = array(
+		'roles'    => $roles,
+		'caps'     => $caps,
+		'direct'   => null === $direct ? $caps : $direct,
+		'password' => 'x02-correct-password',
+		'login'    => 'x02-user-' . $id,
+	);
+	$GLOBALS['wps']['options']['admin_email'] = 'site-admin@example.test';
+	$GLOBALS['x02_root'] = $GLOBALS['x02_root'] ?? dirname( WPCMCP_CODE_LOG );
+	if ( ! is_dir( wp_upload_dir()['basedir'] ) ) { mkdir( wp_upload_dir()['basedir'], 0700, true ); }
+	$_SERVER['REMOTE_ADDR'] = '192.0.2.8';
+}
+
+function x02_open_window() {
+	return WPCMCP_Code_Gate::handle_admin_request(
+		array(
+			'wpcmcp_code_gate_action' => 'open',
+			'_wpnonce'                => 'x02-valid-nonce',
+			'password'                => 'x02-correct-password',
+			'minutes'                 => 30,
+		)
+	);
+}
+
+function x02_write_backup( $age_seconds = 0 ) {
+	$id  = substr( hash( 'sha256', uniqid( 'x02-', true ) ), 0, 24 );
+	$dir = WPCMCP_BACKUP_DIR . DIRECTORY_SEPARATOR . $id;
+	if ( ! is_dir( $dir ) ) { mkdir( $dir, 0700, true ); }
+	$file_name = 't-' . substr( hash( 'sha256', $id ), 0, 16 ) . '.sql.gz';
+	$bytes     = gzencode( "-- WPCMCP_ROWS:0\n" );
+	file_put_contents( $dir . DIRECTORY_SEPARATOR . $file_name, $bytes );
+	$manifest = array( 'id' => $id, 'tables' => array( 'wp_empty' => array( 'file' => $file_name, 'sha256' => hash( 'sha256', $bytes ), 'rows' => 0, 'bytes' => strlen( $bytes ) ) ) );
+	$raw = wp_json_encode( $manifest );
+	file_put_contents( $dir . DIRECTORY_SEPARATOR . 'manifest.json', $raw );
+	$GLOBALS['wps']['options']['wpcmcp_backup_index'] = array( $id );
+	$GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . $id ] = array(
+		'id'                  => $id,
+		'status'              => 'verified',
+		'verified_at'         => gmdate( 'c', time() - $age_seconds ),
+		'manifest_sha256'     => hash( 'sha256', $raw ),
+		'tables'              => array( array( 'name' => 'wp_empty' ) ),
+		'tables_done'         => 1,
+		'total_rows'          => 0,
+		'total_bytes'         => strlen( $bytes ),
+		'consistent_snapshot' => false,
+		'storage_type'        => 'external',
+		'error'               => '',
+	);
+	return $id;
+}
+
+function x02_input( $code, $extra = array() ) {
+	return array_merge( array( 'code' => $code, 'confirm' => true, 'expected_code_sha256' => hash( 'sha256', $code ) ), $extra );
+}
+
+function x02_direct_call( $input ) {
+	$name = WPT_PREFIX . 'code-run-php';
+	$defs = WPCMCP_Module_Registry::definitions();
+	return isset( $defs[ $name ]['callback'] ) ? call_user_func( $defs[ $name ]['callback'], $input ) : new WP_Error( 'test_ability_missing', 'code-run-php' );
+}
+
+function x02_code_logs() {
+	$out = array();
+	foreach ( audits() as $entry ) {
+		if ( isset( $entry['source'] ) && 'code-gate' === $entry['source'] ) { $out[] = $entry; }
+	}
+	return $out;
+}
+
+function x02_child( $mode ) {
+	$path = $GLOBALS['x02_root'] . DIRECTORY_SEPARATOR . 'child-' . $mode . '.json';
+	$process = proc_open(
+		array( PHP_BINARY, realpath( __FILE__ ), 'child', $mode, $path ),
+		array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ),
+		$pipes
+	);
+	if ( ! is_resource( $process ) ) { return array( 'exit' => -1, 'data' => null, 'text' => '' ); }
+	fclose( $pipes[0] );
+	$stdout = stream_get_contents( $pipes[1] );
+	$stderr = stream_get_contents( $pipes[2] );
+	fclose( $pipes[1] );
+	fclose( $pipes[2] );
+	$exit = proc_close( $process );
+	$data = is_file( $path ) ? json_decode( file_get_contents( $path ), true ) : null;
+	return array( 'exit' => $exit, 'data' => $data, 'text' => $stdout . $stderr );
+}
+
+function x02_remove_tree( $path ) {
+	if ( ! is_dir( $path ) ) { if ( is_file( $path ) ) { @unlink( $path ); } return; }
+	foreach ( scandir( $path ) as $item ) {
+		if ( '.' === $item || '..' === $item ) { continue; }
+		x02_remove_tree( $path . DIRECTORY_SEPARATOR . $item );
+	}
+	@rmdir( $path );
+}
+
+register_shutdown_function( static function () use ( $x02_root ) { x02_remove_tree( $x02_root ); } );
+x02_set_user();
+load_module( 'code-gate' );
+need( 'modules/backup/class-wpcmcp-backup.php' );
+load_module( 'code-php' );
+manifest_check( 'code-php' );
+
+if ( 'child' === $x02_phase ) {
+	if ( in_array( $x02_result_path, array( 'exit', 'fatal', 'loop' ), true ) ) {
+		$mode = $x02_result_path;
+		$path = isset( $argv[3] ) ? (string) $argv[3] : '';
+		x02_open_window();
+		x02_write_backup();
+		register_shutdown_function(
+			static function () use ( $path ) {
+				register_shutdown_function(
+					static function () use ( $path ) {
+						file_put_contents( $path, wp_json_encode( array( 'audits' => audits(), 'active' => get_option( WPCMCP_Code_Gate::OPT_ACTIVE, null ) ) ) );
+					}
+				);
+			}
+		);
+		$code = 'exit' === $mode ? 'echo "before-exit"; exit;' : ( 'fatal' === $mode ? 'trigger_error("fatal detail", E_USER_ERROR);' : 'while ( true ) { }' );
+		x02_direct_call( x02_input( $code ) );
+		exit( 3 );
+	}
+
+	x02_open_window();
+	if ( 'lock-constant' === $x02_result_path ) {
+		$GLOBALS['wps']['options']['WPCMCP_ALLOW_CODE_EXECUTION'] = true;
+		$result = x02_direct_call( x02_input( 'return 1;' ) );
+		$data   = array( 'code' => code( $result ), 'lock' => err( $result, 'lock' ) );
+		file_put_contents( isset( $argv[3] ) ? $argv[3] : '', wp_json_encode( $data ) );
+		exit( 0 );
+	}
+	if ( 'lock-capability' === $x02_result_path ) {
+		x02_set_user( 7, array( 'administrator' ), array( 'manage_options' ) );
+		$result = x02_direct_call( x02_input( 'return 1;' ) );
+		$data   = array( 'code' => code( $result ), 'lock' => err( $result, 'lock' ) );
+		file_put_contents( isset( $argv[3] ) ? $argv[3] : '', wp_json_encode( $data ) );
+		exit( 0 );
+	}
+	exit( 4 );
+}
+
+if ( 'lock-constant' === $x02_phase ) {
+	$GLOBALS['wps']['options']['WPCMCP_ALLOW_CODE_EXECUTION'] = true;
+	$result = x02_direct_call( x02_input( 'return 1;' ) );
+	check( 'database option cannot open X01 constant lock through PHP tool', 'wpcmcp_code_lock_closed' === code( $result ) && 'wp_config_constant' === err( $result, 'lock' ), $result );
+	finish();
+}
+
+if ( 'child' === $x02_phase ) { finish(); }
+
+// The actual module callback is used for every X01 gate case below.
+$code = 'return "gate";';
+$closed = x02_child( 'lock-constant' );
+check( 'X01 constant lock is enforced through code-run-php', is_array( $closed['data'] ) && 'wpcmcp_code_lock_closed' === $closed['data']['code'] && 'wp_config_constant' === $closed['data']['lock'], $closed );
+$capability = x02_child( 'lock-capability' );
+check( 'X01 named administrator capability lock is enforced through code-run-php', is_array( $capability['data'] ) && 'wpcmcp_code_lock_closed' === $capability['data']['code'] && 'administrator_capability' === $capability['data']['lock'], $capability );
+
+x02_open_window();
+$window = get_option( WPCMCP_Code_Gate::OPT_WINDOW );
+delete_option( WPCMCP_Code_Gate::OPT_WINDOW );
+$result = x02_direct_call( x02_input( $code ) );
+check( 'X01 admin-window lock is enforced through code-run-php', 'wpcmcp_code_lock_closed' === code( $result ) && 'admin_window' === err( $result, 'lock' ), $result );
+x02_open_window();
+$window = get_option( WPCMCP_Code_Gate::OPT_WINDOW );
+$window['expires_at'] = time() - 1;
+$window['signature'] = hash_hmac( 'sha256', $window['user_id'] . '|' . $window['opened_at'] . '|' . $window['expires_at'] . '|' . $window['nonce'], wp_salt( 'auth' ) );
+update_option( WPCMCP_Code_Gate::OPT_WINDOW, $window );
+$result = x02_direct_call( x02_input( $code ) );
+check( 'X01 expired admin window is enforced through code-run-php', 'wpcmcp_code_lock_closed' === code( $result ) && 'admin_window' === err( $result, 'lock' ), $result );
+x02_open_window();
+
+$dry = x02_direct_call( x02_input( 'exec("not run"); return 8;', array( 'dry_run' => true ) ) );
+check( 'dry run returns hash, syntax status, and risky calls without execution', is_array( $dry ) && true === $dry['dry_run'] && hash( 'sha256', 'exec("not run"); return 8;' ) === $dry['expected_code_sha256'] && true === $dry['syntax_valid'] && in_array( 'exec', $dry['risky_calls'], true ), $dry );
+$bad_hash = x02_direct_call( x02_input( $code, array( 'expected_code_sha256' => hash( 'sha256', 'other code' ) ) ) );
+check( 'X01 per-call code hash is enforced through code-run-php', 'wpcmcp_code_lock_closed' === code( $bad_hash ) && 'per_call_confirmation' === err( $bad_hash, 'lock' ), $bad_hash );
+
+$GLOBALS['wps']['options']['wpcmcp_backup_index'] = array();
+$no_backup = x02_direct_call( x02_input( $code ) );
+check( 'X01 requires a recent verified backup for arbitrary PHP', 'wpcmcp_code_backup_required' === code( $no_backup ), $no_backup );
+x02_write_backup( 16 * 60 );
+$old_backup = x02_direct_call( x02_input( $code ) );
+check( 'X01 refuses a 16-minute-old backup for arbitrary PHP', 'wpcmcp_code_backup_required' === code( $old_backup ), $old_backup );
+x02_write_backup();
+
+$GLOBALS['x02_side_effect'] = 0;
+$GLOBALS['wps']['fail_insert'] = 'wpcmcp_audit';
+$audit_failure = x02_direct_call( x02_input( '$GLOBALS["x02_side_effect"]++; return 1;' ) );
+$GLOBALS['wps']['fail_insert'] = '';
+check( 'X01 refuses execution when its started audit cannot be written', 'wpcmcp_code_audit_failed' === code( $audit_failure ) && 0 === $GLOBALS['x02_side_effect'], $audit_failure );
+
+x02_set_user( 7, array( 'grenada_mcp_service' ), array( 'manage_options', 'wpcmcp_execute_code' ) );
+$service = x02_direct_call( x02_input( $code ) );
+check( 'X01 refuses the service user through code-run-php', 'wpcmcp_code_lock_closed' === code( $service ) && 'administrator_capability' === err( $service, 'lock' ), $service );
+x02_set_user();
+x02_open_window();
+x02_write_backup();
+
+$printed = 'echo "separate"; return array( "answer" => 42 );';
+$result = call( 'code-run-php', x02_input( $printed ) );
+check( 'PHP return value and captured output are separate', is_array( $result ) && 'separate' === $result['output'] && array( 'answer' => 42 ) === $result['return_value'] && 'success' === $result['exit_state'], $result );
+$logs = x02_code_logs();
+check( 'successful run has started and finished gate audit entries', count( $logs ) >= 2 && 'started' === $logs[ count( $logs ) - 2 ]['event'] && 'finished' === $logs[ count( $logs ) - 1 ]['event'], $logs );
+
+$syntax = 'if (';
+$before_logs = count( x02_code_logs() );
+$syntax_result = call( 'code-run-php', x02_input( $syntax ) );
+check( 'syntax error is rejected before the X01 gate starts execution', 'wpcmcp_php_syntax_error' === code( $syntax_result ) && $before_logs === count( x02_code_logs() ), $syntax_result );
+$syntax_dry = call( 'code-run-php', x02_input( $syntax, array( 'dry_run' => true ) ) );
+check( 'syntax error is reported by dry run', is_array( $syntax_dry ) && false === $syntax_dry['syntax_valid'] && false !== strpos( $syntax_dry['syntax_error'], 'line' ), $syntax_dry );
+
+$exception = call( 'code-run-php', x02_input( 'echo "before-exception"; throw new RuntimeException("private detail");' ) );
+check( 'Throwable is caught and becomes a finished failed run', is_array( $exception ) && 'failed' === $exception['exit_state'] && 'before-exception' === $exception['output'] && 'wpcmcp_php_exception' === $exception['error_code'], $exception );
+check( 'exception message does not reach the client', false === strpos( json_encode( $exception ), 'private detail' ), $exception );
+
+$large = call( 'code-run-php', x02_input( 'echo str_repeat("x", 70000);' ) );
+check( 'output above 64 KB is bounded and says it was truncated', is_array( $large ) && strlen( $large['output'] ) <= 65536 && false !== strpos( $large['output'], '[output truncated]' ), is_array( $large ) ? array( strlen( $large['output'] ), substr( $large['output'], -24 ) ) : $large );
+$secret = call( 'code-run-php', x02_input( 'echo DB_PASSWORD;' ) );
+check( 'printed DB_PASSWORD is masked before it reaches the result', is_array( $secret ) && false === strpos( $secret['output'], DB_PASSWORD ) && false !== strpos( $secret['output'], '[REDACTED]' ), $secret );
+
+$exit = x02_child( 'exit' );
+$exit_audits = is_array( $exit['data'] ) && isset( $exit['data']['audits'] ) ? $exit['data']['audits'] : array();
+$exit_statuses = array_column( $exit_audits, 'status' );
+check( 'exit leaves a finished audit entry and clears the active marker', in_array( 'finished', $exit_statuses, true ) && null === ( $exit['data']['active'] ?? 'missing' ), $exit );
+$fatal = x02_child( 'fatal' );
+$fatal_statuses = is_array( $fatal['data'] ) && isset( $fatal['data']['audits'] ) ? array_column( $fatal['data']['audits'], 'status' ) : array();
+check( 'fatal error is recorded by the shutdown handler', in_array( 'failed', $fatal_statuses, true ) && null === ( $fatal['data']['active'] ?? 'missing' ), $fatal );
+$loop = x02_child( 'loop' );
+$loop_statuses = is_array( $loop['data'] ) && isset( $loop['data']['audits'] ) ? array_column( $loop['data']['audits'], 'status' ) : array();
+check( 'time limit stops an endless loop and the shutdown handler records it', in_array( 'failed', $loop_statuses, true ) && null === ( $loop['data']['active'] ?? 'missing' ), $loop );
+
+check( 'service role is not granted code execution by module registration', ! in_array( 'wpcmcp_execute_code', WPCMCP_Module_Registry::service_caps(), true ) );
+finish();
