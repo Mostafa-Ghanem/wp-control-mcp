@@ -349,8 +349,15 @@ foreach ( is_dir( $module_dir ) ? scandir( $module_dir ) : array() as $file ) {
 	}
 }
 check( 'the module has no admin API, no access report and no user export', '' !== $source && ! preg_match( '/analyticsadmin|runAccessReport|userDeletion|searchUserActivity|user_activity/i', $source ) );
+/* The Data API host, and the read-only scope URL (an identifier, not a host that is called). Nothing else is named. */
 preg_match_all( '#https://([a-z0-9.-]+)#i', $source, $hosts );
-check( 'the module names only the Data API host', '' !== $source && array( 'analyticsdata.googleapis.com' ) === array_values( array_unique( $hosts[1] ) ), $hosts[1] );
+$named_hosts = array_values( array_unique( $hosts[1] ) );
+sort( $named_hosts );
+check(
+	'the module names only the Data API host and the read-only scope URL',
+	'' !== $source && array( 'analyticsdata.googleapis.com', 'www.googleapis.com' ) === $named_hosts && substr_count( $source, 'www.googleapis.com' ) === substr_count( $source, 'www.googleapis.com/auth/analytics.readonly' ),
+	$hosts[1]
+);
 
 /* 3. Property ID: a constant that is not a number is refused, and a number becomes properties/<id>. */
 foreach ( array( 'UA-123456', 'abc', '12 34', '123/../456', '0', '0123', '-5', '1.5', 1.5, '', ' 123', "123\n", 'properties/123', '12345678901234567890', null ) as $bad_id ) {
