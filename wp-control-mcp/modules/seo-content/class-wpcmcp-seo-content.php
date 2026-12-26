@@ -71,6 +71,7 @@ final class WPCMCP_SEO_Content {
 				'apply'         => static function ( $before ) use ( $post_id, $plugin, $values ) { return self::apply( $post_id, $plugin, $values, $before ); },
 				'verify'        => static function ( $after ) use ( $values ) { return self::verify( $after, $values ); },
 				'restore'       => static function ( $before ) use ( $post_id, $plugin, $values ) { return self::restore( $post_id, $plugin, array_keys( $values ), $before ); },
+				'same'          => static function ( $now, $before ) { return self::same( $now, $before ); },
 			)
 		);
 		if ( is_wp_error( $result ) ) { return $result; }
@@ -155,7 +156,9 @@ final class WPCMCP_SEO_Content {
 					}
 				} else {
 					// Not sanitize_text_field(): it strips "%da" etc. and would corrupt %date% / %%category%% variables.
-					$value = trim( preg_replace( '/[\r\n\t ]+/', ' ', wp_strip_all_tags( wp_check_invalid_utf8( $value ) ) ) );
+					$value = wp_strip_all_tags( wp_check_invalid_utf8( $value ) );
+					if ( 'rank_math' === $plugin ) { $value = self::strip_encoded_tags( $value ); }
+					$value = trim( preg_replace( '/[\r\n\t ]+/', ' ', $value ) );
 					if ( '' === $value ) {
 						return new WP_Error( 'wpcmcp_seo_invalid_value', sprintf( __( 'The %s contains no usable text.', 'wp-control-mcp' ), $field ), array( 'status' => 400 ) );
 					}
@@ -199,6 +202,25 @@ final class WPCMCP_SEO_Content {
 			self::write( $post_id, WPCMCP_SEO_Abilities::META_KEYS[ $plugin ][ $field ], $before[ $field ] );
 		}
 		return true;
+	}
+
+	/* An empty row and a missing row both mean "no override", and Yoast deletes a row that would become empty. */
+	private static function same( $now, $before ) {
+		foreach ( array_keys( WPCMCP_SEO_Abilities::MAX_LENGTHS ) as $field ) {
+			if ( '' === $before[ $field ] && null === $now[ $field ] ) { $now[ $field ] = ''; }
+		}
+		return WPCMCP_Guard::state_hash( $now ) === WPCMCP_Guard::state_hash( $before );
+	}
+
+	/* Rank Math strips tags written as entities (&lt;img&gt;) in its own REST route. A direct meta write does not pass there. */
+	private static function strip_encoded_tags( $value ) {
+		$decoded = $value;
+		for ( $i = 0; $i < 10; $i++ ) {
+			$next = html_entity_decode( $decoded, ENT_QUOTES, 'UTF-8' );
+			if ( $next === $decoded ) { break; }
+			$decoded = $next;
+		}
+		return preg_match( '@<[a-z/!?]@i', $decoded ) ? wp_strip_all_tags( $decoded ) : $value;
 	}
 
 	private static function write( $post_id, $key, $value ) {

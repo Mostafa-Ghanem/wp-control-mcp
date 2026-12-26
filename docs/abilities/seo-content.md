@@ -17,12 +17,12 @@ Both need `edit_posts`. Both are reached through the meta endpoint, as every new
 
 ## Items and fields
 
-- **Items.** The same rule as `content-read`. The type must be one that `WPCMCP_Content_Read::allowed()` serves: it has `show_ui` or is public, and it is not an attachment, revision or nav menu item, and its name does not start with `wp_` or `wpcmcp_`. The user needs the type's `edit_posts` capability (`edit_products` for products) and `edit_post` on the item. A missing item and an unserved type get the same 404.
+- **Items.** The same rule as `content-read`. The type must be one that `WPCMCP_Content_Read::allowed()` serves: it has `show_ui` or is public, and it is not an attachment, revision or nav menu item, and its name does not start with `wp_` or `wpcmcp_`. The user needs the type's `edit_posts` capability (`edit_products` for products) and `edit_post` on the item. The service role does not have WooCommerce's product capabilities or the `rank_math_onpage_*` capabilities, so the site must grant them. A missing item and an unserved type get the same 404.
 - **Keys.** Yoast: `_yoast_wpseo_title`, `_yoast_wpseo_metadesc`, `_yoast_wpseo_canonical`. Rank Math: `rank_math_title`, `rank_math_description`, `rank_math_canonical_url`. They come from `WPCMCP_SEO_Abilities::META_KEYS`.
 - **Field capabilities.** The page tool's rules. Rank Math canonical needs `rank_math_onpage_advanced`; the other Rank Math fields need `rank_math_onpage_general`. Yoast canonical needs `wpseo_edit_advanced_metadata` or `wpseo_manage_options` while Yoast's `disableadvanced_meta` option is on. The same applies when the option is unset or Yoast's options class is missing. A refused field gives `wpcmcp_seo_field_forbidden`, and nothing is written.
-- **Text.** Title and description: HTML tags and line breaks are removed, and whitespace is collapsed. `%variables%` are kept, because `sanitize_text_field()` would corrupt them. Limits: title 500 characters, description 1000, canonical 2000.
+- **Text.** Title and description: HTML tags and line breaks are removed, and whitespace is collapsed. `%variables%` are kept, because `sanitize_text_field()` would corrupt them. With Rank Math, tags written as entities (`&lt;img&gt;`) are removed too, as Rank Math's own REST route does. The page tool does not do this. Limits: title 500 characters, description 1000, canonical 2000.
 - **Canonical.** An absolute http or https URL with no whitespace, which `esc_url_raw()` returns unchanged.
-- **Sanitizer.** After these checks, the `sanitize_meta()` filters for the key run, with this item's post type as the object subtype (the page tool passes `page`). A value that comes out empty is refused with `wpcmcp_seo_value_rejected`.
+- **Sanitizer.** Yoast registers one for its keys; it can change a value, for example `%C3` to `%c3` in a URL, and the answer has the stored value. Rank Math registers none. After these checks, the `sanitize_meta()` filters for the key run, with this item's post type as the object subtype (the page tool passes `page`). A value that comes out empty is refused with `wpcmcp_seo_value_rejected`.
 - **Empty string.** Deletes the override, as in the page tool. A key that did not exist stays absent.
 
 ## Writes
@@ -55,24 +55,23 @@ Every write goes through `WPCMCP_Guard::run_write()`. The order is: `confirm`, `
 
 ## state_hash
 
-The state is the SEO plugin's name and the three values. A missing key is `null` and an empty value is `''`, and the hash tells them apart. A restore must bring back the earlier state exactly, including a missing key, so the guard compares hashes directly and no `same` callback is given.
+The state is the SEO plugin's name and the three values. A missing key is `null` and an empty value is `''`, and the hash tells them apart. After a rollback, a missing row counts as equal to an earlier empty one, because Yoast deletes a row instead of storing `''`. Every other difference makes `rolled_back` false.
 
 Only the SEO fields are in the state. Saving the post in the editor does not change the hash unless an SEO value changes.
 
-## Official documentation
+## Checked against the plugins
 
-Checked against the Yoast and Rank Math developer documentation. Differences from this module:
+The developer documentation of both plugins leaves most of this out, so it was compared with the source of Yoast SEO 29.1 and Rank Math 1.0.285. Nothing was run on a real site.
 
-- Yoast's documentation does not say whether a write updates Yoast's indexables. That is the S01 acceptance criterion, and it needs a staging site.
-- Yoast's documentation passes values through `WPSEO_Meta::sanitize_post_meta()` on the REST path. This module calls `sanitize_meta()`. The documentation does not say that these reach the same code.
-- Yoast's keys are registered for the post types that qualify (`show_in_rest`, public, viewable). `wpseo_accessible_post_types` changes which qualify. This module does not check that list.
-- Rank Math's documentation does not name `rank_math_title`, `rank_math_description`, `rank_math_canonical_url` or the `rank_math_onpage_*` capabilities. The keys and capabilities come from the page tool and are not confirmed against Rank Math's documentation.
+- **Yoast indexables.** `Indexable_Post_Meta_Watcher` listens to `added_post_meta`, `updated_post_meta` and `deleted_post_meta` for keys that start with `_yoast_wpseo_`, and rebuilds the item's indexable when the request ends. The writes here fire these actions. The S01 criterion still needs a check on staging.
+- **Yoast values.** `WPSEO_Meta::sanitize_post_meta()` is registered with `register_meta()` for every post type, so `sanitize_meta()` and `update_post_meta()` both run it. It removes percent codes such as `%da` from text, but not from Yoast's own `%%date%%`.
+- **Rank Math.** The keys and the `rank_math_onpage_general` and `rank_math_onpage_advanced` capabilities are the ones in `Rest_Helper::can_edit_meta_key()`.
 - When an item's own Rank Math description is empty, Rank Math falls back to a per-type setting. Deleting the override therefore shows the per-type text, not nothing.
 
 ## Tests
 
-- `bash tests/acceptance/run.sh S01`: runs once per SEO plugin set (Yoast only, Rank Math only, both, none), on the in-memory WordPress stubs. The checks are 53, 54, 8 and 8.
+- `bash tests/acceptance/run.sh S01`: runs once per SEO plugin set (Yoast only, Rank Math only, both, none), on the in-memory WordPress stubs. The checks are 56, 59, 8 and 8. The fake SEO plugins follow the source named above.
 - `bash tests/verify.sh`: `F02-manifest-test.php` checks the two ability names against `tests/manifest/seo-content.txt`.
-- Not seen on a real site: real Yoast and Rank Math versions, the indexable update, the SEO plugins' own sanitizers, and PHP 7.4 (the CI matrix includes it; the local PHP is 8.4).
+- Not seen on a real site: real Yoast and Rank Math versions, the indexable update, and PHP 7.4 (the CI matrix includes it; the local PHP is 8.4).
 
 Stub tests show the logic. They do not show behaviour on a real WordPress site. The stub counts `maxLength` in bytes, not characters, so for non-ASCII text its schema check differs from a real site.

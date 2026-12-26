@@ -18,7 +18,13 @@ if ( ! isset( $argv[1] ) ) {
 $set = (string) $argv[1];
 if ( in_array( $set, array( 'yoast', 'both' ), true ) ) { define( 'WPSEO_VERSION', '29.0' ); }
 if ( in_array( $set, array( 'rank_math', 'both' ), true ) ) { define( 'RANK_MATH_VERSION', '1.0.285' ); }
-require __DIR__ . '/../lib/harness.php';
+/* The shared update_post_meta() stub stores what it gets. WordPress sanitizes first, and Yoast steps in, so this test replaces it. */
+$lib     = dirname( __DIR__ ) . '/lib';
+$stubs   = str_replace( 'function update_post_meta(', 'function s01_store_meta(', file_get_contents( "$lib/wp-stubs.php" ), $swapped );
+$harness = str_replace( "require_once __DIR__ . '/wp-stubs.php';", '', file_get_contents( "$lib/harness.php" ), $cut );
+if ( 1 !== $swapped || 1 !== $cut ) { echo "FAIL: tests/lib changed; update the replacements in this test\n"; exit( 1 ); }
+eval( '?>' . $stubs );
+eval( '?>' . $harness );
 need( 'includes/class-wpcmcp-seo-abilities.php' );
 need( 'includes/class-wpcmcp-page-support.php' );
 need( 'modules/content-read/class-wpcmcp-content-read.php' );
@@ -30,16 +36,41 @@ function wp_check_invalid_utf8( $text ) { return 1 === preg_match( '//u', (strin
 function wp_strip_all_tags( $text ) { return trim( strip_tags( preg_replace( '@<(script|style)[^>]*?>.*?</\\1>@si', '', (string) $text ) ) ); }
 function wp_parse_url( $url ) { return (array) parse_url( (string) $url ); }
 
-/* The SEO plugin's sanitizer runs on every meta value. The test records each call; $GLOBALS['sanitizer'] can change the result. */
+/*
+ * What the SEO plugins do to a stored value, from their source.
+ * Yoast SEO 29.1, inc/class-wpseo-meta.php: registers sanitize_post_meta() for its keys, so it runs in sanitize_meta() and again in
+ * every update_post_meta(); and remove_meta_if_default() deletes the row instead of storing ''.
+ * Rank Math 1.0.285: registers no sanitizer. Its REST route strips tags, encoded ones too (includes/rest/class-sanitize.php), but a
+ * direct update_post_meta() does not go through it.
+ * The test records each sanitize_meta() call; $GLOBALS['sanitizer'] stands for a site's own filter on the key.
+ */
 $GLOBALS['sanitize_calls']          = array();
 $GLOBALS['sanitizer']               = null;
 $GLOBALS['yoast_restrict_advanced'] = true;
+function s01_yoast_key( $key ) { return defined( 'WPSEO_VERSION' ) && 0 === strpos( $key, '_yoast_wpseo_' ); }
+/* WPSEO_Utils::sanitize_text_field() and, for the canonical, the parts of sanitize_url() that change a valid URL. */
+function s01_yoast_sanitize( $key, $value ) {
+	if ( '_yoast_wpseo_canonical' === $key ) {
+		$value = preg_replace_callback( '/[\x80-\xff]/', static function ( $m ) { return rawurlencode( $m[0] ); }, $value );
+		return preg_replace_callback( '/%[a-f0-9]{2}/i', static function ( $m ) { return strtolower( $m[0] ); }, $value );
+	}
+	$value = trim( preg_replace( '/[\r\n\t ]+/', ' ', strip_tags( $value ) ) );
+	while ( preg_match( '/[^%](%[a-f0-9]{2})/i', $value, $m ) ) { $value = str_replace( $m[1], '', $value ); }
+	return trim( preg_replace( '/ +/', ' ', $value ) );
+}
 function sanitize_meta( $meta_key, $meta_value, $object_type, $object_subtype = '' ) {
 	$GLOBALS['sanitize_calls'][] = array( $meta_key, $object_type, $object_subtype );
+	if ( s01_yoast_key( $meta_key ) ) { $meta_value = s01_yoast_sanitize( $meta_key, $meta_value ); }
 	return null === $GLOBALS['sanitizer'] ? $meta_value : call_user_func( $GLOBALS['sanitizer'], $meta_key, $meta_value );
 }
+function update_post_meta( $id, $key, $value ) {
+	if ( ! s01_yoast_key( $key ) && 0 !== strpos( $key, 'rank_math_' ) ) { return s01_store_meta( $id, $key, $value ); }
+	$value = sanitize_meta( $key, wp_unslash( $value ), 'post', (string) get_post( $id )->post_type );
+	if ( '' === $value && s01_yoast_key( $key ) ) { delete_post_meta( $id, $key ); return true; }
+	return s01_store_meta( $id, $key, wp_slash( $value ) );
+}
 final class WPSEO_Options {
-	public static function get( $key, $default = null ) { return $GLOBALS['yoast_restrict_advanced']; }
+	public static function get( $key, $default = null ) { return 'disableadvanced_meta' === $key ? $GLOBALS['yoast_restrict_advanced'] : $default; }
 }
 
 /**
@@ -64,7 +95,7 @@ final class S01_Meta_Rows implements ArrayAccess {
 
 register_post_type( 'post', array( 'public' => true, 'show_ui' => true, 'label' => 'Post' ) );
 register_post_type( 'page', array( 'public' => true, 'show_ui' => true, 'label' => 'Page', 'hierarchical' => true ) );
-register_post_type( 'product', array( 'public' => true, 'show_ui' => true, 'label' => 'Product' ) );
+register_post_type( 'product', array( 'public' => true, 'show_ui' => true, 'label' => 'Product', 'cap' => (object) array( 'edit_posts' => 'edit_products' ) ) );
 register_post_type( 'project', array( 'public' => true, 'show_ui' => true, 'label' => 'Project' ) );
 register_post_type( 'secret_project', array( 'public' => true, 'show_ui' => true, 'label' => 'Secret project', 'cap' => (object) array( 'edit_posts' => 'edit_secret_projects' ) ) );
 register_post_type( 'attachment', array( 'public' => true, 'show_ui' => false, 'label' => 'Media' ) );
@@ -140,6 +171,8 @@ if ( in_array( $set, array( 'yoast', 'rank_math' ), true ) ) {
 	}
 	$GLOBALS['wps']['denied'] = array( 'edit_secret_projects' );
 	check( "$plugin: a type the user may not edit is refused", 'wpcmcp_forbidden' === code( call( 'seo-content-get', array( 'post_id' => 8 ) ) ) );
+	$GLOBALS['wps']['denied'] = array( 'edit_products' );
+	check( "$plugin: a product needs WooCommerce's edit_products", 'wpcmcp_forbidden' === code( call( 'seo-content-get', array( 'post_id' => 2 ) ) ) );
 	$GLOBALS['wps']['denied'] = array( 'edit_post:1' );
 	check( "$plugin: edit_post is checked per item", 'wpcmcp_forbidden' === code( call( 'seo-content-get', array( 'post_id' => 1 ) ) ) );
 	$GLOBALS['wps']['denied'] = array( 'edit_posts' );
@@ -148,7 +181,7 @@ if ( in_array( $set, array( 'yoast', 'rank_math' ), true ) ) {
 	check( "$plugin: post_id is required", 'ability_invalid_input' === code( call( 'seo-content-get', array() ) ) );
 
 	/* Product: every field, with the plugin's own keys, a checkpoint and one success audit entry. */
-	$title       = 'My %date% %%category%% "quoted" \\ title';
+	$title       = ( 'yoast' === $plugin ? 'My %%date%% %%category%%' : 'My %date% %category%' ) . ' "quoted" \\ title'; // Each plugin's own variables.
 	$audits      = count( audits() );
 	$checkpoints = s01_count( 'wpcmcp_state_cp' );
 	$r           = s01_update( 2, array( 'title' => $title, 'description' => "Line one\nline two <b>bold</b>", 'canonical' => 'https://example.test/product?b=1&c=2' ) );
@@ -224,6 +257,32 @@ if ( in_array( $set, array( 'yoast', 'rank_math' ), true ) ) {
 		check( 'rank_math: the title needs the general capability', 'wpcmcp_seo_field_forbidden' === code( s01_update( 2, array( 'title' => 'Refused' ) ) ) );
 	}
 	$GLOBALS['wps']['denied'] = array();
+
+	/* The plugin's own rules, as their source has them. */
+	if ( 'yoast' === $plugin ) {
+		$GLOBALS['wps']['denied']           = array( 'wpseo_edit_advanced_metadata', 'wpseo_manage_options' );
+		$GLOBALS['yoast_restrict_advanced'] = false;
+		$r = s01_update( 2, array( 'canonical' => 'https://example.test/%D9%85' ) );
+		check( 'yoast: canonical needs no extra capability when the restriction is off, and Yoast normalises the URL', ! is_wp_error( $r ) && 'https://example.test/%d9%85' === $r['canonical'], $r );
+		$GLOBALS['wps']['denied']           = array();
+		$GLOBALS['yoast_restrict_advanced'] = true;
+	} else {
+		foreach ( array( '&lt;img src=x onerror=alert(1)&gt;', '&amp;lt;img src=x onerror=alert(1)&amp;gt;' ) as $encoded ) {
+			$r = s01_update( 2, array( 'title' => 'Sale ' . $encoded ) );
+			check( 'rank_math: encoded tags are stripped, as Rank Math does itself', ! is_wp_error( $r ) && 'Sale' === $r['title'], $r );
+		}
+		$r = s01_update( 2, array( 'title' => 'I &lt;3 A &amp; B' ) );
+		check( 'rank_math: other entities stay as they are', ! is_wp_error( $r ) && 'I &lt;3 A &amp; B' === $r['title'], $r );
+	}
+
+	/* A row that holds '' (an import can leave one) means the same as no row, and Yoast deletes it on a restore. */
+	s01_fixture( $plugin );
+	$store       = new S01_Meta_Rows();
+	$store->rows = array( $keys['title'] => '', $keys['description'] => 'Old desc' );
+	$store->plan = array( $keys['description'] => array( true ) );
+	$GLOBALS['wps']['meta'][7] = $store;
+	$r = s01_update( 7, array( 'title' => 'New title', 'description' => 'New desc' ) );
+	check( "$plugin: a rollback to an empty title is reported as rolled back", true === err( $r, 'rolled_back' ) && '' === (string) s01_meta( 7, $keys['title'] ) && 'rolled_back' === last_audit( 'status' ), $r );
 
 	/* Verification fails: the old values come back, and a key that did not exist before is deleted again. */
 	s01_fixture( $plugin );
