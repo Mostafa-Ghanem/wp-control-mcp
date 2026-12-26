@@ -1,7 +1,9 @@
 <?php
 /**
  * R01: redirect-update and redirect-delete. Task: docs/tasks/R01.md
- * Redirection's REST API is faked below. Its documented routes and body names are at https://redirection.me/developer/rest-api/
+ * Redirection's REST API is faked below. The fake follows the source of Redirection 5.10.1: includes/api/route/class-redirect.php,
+ * includes/redirect/class-redirect.php (create, update, get_filtered, to_json) and class-sanitize.php. Where the source and
+ * https://redirection.me/developer/rest-api/ differ, the source wins.
  */
 require __DIR__ . '/../lib/harness.php';
 need( 'includes/class-wpcmcp-redirect-support.php' );
@@ -36,9 +38,9 @@ function rest_do_request( $request ) { return r01_redirection( $request ); }
 function r01_reset( $items = array(), $routes = true ) {
 	$GLOBALS['r01'] = array(
 		'items' => $items, 'next' => 1000, 'writes' => array(), 'collateral' => 0, 'bad_list' => false,
-		'fail_update_once' => false, 'tamper_update_once' => false, 'fail_delete_once' => false,
+		'fail_update_once' => false, 'tamper_update_once' => false, 'fail_delete_once' => false, 'fail_status_once' => false,
 		'fail_list_after_delete' => false, 'fail_next_list' => false, 'fail_create_once' => false,
-			'tamper_create_once' => false, 'tamper_then_fail_restore' => false,
+		'tamper_create_once' => false, 'tamper_then_fail_restore' => false,
 		'routes' => $routes ? array( '/redirection/v1/redirect' => array() ) : array(),
 	);
 }
@@ -54,19 +56,53 @@ function r01_item( $id, $url, $target, $opts = array() ) {
 		$opts
 	);
 }
-/* What Redirection stores after a create or an update, built from the request body. Visits are kept by the caller. */
-function r01_stored( $id, $body ) {
-	return array(
-		'id' => $id, 'url' => rawurldecode( (string) $body['url'] ), 'title' => (string) ( $body['title'] ?? '' ),
-		'enabled' => 'disabled' !== ( $body['status'] ?? 'enabled' ),
-		'match_type' => $body['match_type'] ?? 'url', 'action_type' => $body['action_type'] ?? 'url',
-		'action_code' => (int) ( $body['action_code'] ?? 301 ), 'group_id' => (int) ( $body['group_id'] ?? 1 ), 'position' => (int) ( $body['position'] ?? 0 ),
-		'regex' => ! empty( $body['match_data']['source']['flag_regex'] ),
-		'match_data' => $body['match_data'], 'action_data' => $body['action_data'], 'hits' => 0, 'last_access' => '-',
-	);
+/* Sanitize::sanitize_url(): tags out, a slash first, then decoded, and percent codes that are left are dropped. */
+function r01_source( $url, $regex ) {
+	$url = str_replace( '&amp;', '&', trim( (string) $url ) );
+	if ( ! $regex && '/' !== substr( $url, 0, 1 ) ) { $url = '/' . $url; }
+	return trim( preg_replace( '/%[a-f0-9]{2}/i', '', strip_tags( rawurldecode( $url ) ) ) );
 }
-function r01_list_response() {
-	return new WP_REST_Response( array( 'items' => array_slice( $GLOBALS['r01']['items'], 0, 25 ), 'total' => count( $GLOBALS['r01']['items'] ) ), 200 );
+/* Redirect::update() and the part of create() it shares, as to_json() shows the row afterwards. $row is the row before. */
+function r01_stored( $row, $body ) {
+	$flags = isset( $body['match_data']['source'] ) ? $body['match_data']['source'] : array();
+	$regex = isset( $flags['flag_regex'] ) ? true === $flags['flag_regex'] : 1 === (int) ( $body['regex'] ?? 0 );
+	$row['url']         = r01_source( $body['url'], $regex );
+	$row['title']       = trim( (string) ( $body['title'] ?? '' ) );
+	$row['match_type']  = $body['match_type'];
+	$row['action_type'] = $body['action_type'];
+	$row['action_code'] = in_array( (int) ( $body['action_code'] ?? 0 ), array( 301, 302, 303, 304, 307, 308 ), true ) ? (int) $body['action_code'] : 301;
+	$row['group_id']    = (int) ( $body['group_id'] ?? 0 );
+	$row['position']    = max( 0, (int) ( $body['position'] ?? 0 ) );
+	$row['regex']       = $regex;
+	$row['match_data']  = array(
+		'source' => array(
+			'flag_query'    => $regex ? 'exact' : ( $flags['flag_query'] ?? 'exact' ),
+			'flag_case'     => $flags['flag_case'] ?? true, // The defaults of a new install ignore case and trailing slashes.
+			'flag_trailing' => $flags['flag_trailing'] ?? true,
+			'flag_regex'    => $regex,
+		),
+	);
+	$options = (array) ( $body['match_data']['options'] ?? array() );
+	if ( true === ( $options['log_exclude'] ?? false ) ) { $row['match_data']['options'] = array( 'log_exclude' => true ); }
+	$row['action_data'] = array( 'url' => '' === (string) ( $body['action_data']['url'] ?? '' ) ? '/' : trim( $body['action_data']['url'] ) );
+	if ( isset( $body['hits'] ) ) { $row['hits'] = (int) $body['hits']; }
+	return $row; // "enabled" is untouched: update() never writes the status column.
+}
+/* Redirect::create(): sets the status, and turns position 0 into the number of rules in the group. */
+function r01_created( $id, $body ) {
+	$row = r01_stored( array( 'id' => $id, 'hits' => 0, 'last_access' => '-' ), $body );
+	$row['enabled'] = ! ( 'disabled' === ( $body['status'] ?? '' ) || in_array( $body['enabled'] ?? null, array( 'disabled', false ), true ) );
+	if ( ! isset( $body['position'] ) || 0 === $body['position'] ) {
+		$row['position'] = count( array_filter( $GLOBALS['r01']['items'], static function ( $raw ) use ( $row ) { return (int) $raw['group_id'] === $row['group_id']; } ) );
+	}
+	return $row;
+}
+/* Redirect::get_filtered(): newest ID first, 5 to 200 per page, pages from 0. */
+function r01_list_response( $page = 0, $per = 25 ) {
+	$items = $GLOBALS['r01']['items'];
+	usort( $items, static function ( $a, $b ) { return $b['id'] <=> $a['id']; } );
+	$per = max( 5, min( 200, (int) $per ) );
+	return new WP_REST_Response( array( 'items' => array_slice( $items, max( 0, (int) $page ) * $per, $per ), 'total' => count( $items ) ), 200 );
 }
 function r01_redirection( WP_REST_Request $req ) {
 	$route = $req->get_route(); $method = $req->get_method(); $body = $req->get_body_params();
@@ -74,8 +110,7 @@ function r01_redirection( WP_REST_Request $req ) {
 		if ( $GLOBALS['r01']['bad_list'] ) { return new WP_REST_Response( array( 'code' => 'unexpected', 'message' => 'no list' ), 200 ); }
 		if ( $GLOBALS['r01']['fail_next_list'] ) { $GLOBALS['r01']['fail_next_list'] = false; return new WP_REST_Response( array( 'code' => 'db_down', 'message' => 'Simulated failure' ), 500 ); }
 		$q = $req->get_query_params();
-		$page = max( 0, (int) ( $q['page'] ?? 0 ) ); $per = max( 1, (int) ( $q['per_page'] ?? 25 ) ); // Redirection pages start at 0.
-		return new WP_REST_Response( array( 'items' => array_slice( $GLOBALS['r01']['items'], $page * $per, $per ), 'total' => count( $GLOBALS['r01']['items'] ) ), 200 );
+		return r01_list_response( $q['page'] ?? 0, $q['per_page'] ?? 25 );
 	}
 	$GLOBALS['r01']['writes'][] = array( $method, $route, $body );
 	if ( 'POST' === $method && '/redirection/v1/redirect' === $route ) {
@@ -83,7 +118,7 @@ function r01_redirection( WP_REST_Request $req ) {
 			$GLOBALS['r01']['fail_create_once'] = false;
 			return new WP_REST_Response( array( 'code' => 'redirection_fail', 'message' => 'Simulated failure' ), 500 ); // Nothing is created.
 		}
-		$stored = r01_stored( ++$GLOBALS['r01']['next'], $body );
+		$stored = r01_created( ++$GLOBALS['r01']['next'], $body );
 		if ( $GLOBALS['r01']['tamper_create_once'] ) {
 			$GLOBALS['r01']['tamper_create_once'] = false;
 			$stored['action_data'] = array( 'url' => '/tampered' ); // Created differently from what was sent.
@@ -99,8 +134,7 @@ function r01_redirection( WP_REST_Request $req ) {
 				$GLOBALS['r01']['fail_update_once'] = false;
 				return new WP_REST_Response( array( 'code' => 'redirection_fail', 'message' => 'Simulated failure' ), 500 );
 			}
-			$stored = r01_stored( $id, $body );
-			$stored['hits'] = $raw['hits']; $stored['last_access'] = $raw['last_access']; // An edit keeps the visit count.
+			$stored = r01_stored( $raw, $body );
 			if ( $GLOBALS['r01']['tamper_update_once'] ) {
 				$GLOBALS['r01']['tamper_update_once'] = false;
 				$stored['action_data'] = array( 'url' => '/hijacked' ); // Stored differently from what was sent.
@@ -109,9 +143,19 @@ function r01_redirection( WP_REST_Request $req ) {
 				}
 			}
 			$GLOBALS['r01']['items'][ $i ] = $stored;
-			return r01_list_response(); // The documented answer to an update is the list, not the item.
+			return new WP_REST_Response( array( 'item' => $stored ), 200 );
 		}
-		return new WP_REST_Response( array( 'code' => 'redirection_not_found', 'message' => 'Not found' ), 404 );
+		return new WP_REST_Response( array( 'code' => 'redirect_update_failed', 'message' => 'Invalid redirect details' ), 400 );
+	}
+	if ( 'POST' === $method && preg_match( '#^/redirection/v1/bulk/redirect/(enable|disable)$#', $route, $m ) ) {
+		if ( $GLOBALS['r01']['fail_status_once'] ) {
+			$GLOBALS['r01']['fail_status_once'] = false;
+			return new WP_REST_Response( array( 'code' => 'redirect_bulk_failed', 'message' => 'Invalid redirect' ), 400 );
+		}
+		foreach ( $GLOBALS['r01']['items'] as $i => $raw ) {
+			if ( in_array( (int) $raw['id'], array_map( 'intval', $body['items'] ), true ) ) { $GLOBALS['r01']['items'][ $i ]['enabled'] = 'enable' === $m[1]; }
+		}
+		return r01_list_response();
 	}
 	if ( 'POST' === $method && '/redirection/v1/bulk/redirect/delete' === $route ) {
 		if ( $GLOBALS['r01']['fail_delete_once'] ) {
@@ -129,7 +173,7 @@ function r01_redirection( WP_REST_Request $req ) {
 			$GLOBALS['r01']['fail_list_after_delete'] = false;
 			$GLOBALS['r01']['fail_next_list'] = true; // The rule is gone, but the read that would confirm it fails.
 		}
-		return new WP_REST_Response( array( 'items' => array(), 'total' => count( $GLOBALS['r01']['items'] ) ), 200 );
+		return r01_list_response();
 	}
 	return new WP_REST_Response( array( 'code' => 'unsupported', 'message' => 'Unsupported' ), 405 );
 }
@@ -316,5 +360,41 @@ check( 'the audit log records the rollback', 'rolled_back' === last_audit( 'stat
 r01_reset( array( r01_item( 10, '/a', '', array( 'match_type' => 'login', 'action_data' => array( 'logged_in' => '/x', 'logged_out' => '/y' ) ) ) ) );
 check( 'a conditional redirect cannot be updated or deleted here', 'wpcmcp_redirect_unsupported' === code( call( 'redirect-update', array( 'id' => 10, 'target' => '/z', 'dry_run' => true ) ) ) && 'wpcmcp_redirect_unsupported' === code( call( 'redirect-delete', array( 'id' => 10, 'dry_run' => true ) ) ) );
 check( 'nothing is written for it', array() === $GLOBALS['r01']['writes'] );
+
+/* 15. Redirection's update route ignores the status, so enabled goes through the bulk routes. */
+r01_reset( array( r01_item( 10, '/a', '/x', array( 'hits' => 6 ) ) ) );
+$off = r01_confirm( 'redirect-update', array( 'id' => 10, 'enabled' => false ) );
+check( 'disabling sends one bulk disable and keeps the hits', ! is_wp_error( $off ) && 'disabled' === ( $off['after']['status'] ?? '' ) && array( '/redirection/v1/bulk/redirect/disable' ) === r01_routes_written() && array( 10 ) === $GLOBALS['r01']['writes'][0][2]['items'] && 6 === r01_row( 10 )['hits'], array( $off, $GLOBALS['r01']['writes'] ) );
+$GLOBALS['r01']['writes'] = array();
+$still = r01_confirm( 'redirect-update', array( 'id' => 10, 'target' => '/y' ) );
+check( 'changing the target of a disabled rule does not enable it', ! is_wp_error( $still ) && 'disabled' === ( $still['after']['status'] ?? '' ) && array( '/redirection/v1/redirect/10' ) === r01_routes_written(), $still );
+$GLOBALS['r01']['writes'] = array();
+$both = r01_confirm( 'redirect-update', array( 'id' => 10, 'target' => '/z', 'enabled' => true ) );
+check( 'a rule is enabled only after its new target is stored', ! is_wp_error( $both ) && array( '/redirection/v1/redirect/10', '/redirection/v1/bulk/redirect/enable' ) === r01_routes_written(), array( $both, $GLOBALS['r01']['writes'] ) );
+$GLOBALS['r01']['writes'] = array();
+$both = r01_confirm( 'redirect-update', array( 'id' => 10, 'target' => '/a', 'enabled' => false ) );
+check( 'a rule is disabled before its new target is stored', ! is_wp_error( $both ) && array( '/redirection/v1/bulk/redirect/disable', '/redirection/v1/redirect/10' ) === r01_routes_written(), array( $both, $GLOBALS['r01']['writes'] ) );
+$GLOBALS['r01']['fail_status_once'] = true;
+$half = r01_confirm( 'redirect-update', array( 'id' => 10, 'target' => '/new', 'enabled' => true ) );
+check( 'when enabling fails, the stored target is put back too', is_wp_error( $half ) && 'redirect_bulk_failed' === err( $half, 'cause' ) && true === err( $half, 'rolled_back' ) && '/a' === r01_row( 10 )['target_url'] && 'disabled' === r01_row( 10 )['status'], array( $half, r01_row( 10 ) ) );
+
+/* 16. The "do not log" option is part of the rule: an update and a recreate keep it. */
+$quiet = r01_item( 10, '/a', '/x', array( 'hits' => 8, 'title' => 'Quiet', 'enabled' => false ) );
+$quiet['match_data']['options'] = array( 'log_exclude' => true );
+r01_reset( array( $quiet, r01_item( 20, '/b', '/y' ), r01_item( 30, '/c', '/w' ) ) );
+$r = r01_confirm( 'redirect-update', array( 'id' => 10, 'target' => '/y2' ) );
+check( 'an update keeps the option that turns logging off', ! is_wp_error( $r ) && true === ( $r['before']['log_exclude'] ?? null ) && true === ( $r['after']['log_exclude'] ?? null ) && true === ( $GLOBALS['r01']['items'][0]['match_data']['options']['log_exclude'] ?? null ), $r );
+$GLOBALS['r01']['fail_list_after_delete'] = true;
+$r    = r01_confirm( 'redirect-delete', array( 'id' => 10 ) );
+$made = is_wp_error( $r ) ? (int) ( err( $r, 'restore_info' )['id_changes'][10] ?? 0 ) : 0;
+$row  = r01_row( $made );
+check( 'a recreated rule keeps its position 0, title, status, hits and logging option', true === err( $r, 'rolled_back' ) && null !== $row && 0 === $row['position'] && 'Quiet' === $row['title'] && 'disabled' === $row['status'] && 8 === $row['hits'] && true === ( end( $GLOBALS['r01']['items'] )['match_data']['options']['log_exclude'] ?? null ), array( $r, $row ) );
+
+/* 17. Sources are stored decoded. A source that Redirection would store as another URL is not reported as a success. */
+r01_reset( array( r01_item( 10, '/a', '/x' ) ) );
+$r = r01_confirm( 'redirect-update', array( 'id' => 10, 'source' => '/caf%C3%A9' ) );
+check( 'an encoded source is stored decoded and accepted', ! is_wp_error( $r ) && "/caf\u{e9}" === ( $r['after']['url'] ?? '' ), $r );
+$r = r01_confirm( 'redirect-update', array( 'id' => 10, 'source' => '/a%2520b' ) );
+check( 'a source stored as another URL fails and is rolled back', is_wp_error( $r ) && 'wpcmcp_redirect_verification_failed' === err( $r, 'cause' ) && true === err( $r, 'rolled_back' ) && "/caf\u{e9}" === r01_row( 10 )['url'], array( $r, r01_row( 10 ) ) );
 
 finish();

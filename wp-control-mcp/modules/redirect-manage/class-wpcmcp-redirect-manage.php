@@ -86,7 +86,7 @@ final class WPCMCP_Redirect_Manage {
 				'apply'         => static function ( $before ) use ( $id, $changes, &$applied ) {
 					// Built from the state the guard read, which is the one the hash was checked against.
 					$applied = self::proposed( $before, $changes );
-					return is_wp_error( $applied ) ? $applied : self::send_update( $id, $applied );
+					return is_wp_error( $applied ) ? $applied : self::send_change( $id, $before, $applied );
 				},
 				'verify'        => static function ( $after ) use ( &$applied ) {
 					return self::same_rule( $after, $applied ) ? true : self::verification_failed();
@@ -95,7 +95,8 @@ final class WPCMCP_Redirect_Manage {
 					if ( empty( $before['exists'] ) ) {
 						return true;
 					}
-					$sent = self::send_update( $id, $before );
+					$now  = self::read_state( $id );
+					$sent = self::send_change( $id, is_wp_error( $now ) ? null : $now, $before );
 					return is_wp_error( $sent ) ? self::restore_error( $sent ) : true;
 				},
 			)
@@ -123,6 +124,7 @@ final class WPCMCP_Redirect_Manage {
 		}
 
 		$others     = self::ids_of( self::others( $all, $id ) );
+		$hits       = WPCMCP_Redirect_Support::normalize_item( $raw )['hits'];
 		$current_id = $id; // Follows the rule when a restore recreates it under a new ID.
 		return WPCMCP_Guard::run_write(
 			array(
@@ -140,7 +142,7 @@ final class WPCMCP_Redirect_Manage {
 				'verify'        => static function ( $after ) use ( $others ) {
 					return ( is_array( $after ) && empty( $after['exists'] ) && self::all_present( $others ) ) ? true : self::verification_failed();
 				},
-				'restore'       => static function ( $before ) use ( &$current_id ) {
+				'restore'       => static function ( $before ) use ( &$current_id, $hits ) {
 					if ( empty( $before['exists'] ) ) {
 						return true;
 					}
@@ -152,7 +154,7 @@ final class WPCMCP_Redirect_Manage {
 						return true; // Still there, so there is nothing to recreate.
 					}
 					$old_id = $current_id;
-					$new_id = self::recreate( $before );
+					$new_id = self::recreate( $before, $hits );
 					if ( is_wp_error( $new_id ) ) {
 						// A recreated rule that does not match is still in Redirection, so the read after this follows it.
 						$made = self::redirect_id_of( $new_id );
@@ -277,6 +279,7 @@ final class WPCMCP_Redirect_Manage {
 			'flag_trailing' => isset( $source['flag_trailing'] ) ? (bool) $source['flag_trailing'] : true,
 			'flag_case'     => ! empty( $source['flag_case'] ),
 			'flag_query'    => isset( $source['flag_query'] ) ? (string) $source['flag_query'] : 'exact',
+			'log_exclude'   => ! empty( $raw['match_data']['options']['log_exclude'] ),
 		);
 	}
 
@@ -298,10 +301,40 @@ final class WPCMCP_Redirect_Manage {
 					'flag_case'     => (bool) $state['flag_case'],
 					'flag_query'    => (string) $state['flag_query'],
 				),
-				'options' => new stdClass(),
+				// Redirection drops an option that is not sent.
+				'options' => empty( $state['log_exclude'] ) ? new stdClass() : array( 'log_exclude' => true ),
 			),
 			'action_data' => array( 'url' => (string) $state['target_url'] ),
 		);
+	}
+
+	/**
+	 * Send what differs between two states. $from is null when the current state is not known, and then everything is sent.
+	 * Redirection's update route ignores the status, so that goes through its bulk routes: disabled first and enabled last,
+	 * so that a half-made change never redirects visitors.
+	 */
+	private static function send_change( $id, $from, $to ) {
+		$known  = is_array( $from ) && ! empty( $from['exists'] );
+		$status = ! $known || $from['status'] !== $to['status'];
+		$steps  = array();
+		if ( $status && 'enabled' !== $to['status'] ) {
+			$steps[] = 'disable';
+		}
+		if ( ! $known || array_merge( $from, array( 'status' => $to['status'] ) ) !== $to ) {
+			$steps[] = 'update';
+		}
+		if ( $status && 'enabled' === $to['status'] ) {
+			$steps[] = 'enable';
+		}
+		foreach ( $steps as $step ) {
+			$sent = 'update' === $step
+				? self::send_update( $id, $to )
+				: WPCMCP_Redirect_Support::rest_request( 'POST', array(), array( 'items' => array( absint( $id ) ) ), '/redirection/v1/bulk/redirect/' . $step );
+			if ( is_wp_error( $sent ) ) {
+				return $sent;
+			}
+		}
+		return true;
 	}
 
 	private static function send_update( $id, $state ) {
@@ -313,12 +346,12 @@ final class WPCMCP_Redirect_Manage {
 	 * Create the deleted redirect again and return its new ID. The new rule must match the old one, or the restore fails
 	 * and the rule is left for a person to check. Nothing is deleted here, because a mismatch may only be a representation difference.
 	 */
-	private static function recreate( $state ) {
+	private static function recreate( $state, $hits ) {
 		$before = WPCMCP_Redirect_Support::fetch_all_redirects();
 		if ( is_wp_error( $before ) ) {
 			return $before;
 		}
-		$sent = WPCMCP_Redirect_Support::rest_request( 'POST', array(), self::payload( $state ) );
+		$sent = WPCMCP_Redirect_Support::rest_request( 'POST', array(), self::payload( $state ) + array( 'hits' => (int) $hits ) );
 		if ( is_wp_error( $sent ) ) {
 			return $sent;
 		}
@@ -331,23 +364,31 @@ final class WPCMCP_Redirect_Manage {
 			return self::restore_failed( 0 );
 		}
 		$created = self::state_of( $new[0] );
+		// On create, Redirection reads position 0 as "last in the group". An update stores the 0.
+		if ( $created['position'] !== $state['position'] && self::same_rule( $created, array_merge( $state, array( 'position' => $created['position'] ) ) ) ) {
+			$sent    = self::send_update( $created['id'], $state );
+			$created = is_wp_error( $sent ) ? $created : self::read_state( $created['id'] );
+			if ( is_wp_error( $created ) ) {
+				return self::restore_failed( self::state_of( $new[0] )['id'] );
+			}
+		}
 		if ( ! self::same_rule( $created, $state ) ) {
 			return self::restore_failed( $created['id'] );
 		}
 		return (int) $created['id'];
 	}
 
-	/** Two states describe the same redirect. The ID is ignored, and sources are compared decoded, as Redirection stores them. */
+	/** Two states describe the same redirect. The ID is ignored, and the wanted source may be stored decoded, as Redirection does. */
 	private static function same_rule( $now, $want ) {
 		if ( ! is_array( $now ) || ! is_array( $want ) || empty( $now['exists'] ) || empty( $want['exists'] ) ) {
 			return false;
 		}
-		foreach ( array( 'target_url', 'title', 'status', 'match_type', 'action_type', 'action_code', 'group_id', 'position', 'regex', 'flag_trailing', 'flag_case', 'flag_query' ) as $key ) {
+		foreach ( array( 'target_url', 'title', 'status', 'match_type', 'action_type', 'action_code', 'group_id', 'position', 'regex', 'flag_trailing', 'flag_case', 'flag_query', 'log_exclude' ) as $key ) {
 			if ( ( $now[ $key ] ?? null ) !== ( $want[ $key ] ?? null ) ) {
 				return false;
 			}
 		}
-		return rawurldecode( (string) $now['url'] ) === rawurldecode( (string) $want['url'] );
+		return in_array( (string) $now['url'], array( (string) $want['url'], rawurldecode( (string) $want['url'] ) ), true );
 	}
 
 	/** True when the list can be read and every one of these IDs is still in it. */
@@ -482,6 +523,7 @@ final class WPCMCP_Redirect_Manage {
 				'flag_trailing' => array( 'type' => 'boolean' ),
 				'flag_case'     => array( 'type' => 'boolean' ),
 				'flag_query'    => array( 'type' => 'string' ),
+				'log_exclude'   => array( 'type' => 'boolean', 'description' => 'true when Redirection does not log visits to this redirect.' ),
 			),
 			'required'             => array( 'exists', 'id' ),
 			'additionalProperties' => false,

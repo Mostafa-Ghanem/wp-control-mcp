@@ -22,7 +22,7 @@ The hash covers one redirect, not the whole list, so take a fresh one for each r
 
 ## State
 
-`before`, `after` and `state_hash` describe one redirect: `exists`, `id`, `url`, `target_url`, `title`, `status`, `match_type`, `action_type`, `action_code`, `group_id`, `position`, `regex`, `flag_trailing`, `flag_case` and `flag_query`.
+`before`, `after` and `state_hash` describe one redirect: `exists`, `id`, `url`, `target_url`, `title`, `status`, `match_type`, `action_type`, `action_code`, `group_id`, `position`, `regex`, `flag_trailing`, `flag_case`, `flag_query` and `log_exclude`.
 
 `exists` is false when the redirect is not in Redirection, for example after a delete. Hits and last access are left out, because they change on every visit and would make every write look stale.
 
@@ -33,12 +33,14 @@ The hash covers one redirect, not the whole list, so take a fresh one for each r
 - `target` must be a path or an http or https URL.
 - The duplicate check runs only when the source changes, and it skips the redirect itself. Changing only `enabled` is never refused as a duplicate of itself.
 - The loop check runs when the result is enabled and the source, target or enabled state changed. Disabling a rule is never refused for a loop.
-- After the write, the rule is read back and compared with what was sent. The ID is not compared. If the two differ, the redirect is restored to its state before the write, under the same ID.
+- Redirection's update route ignores the status, so `enabled` is sent through its bulk enable and disable routes. When other fields change in the same call, a rule is disabled before they are stored and enabled after.
+- After the write, the rule is read back and compared with what was sent. A source may be stored URL-decoded. A source that Redirection stores as a different URL, such as `/a%2520b`, fails and is rolled back. The ID is not compared. If the two differ, the redirect is restored to its state before the write, under the same ID.
 
 ## Delete
 
 - Sends one bulk delete for the ID. Then it confirms that the rule is gone and that every other rule is still there.
 - If the check fails and the rule is gone, it is recreated from the state read before the delete. The new rule has a new ID, and `restore_info.id_changes` maps the old ID to the new one.
+- The recreated rule keeps its title, status, position, flags, logging option and hit count. Its last access time is lost, because the list gives only a formatted date.
 - If the recreated rule does not match the old one, it is left in place and not deleted again. `restore_info.restore_error.redirect_id` gives its ID so that a person can check it.
 
 ## Errors
@@ -74,21 +76,23 @@ Causes inside `wpcmcp_write_failed`:
 
 ## Behaviour on a real site
 
-None of this has been checked on a live site, and the Redirection version has not been tested. The module was written against Redirection's REST API documentation at https://redirection.me/developer/rest-api/.
+None of this has been run against a real Redirection install. The module and the fake in its test were compared with the source of Redirection 5.10.1. The status and position rules below are the same in 5.3.10 and 5.5.2.
 
-- Update is `POST /redirection/v1/redirect/{id}`, with the fields named as in the docs. Its response is the list rather than the item, so the module does not use it. It reads the rule back with the list.
-- Delete is `POST /redirection/v1/bulk/redirect/delete` with `items`.
-- The docs do not describe `match_data.source.flag_*` or `action_data.url`. The module uses them the way redirect-create does, and it assumes the list response carries them under those names. The duplicate and loop checks in `WPCMCP_Redirect_Support` rely on the same keys.
-- The module assumes Redirection keeps the hit count on update, and that a recreated rule starts with 0 hits. Neither is verified.
+- Update is `POST /redirection/v1/redirect/{id}`. It answers with `item`, not with the list that the documentation describes. The module relies on neither, and reads the rule back with the list.
+- Update never changes the status. It keeps the hit count, and it drops `match_data.options` when they are not sent.
+- Create reads `position` 0 as "last in the group". A recreated rule that was at position 0 is moved back with an update.
+- Create accepts `hits`, which is how a recreated rule keeps its count.
+- Delete is `POST /redirection/v1/bulk/redirect/delete` with `items`. Enable and disable use the same form.
+- The documentation does not describe `match_data.source.flag_*` or `action_data.url`. The source uses these names in requests and in the list.
 
 ## Limits
 
 - Only plain URL redirects are handled: `match_type` and `action_type` are both `url`, with or without the regex flag.
-- A recreated rule gets a new ID and starts with no hits and no last access time.
+- A recreated rule gets a new ID and has no last access time.
 - When a flag is missing from the list response, the module uses the defaults that redirect-create uses: `flag_trailing` true, `flag_case` false, `flag_query` exact.
 - The duplicate and loop checks are the ones in `WPCMCP_Redirect_Support`, and they share its limits.
 - A failed restore can leave the change in place. The response then has `rolled_back: false` and `restore_info.restore_error`.
 
 ## Tests
 
-`tests/acceptance/R01-redirect-manage-test.php` runs 58 checks against the in-memory WordPress stubs in `tests/lib/wp-stubs.php`, and an in-file fake of Redirection's REST routes. Those checks show the module's logic. They do not run WordPress or Redirection.
+`tests/acceptance/R01-redirect-manage-test.php` runs 67 checks against the in-memory WordPress stubs in `tests/lib/wp-stubs.php`, and an in-file fake of Redirection's REST routes that follows the 5.10.1 source. Those checks show the module's logic. They do not run WordPress or Redirection.
