@@ -226,6 +226,20 @@ foreach ( array( '69', '72' ) as $version ) {
 	check( "$version: state gets the input with its defaults", 'ok' === $r['status'] && array( 'id' => 9 ) === ( $GLOBALS['m02_seen'][0] ?? null ), $r );
 }
 
+// Review: a permission that depends on the arguments cannot be answered before they are known. The profile can say so.
+$by_id = static function ( $input ) { return is_array( $input ) && isset( $input['id'] ) && 5 === $input['id']; };
+foreach ( array( 'by-id' => array( 'permission_needs_input' => true ), 'by-id-unmarked' => array(), 'by-id-loose' => array( 'permission_needs_input' => 'yes' ) ) as $n => $flag ) {
+	$GLOBALS['m02_profiles'][ "vendor/$n" ] = $flag + array( 'mode' => 'write' );
+	m02_fake( "vendor/$n", static function () { $GLOBALS['m02_calls'][] = 'by-id'; return array(); }, $by_id, array( 'id' => array( 'type' => 'integer' ) ), array( 'id' ) );
+}
+$items = $listed();
+check( 'only a marked ability is listed without a permission answer', isset( $items['vendor/by-id'] ) && ! isset( $items['vendor/by-id-unmarked'] ) && ! isset( $items['vendor/by-id-loose'] ), array_keys( $items ) );
+$schemas = call( 'tools-get-schemas', array( 'names' => array( 'vendor/by-id', 'vendor/by-id-unmarked' ) ) );
+check( 'schemas follow the same rule', array( 'vendor/by-id' ) === array_column( $schemas['items'], 'name' ) && array( 'vendor/by-id-unmarked' ) === $schemas['not_found'], $schemas );
+$r = $one( 'vendor/by-id', array( 'id' => 6 ), array( 'confirm' => true ) );
+check( 'the mark does not loosen execution', 'ability_invalid_permissions' === ( $r['error']['code'] ?? '' ) && array( 'denied' ) === $statuses( 'vendor/by-id' ) && ! in_array( 'by-id', $GLOBALS['m02_calls'], true ), $r );
+check( 'a permitted object runs', 'ok' === $one( 'vendor/by-id', array( 'id' => 5 ), array( 'confirm' => true ) )['status'] );
+
 // The hook cannot replace one of our own abilities.
 wp_register_ability( WPT_PREFIX . 'own-danger', array( 'label' => 'Own', 'description' => 'Own', 'category' => 'x', 'execute_callback' => static function () { return array(); }, 'permission_callback' => static function () { return true; }, 'meta' => array( 'wpcmcp' => array( 'mode' => 'danger' ) ) ) );
 $GLOBALS['m02_profiles'][ WPT_PREFIX . 'own-danger' ] = array( 'mode' => 'read', 'note' => '', 'state' => null, 'restore' => null );

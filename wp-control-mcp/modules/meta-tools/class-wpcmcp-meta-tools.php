@@ -452,6 +452,10 @@ final class WPCMCP_Meta_Tools {
 		if ( ! is_array( $tool ) || ! isset( $tool['ability'], $tool['mode'] ) || ! is_object( $tool['ability'] ) || 'meta' === $tool['mode'] ) {
 			return false;
 		}
+		// Some permissions depend on an object ID, so there is no answer before the call. Execution still checks them.
+		if ( ! empty( $tool['external'] ) && isset( $tool['profile']['permission_needs_input'] ) && true === $tool['profile']['permission_needs_input'] ) {
+			return true;
+		}
 		try {
 			$ability = $tool['ability'];
 			// The permission callback of another plugin may need the schema default instead of null.

@@ -32,9 +32,15 @@ The bridge audits non-reversible writes as `started` and then `success` or `fail
 
 M02 does not install Elementor or WooCommerce profiles; those profiles belong to T01 and WC1.
 
+## Abilities whose permission depends on their arguments
+
+`tools-search` and `tools-get-schemas` ask the permission callback without real arguments. An ability that checks an object ID then answers no for everyone and is hidden, although `tools-execute` would accept it. Set `'permission_needs_input' => true` in its profile entry to list it without asking. Only the exact value `true` counts, and the default stays hidden.
+
+The flag shows the name, description and schemas to every user of the meta-tools, also to one who may not use the ability. It changes nothing in `tools-execute`, which always checks the permission with the real arguments. Use it only after reading the permission callback. By their source, `woocommerce/product-update`, `product-term-update` and `product-review-reply` need it. No profile shipped by M02 does.
+
 ## Limits
 
 - `core/get-site-info` needs `manage_options` in WordPress, and the MCP service role does not have it. The service user therefore does not see that ability and gets `ability_invalid_permissions` when calling it.
 - `core/content-query` and `core/users-query` exist from WordPress 7.2.
-- `tools-search` and `tools-get-schemas` ask the permission callback without real arguments. An ability whose permission depends on its arguments, such as an object ID, may be hidden there although `tools-execute` accepts it.
+- A checkpoint is kept per ability name, not per object, and only the newest 10 are kept. `reversible: true` means that a failed write is rolled back. Restoring such a checkpoint later needs a restorer (V02).
 - A non-reversible write that returns an error may still have changed something.
