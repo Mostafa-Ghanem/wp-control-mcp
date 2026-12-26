@@ -6,6 +6,17 @@
  */
 require __DIR__ . '/../lib/harness.php';
 
+/* The PHP on Windows may not load openssl by itself. The test then runs again with it, as G01 does. */
+if ( ! extension_loaded( 'openssl' ) ) {
+	$ext_dir = dirname( PHP_BINARY ) . DIRECTORY_SEPARATOR . 'ext';
+	if ( ! isset( $argv[1] ) && is_file( $ext_dir . DIRECTORY_SEPARATOR . 'php_openssl.dll' ) ) {
+		passthru( escapeshellarg( PHP_BINARY ) . ' -d extension_dir=' . escapeshellarg( $ext_dir ) . ' -d extension=openssl ' . escapeshellarg( __FILE__ ) . ' again', $rc );
+		exit( $rc );
+	}
+	echo "FAIL: this test needs the openssl extension\n";
+	exit( 1 );
+}
+
 const G02_TOKEN_URL   = 'https://oauth2.googleapis.com/token';
 const G02_SITES_URL   = 'https://www.googleapis.com/webmasters/v3/sites';
 const G02_INSPECT_URL = 'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect';
@@ -274,6 +285,13 @@ check( '403 keeps status 403', 403 === err( $r, 'status' ), $r );
 check( '403 tells the user to add the service account email to the property', false !== stripos( $msg, G02_EMAIL ) && false !== stripos( $msg, 'add' ) && false !== stripos( $msg, 'property' ), $msg );
 check( '403 message holds no token, JWT or private key', 1 !== preg_match( '/ya29\.|eyJ|PRIVATE KEY/', $msg ), $msg );
 
+check( '403 also gives the reason from Google', false !== strpos( $msg, 'User does not have sufficient permission' ), $msg );
+g02_reset();
+g02_api_fixed( '{"error":{"code":403,"message":"Search Console API has not been used in project 1 before or it is disabled. ya29.g02-test-token"}}', 403 );
+$r   = call( 'gsc-site-list' );
+$msg = is_wp_error( $r ) ? $r->get_error_message() : '';
+check( '403 because the API is off: the reason is visible, the token is not', 'wpcmcp_gsc_forbidden' === code( $r ) && false !== strpos( $msg, 'it is disabled' ) && false === strpos( $msg, 'ya29.' ), $msg );
+
 /* Test 5: 429 is passed on with retry_after, and the request is not repeated. */
 g02_reset();
 g02_api_fixed( '{"error":{"code":429,"message":"Too many requests have been sent within a given time span.","status":"RESOURCE_EXHAUSTED"}}', 429, array( 'retry-after' => '30' ) );
@@ -295,6 +313,13 @@ $s = call( 'gsc-sitemap-list', array( 'property' => 'https://www.example.com/' )
 check( 'no sitemaps is an empty list, not an error', ! is_wp_error( $s ) && array() === $s['sitemaps'], $s );
 $t = call( 'gsc-site-list' );
 check( 'no sites is an empty list, not an error', ! is_wp_error( $t ) && array() === $t['sites'], $t );
+
+foreach ( array( 'a web page' => '<html>Sign in</html>', 'nothing' => '' ) as $what => $body ) {
+	g02_reset();
+	g02_api_fixed( $body );
+	$r = call( 'gsc-search-analytics', g02_query_input() );
+	check( "an answer with status 200 that holds $what is an error, not an empty result", 'wpcmcp_gsc_response_invalid' === code( $r ), $r );
+}
 
 /* Acceptance: the output says Google returns top rows, not all rows, and gives the date range in Pacific time. */
 g02_reset();

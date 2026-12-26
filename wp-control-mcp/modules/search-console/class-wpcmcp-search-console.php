@@ -702,7 +702,11 @@ final class WPCMCP_Search_Console {
 		if ( is_wp_error( $response ) ) {
 			return self::map_error( $response );
 		}
-		return isset( $response['json'] ) && is_array( $response['json'] ) ? $response['json'] : array();
+		// Google sends {} for an empty result. Anything that is not JSON must not look like "no data".
+		if ( ! isset( $response['json'] ) || ! is_array( $response['json'] ) ) {
+			return self::refuse( 'wpcmcp_gsc_response_invalid', 'Google sent an answer that could not be read.', 502 );
+		}
+		return $response['json'];
 	}
 
 	/** @return WP_Error */
@@ -714,7 +718,7 @@ final class WPCMCP_Search_Console {
 		if ( 403 === $status ) {
 			$account = WPCMCP_Google_Auth::load_service_account();
 			$who     = is_array( $account ) ? 'the service account email ' . $account['client_email'] : 'the service account email shown in the Google connection status';
-			return self::refuse( 'wpcmcp_gsc_forbidden', 'Google refused access to this property. Add ' . $who . ' to the property in Search Console as a user, then try again.', 403 );
+			return self::refuse( 'wpcmcp_gsc_forbidden', 'Google refused access. Add ' . $who . ' to the property in Search Console as a user, then try again. Google\'s reason: ' . $error->get_error_message(), 403 );
 		}
 
 		if ( 429 === $status ) {

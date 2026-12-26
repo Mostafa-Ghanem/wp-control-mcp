@@ -63,21 +63,18 @@ Every refusal below happens before any request is sent.
 | `wpcmcp_gsc_row_limit_invalid`, `wpcmcp_gsc_start_row_invalid` | 400 | Out of range. |
 | `wpcmcp_gsc_url_invalid` | 400 | URL is not absolute http or https, has credentials, or is not under the property. |
 | `wpcmcp_gsc_language_invalid` | 400 | `language_code` is not shaped like a BCP-47 code. |
-| `wpcmcp_gsc_forbidden` | 403 | Google refused access. The message tells the user to add the service account email to the property in Search Console. |
-| `wpcmcp_gsc_rate_limited` | 429 | Google rate limit. `retry_after` (seconds) is set only if G01 passes it on; see the known gap. Not retried. |
+| `wpcmcp_gsc_forbidden` | 403 | Google refused access. The message tells the user to add the service account email to the property in Search Console, and gives Google's own reason. |
+| `wpcmcp_gsc_response_invalid` | 502 | Google answered with success, but not with JSON. |
+| `wpcmcp_gsc_rate_limited` | 429 | Google rate limit. `retry_after` is the number of seconds from Google's Retry-After header, or null when Google sent none. Not retried. |
 | `wpcmcp_gsc_auth_missing` | 503 | The `google-auth` module is not loaded. |
 | other codes | as sent | Passed on unchanged from `WPCMCP_Google_Auth::request()`, which has already redacted them. |
 
 ## Behaviour
 
 - An empty result is an empty list (`rows`, `sitemaps` or `sites`), not an error.
-- A 403 can also come from a quota or from an API that is not enabled. The module does not see Google's reason, so the message is the same for all of them.
+- A 403 can also come from a quota or from an API that is not enabled. The code is the same for all of them; Google's reason at the end of the message tells them apart.
 - URL inspection reports the version in Google's index. It is not a live test of the page.
 - No ability sends a sitemap, a deletion or an indexing request. The only POST requests are `searchAnalytics/query` and `urlInspection/index:inspect`.
-
-## Known gap: `retry_after`
-
-`WPCMCP_Google_Auth::request()` (G01) does not pass the response headers of an error response on. So the Retry-After header of a 429 never reaches this module, and `retry_after` is `null` in practice. The module passes the value through as soon as G01 includes it in the error data. The acceptance test "429: passed on with retry_after" fails until then.
 
 ## Differences from the official documentation
 
@@ -88,7 +85,7 @@ Every refusal below happens before any request is sent.
 - `sites/{siteUrl}/sitemaps` also takes a `sitemapIndex` parameter. Not offered.
 - URL inspection also returns `ampResult`, `mobileUsabilityResult` (deprecated) and `richResultsResult`. Not returned.
 - URL-prefix properties must end in `/`. The URL inspection page says so; this module applies the rule to every ability.
-- Google's error page lists 429 as `rateLimitExceeded` and does not say that a Retry-After header is sent, so `retry_after` may be absent even after the G01 change.
+- Google's error page lists 429 as `rateLimitExceeded` and does not say that a Retry-After header is sent, so `retry_after` may be null.
 
 Official pages checked: searchanalytics/query, urlInspection.index/inspect, sitemaps/list, sites/list, the standard error messages page, the UrlInspectionResult resource, and the API reference index.
 
@@ -96,4 +93,4 @@ Official pages checked: searchanalytics/query, urlInspection.index/inspect, site
 
 `tests/acceptance/G02-search-console-test.php` runs the real `WPCMCP_Google_Auth` with a generated RSA service-account key. Only `wp_remote_request()` and the transients are stubbed. It checks the six cases in the task, the output notes, the request options, URL inspection, sitemaps, sites, the token scope, and that every request is a read.
 
-This proves the plugin logic against stubs. It has not been run against a live WordPress site or against Google's servers, and it has not been run on PHP 7.4.
+This proves the plugin logic against stubs. It has not been run against a live WordPress site or against Google's servers.
