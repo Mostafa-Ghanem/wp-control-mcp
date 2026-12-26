@@ -79,6 +79,7 @@ $inc = dirname( __DIR__ ) . '/wp-control-mcp/includes/';
 require $inc . 'class-wpcmcp-audit.php';
 require $inc . 'class-wpcmcp-page-support.php';
 require $inc . 'class-wpcmcp-seo-abilities.php';
+require $inc . 'class-wpcmcp-user-enum-abilities.php';
 require $inc . 'class-wpcmcp-abilities.php';
 
 function reset_state() {
@@ -218,7 +219,7 @@ if ( 'none' === $scenario || 'both' === $scenario ) {
 	WPCMCP_SEO_Abilities::register_abilities();
 	ok( array_keys( $GLOBALS['abilities'] ) === WPCMCP_SEO_Abilities::tool_names(), 'both abilities registered' );
 	ok( array() === array_diff( WPCMCP_SEO_Abilities::tool_names(), WPCMCP_Abilities::tool_names() ), 'exposed on the MCP server' );
-	ok( 36 === count( array_unique( WPCMCP_Abilities::tool_names() ) ), '34 existing + 2 SEO tools' );
+	ok( 43 === count( WPCMCP_Abilities::tool_names() ) && 43 === count( array_unique( WPCMCP_Abilities::tool_names() ) ), '34 existing + 9 Phase 7 tools, no repeats' );
 }
 
 echo "  [$scenario] $tests assertions, $failures failed\n";

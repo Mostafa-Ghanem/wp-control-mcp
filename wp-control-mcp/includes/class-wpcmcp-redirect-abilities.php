@@ -11,10 +11,10 @@ final class WPCMCP_Redirect_Abilities {
 		}
 
 		$page     = isset( $input['page'] ) ? max( 1, absint( $input['page'] ) ) : 1;
-		$per_page = isset( $input['per_page'] ) ? min( 200, max( 1, absint( $input['per_page'] ) ) ) : 25;
+		$per_page = isset( $input['per_page'] ) ? min( 200, max( WPCMCP_Redirect_Support::MIN_PER_PAGE, absint( $input['per_page'] ) ) ) : 25;
 
 		$query = array(
-			'page'     => $page,
+			'page'     => $page - 1, // Redirection pages start at 0.
 			'per_page' => $per_page,
 		);
 
@@ -61,9 +61,8 @@ final class WPCMCP_Redirect_Abilities {
 		}
 
 		$all_items = WPCMCP_Redirect_Support::fetch_all_redirects();
-		$state_hash = is_wp_error( $all_items )
-			? WPCMCP_Redirect_Support::compute_state_hash( $data['items'] )
-			: WPCMCP_Redirect_Support::compute_state_hash( $all_items );
+		// Empty when the full list is unreadable: a one-page hash could never match on create.
+		$state_hash = is_wp_error( $all_items ) ? '' : WPCMCP_Redirect_Support::compute_state_hash( $all_items );
 
 		return array(
 			'items'      => $items,
@@ -88,6 +87,10 @@ final class WPCMCP_Redirect_Abilities {
 				__( 'Creating a redirect requires confirm=true (or dry_run=true to validate only).', 'wp-control-mcp' ),
 				array( 'status' => 400 )
 			);
+		}
+
+		if ( ! $dry_run && empty( $input['expected_state_hash'] ) ) {
+			return new WP_Error( 'wpcmcp_redirect_version_required', __( 'Creating a redirect requires expected_state_hash from a fresh redirect-list or dry_run.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
 
 		$flag_regex    = ! empty( $input['flag_regex'] );
@@ -142,7 +145,7 @@ final class WPCMCP_Redirect_Abilities {
 			}
 		}
 
-		$duplicate = WPCMCP_Redirect_Support::find_duplicate( $source_url, $flag_regex, $flag_trailing, $flag_case, $flag_query, $existing );
+		$duplicate = WPCMCP_Redirect_Support::find_duplicate( $source_url, $flag_regex, $flag_query, $existing );
 		if ( null !== $duplicate ) {
 			return new WP_Error(
 				'wpcmcp_redirect_duplicate',
@@ -226,27 +229,25 @@ final class WPCMCP_Redirect_Abilities {
 			return $response;
 		}
 
-		// Redirection REST API POST may return { item: {...} } or { items: [...] }.
-		$created_raw = null;
-		if ( is_array( $response ) && isset( $response['item'] ) && is_array( $response['item'] ) ) {
-			$created_raw = $response['item'];
-		} elseif ( is_array( $response ) && isset( $response['items'] ) && is_array( $response['items'] ) ) {
-			foreach ( $response['items'] as $candidate ) {
-				if ( is_array( $candidate ) && isset( $candidate['url'] ) && (string) $candidate['url'] === $source_url ) {
-					$created_raw = $candidate;
-					break;
-				}
-			}
-			if ( null === $created_raw && ! empty( $response['items'][0] ) && is_array( $response['items'][0] ) ) {
-				$created_raw = $response['items'][0];
-			}
+		// The POST response is one page of the whole list, so find the new rule by comparing full scans.
+		$after_items = WPCMCP_Redirect_Support::fetch_all_redirects();
+		$new_items   = is_wp_error( $after_items ) ? array() : WPCMCP_Redirect_Support::new_items( $existing, $after_items, $source_url );
+		if ( 1 !== count( $new_items ) || ! WPCMCP_Redirect_Support::matches_payload( $new_items[0], $payload ) ) {
+			// Delete only when the new rule is identified beyond doubt.
+			$new_id      = 1 === count( $new_items ) ? WPCMCP_Redirect_Support::normalize_item( $new_items[0] )['id'] : 0;
+			$rolled_back = $new_id > 0 && WPCMCP_Redirect_Support::delete_redirect( $new_id );
+			WPCMCP_Audit::log( 'redirect-create', 'create', 'redirect', $new_id, $before_state, array(), $rolled_back ? 'rolled_back' : 'failed', 'wpcmcp_redirect_verification_failed', $checkpoint_id );
+			return new WP_Error(
+				'wpcmcp_redirect_verification_failed',
+				$rolled_back
+					? __( 'Redirection stored a different rule than requested; it was removed.', 'wp-control-mcp' )
+					: __( 'The new redirect could not be verified or removed. Check the Redirection plugin manually.', 'wp-control-mcp' ),
+				array( 'status' => 500, 'rolled_back' => $rolled_back, 'redirect_id' => $new_id, 'checkpoint_id' => $checkpoint_id )
+			);
 		}
 
-		$created = is_array( $created_raw ) ? WPCMCP_Redirect_Support::normalize_item( $created_raw ) : $preview;
-
-		$after_items = WPCMCP_Redirect_Support::fetch_all_redirects();
-		$after_hash  = is_wp_error( $after_items ) ? '' : WPCMCP_Redirect_Support::compute_state_hash( $after_items );
-
+		$created     = WPCMCP_Redirect_Support::normalize_item( $new_items[0] );
+		$after_hash  = WPCMCP_Redirect_Support::compute_state_hash( $after_items );
 		$after_state = array(
 			'id'          => $created['id'],
 			'url'         => $created['url'],
@@ -255,21 +256,6 @@ final class WPCMCP_Redirect_Abilities {
 			'status'      => $created['status'],
 			'state_hash'  => $after_hash,
 		);
-
-		$verification = 'created_unverified';
-		if ( ! is_wp_error( $after_items ) ) {
-			foreach ( $after_items as $raw_after ) {
-				if ( ! is_array( $raw_after ) ) {
-					continue;
-				}
-				$norm_after = WPCMCP_Redirect_Support::normalize_item( $raw_after );
-				if ( ( $created['id'] > 0 && $norm_after['id'] === $created['id'] ) || $norm_after['url'] === $source_url ) {
-					$created      = $norm_after;
-					$verification = 'verified';
-					break;
-				}
-			}
-		}
 
 		$request_id = WPCMCP_Audit::log(
 			'redirect-create',
@@ -285,7 +271,7 @@ final class WPCMCP_Redirect_Abilities {
 
 		return array(
 			'applied'          => true,
-			'verification'     => $verification,
+			'verification'     => 'verified',
 			'redirect'         => $created,
 			'state_hash'       => $after_hash,
 			'checkpoint_id'    => $checkpoint_id,

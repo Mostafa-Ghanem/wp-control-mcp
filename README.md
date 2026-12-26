@@ -46,7 +46,7 @@ Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file an
 
 ## Phase 7 — SEO meta
 
-`seo-get-meta` and `seo-update-meta` read and write a page's SEO title, meta description and canonical URL in Rank Math or Yoast SEO (exactly one must be active). Updates require `confirm=true`, plus `expected_modified_gmt` and `expected_seo_hash` from `seo-get-meta`; an empty string removes the override. The service user needs `rank_math_onpage_general` (title, description) and `rank_math_onpage_advanced` (canonical) on Rank Math, or `wpseo_edit_advanced_metadata` for the Yoast canonical while Yoast restricts advanced settings. Test: `php tests/test-seo-abilities.php`.
+`seo-get-meta` and `seo-update-meta` read and write a page's SEO title, meta description and canonical URL in Rank Math or Yoast SEO (exactly one must be active). Updates require `confirm=true`, plus `expected_modified_gmt` and `expected_seo_hash` from `seo-get-meta`; an empty string removes the override. The service user needs `rank_math_onpage_general` (title, description) and `rank_math_onpage_advanced` (canonical) on Rank Math, or `wpseo_edit_advanced_metadata` for the Yoast canonical while Yoast restricts advanced settings.
 
 ## Phase 7 — Media alt text and page lifecycle
 
@@ -59,7 +59,7 @@ Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file an
 ## Phase 7 — Redirects (Redirection plugin)
 
 - `grenada-wp-control/redirect-list` — read-only paged listing via Redirection's internal REST API (`/redirection/v1/redirect`), returning `items`, `total`, `page`, `per_page`, and a SHA-256 `state_hash`.
-- `grenada-wp-control/redirect-create` — creates a redirect rule with `confirm=true` (or `dry_run=true`), optional `expected_state_hash` concurrency guard, duplicate and loop/cycle prevention, private checkpoint (`wpcmcp_redir_cp`), post-create verification, and audit log entry.
+- `grenada-wp-control/redirect-create` — creates a redirect rule with `confirm=true` (or `dry_run=true`) and a fresh `expected_state_hash` from `redirect-list` or `dry_run`, duplicate and loop prevention (including regex rules, query flags and encoded URLs), private checkpoint (`wpcmcp_redir_cp`), post-create verification with removal of the new rule on mismatch, and an audit log entry. Sites with more than 5,000 redirects are refused.
 
 Requires `manage_options` and an active Redirection plugin. Redirection's REST API is documented as unstable and redirect items do not expose `modified_gmt`, so `state_hash` / `expected_state_hash` is used instead.
 
@@ -74,4 +74,6 @@ While enabled, anonymous requests to `/wp/v2/users` and everything below it retu
 
 Not covered: author archives (`/?author=N`), oEmbed author names, and the author sitemaps of Yoast or Rank Math. Protection stops if this plugin is deactivated.
 
-Tests: `php tests/user-enum-test.php` and `bash tests/verify.sh`.
+### Phase 7 tests
+
+`bash tests/verify.sh` runs the static checks and every Phase 7 test. `PHP=/path/to/php` and `PYTHON=/path/to/python` override the interpreters.

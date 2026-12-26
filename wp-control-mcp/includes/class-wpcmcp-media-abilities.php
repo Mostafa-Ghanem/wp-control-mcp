@@ -15,7 +15,8 @@ final class WPCMCP_Media_Abilities {
 				'post_status'    => 'inherit',
 				'post_mime_type' => 'image',
 				'posts_per_page' => $per_page + 1,
-				'paged'          => $page,
+				// Not 'paged': its offset would use the extra look-ahead row and skip one image per page.
+				'offset'         => ( $page - 1 ) * $per_page,
 				'orderby'        => 'ID',
 				'order'          => 'ASC',
 				'meta_query'     => array(

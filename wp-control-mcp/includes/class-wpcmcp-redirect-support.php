@@ -5,6 +5,8 @@ defined( 'ABSPATH' ) || exit;
 final class WPCMCP_Redirect_Support {
 	const CHECKPOINT_POST_TYPE = 'wpcmcp_redir_cp';
 	const REST_ROUTE           = '/redirection/v1/redirect';
+	const DELETE_ROUTE         = '/redirection/v1/bulk/redirect/delete';
+	const MIN_PER_PAGE         = 5;
 	const MAX_SCAN_PAGES       = 25;
 	const SCAN_PER_PAGE        = 200;
 	const MAX_GRAPH_HOPS       = 100;
@@ -34,7 +36,7 @@ final class WPCMCP_Redirect_Support {
 			'type'                 => 'object',
 			'properties'           => array(
 				'page'      => array( 'type' => 'integer', 'minimum' => 1, 'default' => 1 ),
-				'per_page'  => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 200, 'default' => 25 ),
+				'per_page'  => array( 'type' => 'integer', 'minimum' => self::MIN_PER_PAGE, 'maximum' => 200, 'default' => 25 ),
 				'status'    => array( 'type' => 'string', 'enum' => self::ALLOWED_STATUSES ),
 				'url'       => array( 'type' => 'string', 'maxLength' => 2000 ),
 				'target'    => array( 'type' => 'string', 'maxLength' => 2000 ),
@@ -96,12 +98,12 @@ final class WPCMCP_Redirect_Support {
 				'group_id'            => array( 'type' => 'integer', 'minimum' => 1, 'default' => 1 ),
 				'position'            => array( 'type' => 'integer', 'minimum' => 0, 'default' => 0 ),
 				'flag_regex'          => array( 'type' => 'boolean', 'default' => false ),
-				'flag_trailing'       => array( 'type' => 'boolean', 'default' => true ),
-				'flag_case'           => array( 'type' => 'boolean', 'default' => false ),
+				'flag_trailing'       => array( 'type' => 'boolean', 'default' => true, 'description' => 'true ignores a trailing slash when matching the source.' ),
+				'flag_case'           => array( 'type' => 'boolean', 'default' => false, 'description' => 'true ignores upper/lower case when matching the source.' ),
 				'flag_query'          => array( 'type' => 'string', 'enum' => self::ALLOWED_QUERY_FLAGS, 'default' => 'exact' ),
 				'confirm'             => array( 'type' => 'boolean', 'default' => false ),
 				'dry_run'             => array( 'type' => 'boolean', 'default' => false ),
-				'expected_state_hash' => array( 'type' => 'string' ),
+				'expected_state_hash' => array( 'type' => 'string', 'description' => 'state_hash from a fresh redirect-list or dry_run. Required unless dry_run=true.' ),
 			),
 			'required'             => array( 'url', 'target_url' ),
 			'additionalProperties' => false,
@@ -146,8 +148,8 @@ final class WPCMCP_Redirect_Support {
 	/**
 	 * Execute an internal REST request against Redirection without HTTP loopback.
 	 */
-	public static function rest_request( $method, $query_params = array(), $body_params = array() ) {
-		$request = new WP_REST_Request( $method, self::REST_ROUTE );
+	public static function rest_request( $method, $query_params = array(), $body_params = array(), $route = self::REST_ROUTE ) {
+		$request = new WP_REST_Request( $method, $route );
 		if ( ! empty( $query_params ) ) {
 			$request->set_query_params( $query_params );
 		}
@@ -184,7 +186,8 @@ final class WPCMCP_Redirect_Support {
 		$all   = array();
 		$total = null;
 
-		for ( $page = 1; $page <= self::MAX_SCAN_PAGES; $page++ ) {
+		// Redirection's page parameter is a 0-based offset.
+		for ( $page = 0; $page < self::MAX_SCAN_PAGES; $page++ ) {
 			$data = self::rest_request(
 				'GET',
 				array(
@@ -277,12 +280,18 @@ final class WPCMCP_Redirect_Support {
 			$regex = (bool) $raw['match_data']['source']['flag_regex'];
 		}
 
+		// Redirection returns a boolean `enabled`, not the `status` string it accepts on create.
+		$status = isset( $raw['status'] ) ? (string) $raw['status'] : 'enabled';
+		if ( isset( $raw['enabled'] ) ) {
+			$status = $raw['enabled'] ? 'enabled' : 'disabled';
+		}
+
 		return array(
 			'id'          => isset( $raw['id'] ) ? absint( $raw['id'] ) : 0,
 			'url'         => isset( $raw['url'] ) ? (string) $raw['url'] : '',
 			'target_url'  => $target,
 			'title'       => isset( $raw['title'] ) ? (string) $raw['title'] : '',
-			'status'      => isset( $raw['status'] ) ? (string) $raw['status'] : 'enabled',
+			'status'      => $status,
 			'match_type'  => isset( $raw['match_type'] ) ? (string) $raw['match_type'] : 'url',
 			'action_type' => isset( $raw['action_type'] ) ? (string) $raw['action_type'] : 'url',
 			'action_code' => isset( $raw['action_code'] ) ? (int) $raw['action_code'] : 301,
@@ -320,6 +329,8 @@ final class WPCMCP_Redirect_Support {
 					array( 'status' => 400 )
 				);
 			}
+		} elseif ( false === @preg_match( self::regex( $url, false ), '' ) ) {
+			return new WP_Error( 'wpcmcp_redirect_invalid_source', __( 'Source is not a valid regular expression.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
 		return $url;
 	}
@@ -357,86 +368,131 @@ final class WPCMCP_Redirect_Support {
 		return $url;
 	}
 
+	/** Same pattern Redirection builds in its Regex class. */
+	private static function regex( $pattern, $ignore_case ) {
+		return '@' . str_replace( '@', '\\@', rawurldecode( $pattern ) ) . '@s' . ( $ignore_case ? 'i' : '' );
+	}
+
+	private static function lower( $value ) {
+		return function_exists( 'mb_strtolower' ) ? mb_strtolower( $value, 'UTF-8' ) : strtolower( $value );
+	}
+
 	/**
-	 * Normalize a URL into a canonical relative key for duplicate/loop comparison.
-	 * Returns null if the URL points to an external host (cannot form an internal loop).
+	 * Split a URL into decoded path and raw query, or null when it points at another host.
+	 * The www and non-www forms of the site host count as the same site.
 	 */
-	public static function normalize_local_key( $url, $flag_trailing = true, $flag_case = false, $flag_query = 'exact' ) {
+	private static function split_local( $url ) {
 		$url = trim( (string) $url );
 		if ( '' === $url ) {
 			return null;
 		}
-
-		$site_host = wp_parse_url( home_url(), PHP_URL_HOST );
-		$parsed    = wp_parse_url( $url );
-		if ( ! is_array( $parsed ) ) {
-			return null;
-		}
-
-		if ( isset( $parsed['host'] ) && '' !== (string) $parsed['host'] ) {
-			if ( ! is_string( $site_host ) || strtolower( $parsed['host'] ) !== strtolower( $site_host ) ) {
+		if ( preg_match( '@^https?://([^/?#]*)(.*)$@is', $url, $parts ) ) {
+			$host = preg_replace( '/^www\./', '', strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) ) );
+			$site = preg_replace( '/^www\./', '', strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) );
+			if ( $host !== $site ) {
 				return null;
 			}
+			$url = $parts[2];
 		}
+		$url   = preg_replace( '/#.*$/s', '', $url );
+		$parts = explode( '?', $url, 2 );
+		return array(
+			'path'  => '/' . ltrim( urldecode( $parts[0] ), '/' ),
+			'query' => isset( $parts[1] ) ? $parts[1] : '',
+		);
+	}
 
-		$path = isset( $parsed['path'] ) ? (string) $parsed['path'] : '/';
-		if ( '' === $path || '/' !== $path[0] ) {
-			$path = '/' . ltrim( $path, '/' );
-		}
-		if ( $flag_trailing && '/' !== $path ) {
-			$path = rtrim( $path, '/' );
-			if ( '' === $path ) {
-				$path = '/';
+	private static function local_string( $local ) {
+		return $local['path'] . ( '' !== $local['query'] ? '?' . $local['query'] : '' );
+	}
+
+	/** Reduce a raw Redirection item to what matching needs. */
+	private static function to_rule( $raw ) {
+		$item    = self::normalize_item( $raw );
+		$source  = isset( $raw['match_data']['source'] ) && is_array( $raw['match_data']['source'] ) ? $raw['match_data']['source'] : array();
+		$targets = array();
+		// Conditional match types (login, referrer, ...) keep their targets under other keys.
+		if ( isset( $raw['action_data'] ) && is_array( $raw['action_data'] ) ) {
+			foreach ( array( 'url', 'url_from', 'url_notfrom', 'logged_in', 'logged_out' ) as $key ) {
+				if ( ! empty( $raw['action_data'][ $key ] ) && is_string( $raw['action_data'][ $key ] ) ) {
+					$targets[] = $raw['action_data'][ $key ];
+				}
 			}
+		} elseif ( '' !== $item['target_url'] ) {
+			$targets[] = $item['target_url'];
 		}
-		if ( ! $flag_case ) {
-			$path = strtolower( $path );
-		}
-
-		$query = '';
-		if ( 'ignore' !== $flag_query && isset( $parsed['query'] ) && '' !== (string) $parsed['query'] ) {
-			$query = (string) $parsed['query'];
-			if ( ! $flag_case ) {
-				$query = strtolower( $query );
-			}
-		}
-
-		return '' !== $query ? $path . '?' . $query : $path;
+		return array(
+			'url'      => $item['url'],
+			'targets'  => 'enabled' === $item['status'] && 'url' === $item['action_type'] ? $targets : array(),
+			'regex'    => $item['regex'],
+			'trailing' => isset( $source['flag_trailing'] ) ? (bool) $source['flag_trailing'] : true,
+			'case'     => ! empty( $source['flag_case'] ),
+			'query'    => isset( $source['flag_query'] ) ? (string) $source['flag_query'] : 'exact',
+		);
 	}
 
 	/**
-	 * Check whether the proposed redirect duplicates any existing rule.
+	 * Would this rule fire for the given local URL? Mirrors Redirection's own matching:
+	 * flag_case=true and flag_trailing=true mean "ignore", and ignore/pass allow extra parameters.
 	 */
-	public static function find_duplicate( $source_url, $is_regex, $flag_trailing, $flag_case, $flag_query, $existing_items ) {
-		$proposed_key = $is_regex
-			? trim( (string) $source_url )
-			: self::normalize_local_key( $source_url, $flag_trailing, $flag_case, $flag_query );
+	private static function rule_matches( $rule, $local ) {
+		if ( $rule['regex'] ) {
+			return 1 === @preg_match( self::regex( $rule['url'], $rule['case'] ), self::local_string( $local ) );
+		}
+		$source = self::split_local( $rule['url'] );
+		if ( null === $source ) {
+			return false;
+		}
+		foreach ( array( &$source, &$local ) as &$side ) {
+			if ( $rule['trailing'] && '/' !== $side['path'] ) {
+				$side['path'] = preg_replace( '@/$@', '', $side['path'] );
+			}
+			if ( $rule['case'] ) {
+				$side['path']  = self::lower( $side['path'] );
+				$side['query'] = self::lower( $side['query'] );
+			}
+		}
+		unset( $side );
+		if ( $source['path'] !== $local['path'] ) {
+			return false;
+		}
+
+		parse_str( $source['query'], $wanted );
+		parse_str( $local['query'], $given );
+		foreach ( $wanted as $key => $value ) {
+			if ( ! array_key_exists( $key, $given ) || $given[ $key ] !== $value ) {
+				return false;
+			}
+		}
+		return in_array( $rule['query'], array( 'ignore', 'pass' ), true ) || count( $wanted ) === count( $given );
+	}
+
+	/**
+	 * Check whether the proposed redirect duplicates any existing rule, enabled or not.
+	 * Deliberately broader than live matching: case and trailing slashes never make a source distinct.
+	 */
+	public static function find_duplicate( $source_url, $is_regex, $flag_query, $existing_items ) {
+		$loose    = array( 'regex' => false, 'trailing' => true, 'case' => true );
+		$proposed = $loose + array( 'url' => $source_url, 'query' => $flag_query );
 
 		foreach ( $existing_items as $raw ) {
 			if ( ! is_array( $raw ) ) {
 				continue;
 			}
-			$item          = self::normalize_item( $raw );
-			$item_regex    = $item['regex'];
-			$item_trailing = isset( $raw['match_data']['source']['flag_trailing'] ) ? (bool) $raw['match_data']['source']['flag_trailing'] : true;
-			$item_case     = isset( $raw['match_data']['source']['flag_case'] ) ? (bool) $raw['match_data']['source']['flag_case'] : false;
-			$item_query    = isset( $raw['match_data']['source']['flag_query'] ) ? (string) $raw['match_data']['source']['flag_query'] : 'exact';
-
-			if ( $is_regex || $item_regex ) {
-				if ( $is_regex === $item_regex && trim( $item['url'] ) === trim( (string) $source_url ) ) {
+			$item = self::normalize_item( $raw );
+			if ( $is_regex || $item['regex'] ) {
+				if ( $is_regex === $item['regex'] && rawurldecode( trim( $item['url'] ) ) === rawurldecode( trim( (string) $source_url ) ) ) {
 					return $item;
 				}
 				continue;
 			}
 
-			// Compare using the stricter normalization so /old and /old/ are caught as duplicates.
-			$existing_key = self::normalize_local_key( $item['url'], $flag_trailing || $item_trailing, $flag_case && $item_case, 'ignore' === $flag_query || 'ignore' === $item_query ? 'ignore' : 'exact' );
-			$compare_key  = self::normalize_local_key( $source_url, $flag_trailing || $item_trailing, $flag_case && $item_case, 'ignore' === $flag_query || 'ignore' === $item_query ? 'ignore' : 'exact' );
-
-			if ( null !== $compare_key && null !== $existing_key && $compare_key === $existing_key ) {
-				return $item;
+			$new_local = self::split_local( $source_url );
+			$old_local = self::split_local( $item['url'] );
+			if ( null === $new_local || null === $old_local ) {
+				continue;
 			}
-			if ( null !== $proposed_key && null !== $existing_key && $proposed_key === $existing_key ) {
+			if ( self::rule_matches( $loose + self::to_rule( $raw ), $new_local ) || self::rule_matches( $proposed, $old_local ) ) {
 				return $item;
 			}
 		}
@@ -445,64 +501,125 @@ final class WPCMCP_Redirect_Support {
 	}
 
 	/**
-	 * Detect direct self-redirects and indirect cycles through existing enabled redirects.
-	 * Returns array of path nodes forming the loop if detected, or null when safe.
+	 * Follow the proposed target through every enabled rule, the proposed one included.
+	 * Returns the chain of URLs when it never ends, or null when it is safe.
 	 */
 	public static function find_loop( $source_url, $target_url, $is_regex, $flag_trailing, $flag_case, $flag_query, $existing_items ) {
-		if ( $is_regex ) {
-			if ( trim( (string) $source_url ) === trim( (string) $target_url ) ) {
-				return array( trim( (string) $source_url ), trim( (string) $target_url ) );
-			}
-			return null;
-		}
-
-		$source_key = self::normalize_local_key( $source_url, $flag_trailing, $flag_case, $flag_query );
-		$target_key = self::normalize_local_key( $target_url, $flag_trailing, $flag_case, $flag_query );
-
-		if ( null === $source_key || null === $target_key ) {
-			return null;
-		}
-
-		if ( $source_key === $target_key ) {
-			return array( $source_key, $target_key );
-		}
-
-		// Build adjacency map from enabled, non-regex URL redirects.
-		$graph = array();
+		$rules = array(
+			array( 'url' => $source_url, 'targets' => array( $target_url ), 'regex' => $is_regex, 'trailing' => $flag_trailing, 'case' => $flag_case, 'query' => $flag_query ),
+		);
 		foreach ( $existing_items as $raw ) {
-			if ( ! is_array( $raw ) ) {
-				continue;
-			}
-			$item = self::normalize_item( $raw );
-			if ( 'enabled' !== $item['status'] || $item['regex'] || 'url' !== $item['action_type'] ) {
-				continue;
-			}
-			$from = self::normalize_local_key( $item['url'], true, false, 'exact' );
-			$to   = self::normalize_local_key( $item['target_url'], true, false, 'exact' );
-			if ( null !== $from && null !== $to && ! isset( $graph[ $from ] ) ) {
-				$graph[ $from ] = $to;
+			$rule = is_array( $raw ) ? self::to_rule( $raw ) : array( 'targets' => array() );
+			if ( $rule['targets'] ) {
+				$rules[] = $rule;
 			}
 		}
 
-		$canonical_source = self::normalize_local_key( $source_url, true, false, 'exact' );
-		$current          = self::normalize_local_key( $target_url, true, false, 'exact' );
-		$chain            = array( $canonical_source, $current );
-		$visited          = array( $canonical_source => true );
-
-		for ( $hops = 0; $hops < self::MAX_GRAPH_HOPS; $hops++ ) {
-			if ( ! isset( $graph[ $current ] ) ) {
-				return null;
+		// Captures are unknown until a request arrives, so try a word and a number.
+		$starts = array( $target_url );
+		if ( $is_regex && preg_match( '/\$\{?\d|\\\\\d/', $target_url ) ) {
+			$starts = array();
+			foreach ( array( 'sample', '1' ) as $sample ) {
+				$starts[] = preg_replace( '/\$\{\d+\}|\$\d{1,2}|\\\\\d{1,2}/', $sample, $target_url );
 			}
-			$next    = $graph[ $current ];
-			$chain[] = $next;
-			if ( isset( $visited[ $next ] ) ) {
+		}
+
+		$safe = array();
+		foreach ( $starts as $start ) {
+			$chain = self::follow( $start, $rules, array(), $safe );
+			if ( null !== $chain ) {
+				array_unshift( $chain, $source_url );
 				return $chain;
 			}
-			$visited[ $current ] = true;
-			$current             = $next;
+		}
+		return null;
+	}
+
+	private static function follow( $url, $rules, $path, &$safe ) {
+		$local = self::split_local( $url );
+		if ( null === $local ) {
+			return null;
+		}
+		$node = self::local_string( $local );
+		if ( isset( $safe[ $node ] ) ) {
+			return null;
+		}
+		$looped        = isset( $path[ $node ] ) || count( $path ) >= self::MAX_GRAPH_HOPS;
+		$path[ $node ] = true;
+		if ( $looped ) {
+			return array_merge( array_map( 'strval', array_keys( $path ) ), array( $node ) );
 		}
 
-		return $chain;
+		foreach ( $rules as $rule ) {
+			if ( ! self::rule_matches( $rule, $local ) ) {
+				continue;
+			}
+			foreach ( $rule['targets'] as $target ) {
+				$next  = $rule['regex'] ? (string) @preg_replace( self::regex( $rule['url'], $rule['case'] ), $target, $node ) : $target;
+				$chain = self::follow( $next, $rules, $path, $safe );
+				if ( null !== $chain ) {
+					return $chain;
+				}
+			}
+		}
+		$safe[ $node ] = true;
+		return null;
+	}
+
+	/** Does the stored rule say exactly what was requested? */
+	public static function matches_payload( $raw, $payload ) {
+		$item = self::normalize_item( $raw );
+		return self::same_source( $item['url'], $payload['url'] )
+			&& $item['target_url'] === $payload['action_data']['url']
+			&& $item['status'] === $payload['status']
+			&& 'url' === $item['match_type']
+			&& 'url' === $item['action_type']
+			&& $item['action_code'] === $payload['action_code']
+			&& $item['group_id'] === $payload['group_id']
+			&& $item['regex'] === $payload['match_data']['source']['flag_regex'];
+	}
+
+	/** Redirection stores sources URL-decoded. */
+	private static function same_source( $stored, $requested ) {
+		return $stored === $requested || $stored === rawurldecode( $requested );
+	}
+
+	/** Rules present now that were not in the pre-create scan. */
+	public static function new_items( $before, $after, $source_url ) {
+		$known = array();
+		foreach ( $before as $raw ) {
+			$known[ self::normalize_item( $raw )['id'] ] = true;
+		}
+		$new = array();
+		foreach ( $after as $raw ) {
+			$id = self::normalize_item( $raw )['id'];
+			if ( $id > 0 && ! isset( $known[ $id ] ) ) {
+				$new[] = $raw;
+			}
+		}
+		if ( count( $new ) > 1 ) {
+			// Someone else added a rule at the same time; only ours can carry this source.
+			$new = array_values( array_filter( $new, static function ( $raw ) use ( $source_url ) { return self::same_source( (string) $raw['url'], $source_url ); } ) );
+		}
+		return $new;
+	}
+
+	/** Delete one rule by ID and confirm it is gone. */
+	public static function delete_redirect( $id ) {
+		$id = absint( $id );
+		if ( ! $id || is_wp_error( self::rest_request( 'POST', array(), array( 'items' => array( $id ) ), self::DELETE_ROUTE ) ) ) {
+			return false;
+		}
+		$items = self::fetch_all_redirects();
+		if ( is_wp_error( $items ) ) {
+			return false;
+		}
+		foreach ( $items as $raw ) {
+			if ( self::normalize_item( $raw )['id'] === $id ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -531,7 +648,11 @@ final class WPCMCP_Redirect_Support {
 			'proposed_url'   => isset( $payload['url'] ) ? (string) $payload['url'] : '',
 			'target_url'     => isset( $payload['action_data']['url'] ) ? (string) $payload['action_data']['url'] : '',
 		);
-		update_post_meta( $checkpoint_id, '_wpcmcp_snapshot', wp_slash( wp_json_encode( $snapshot, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) ) );
+		$encoded = wp_json_encode( $snapshot, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		update_post_meta( $checkpoint_id, '_wpcmcp_snapshot', wp_slash( $encoded ) );
+		if ( get_post_meta( $checkpoint_id, '_wpcmcp_snapshot', true ) !== $encoded ) {
+			return new WP_Error( 'wpcmcp_redirect_checkpoint_failed', __( 'The redirect checkpoint could not be stored; nothing was changed.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		}
 		return (int) $checkpoint_id;
 	}
 }

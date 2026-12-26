@@ -118,7 +118,7 @@ class Phase7MediaTrashTests(unittest.TestCase):
             "class-wpcmcp-page-lifecycle-abilities.php",
         ):
             self.assertIn(file_name, verifier)
-        self.assertIn('test "$ability_count" = "38"', verifier)
+        self.assertIn('test "$ability_count" = "43"', verifier)
 
     def test_readme_documents_core_behavior_and_scope(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

@@ -85,6 +85,7 @@ $opt   = WPCMCP_User_Enum_Guard::OPTION;
 WPCMCP_Plugin::instance()->boot();
 check( 'boot attaches the guard', WPCMCP_User_Enum_Guard::hooks_active() );
 WPCMCP_Abilities::register_abilities();
+WPCMCP_SEO_Abilities::register_abilities(); // Hooked separately in wp-control-mcp.php.
 $ability = $t['abilities'][ WPCMCP_User_Enum_Abilities::NAME ] ?? null;
 check( 'ability registered', is_array( $ability ) );
 check( 'ability name is valid', 1 === preg_match( '#^[a-z0-9-]+/[a-z0-9-]+$#', WPCMCP_User_Enum_Abilities::NAME ) );

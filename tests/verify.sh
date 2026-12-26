@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
+PHP="${PHP:-php}"
+PYTHON="${PYTHON:-python3}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLUGIN="$ROOT/wp-control-mcp"
-ACTIVE_FILES=("$PLUGIN/wp-control-mcp.php" "$PLUGIN/includes/class-wpcmcp-abilities.php" "$PLUGIN/includes/class-wpcmcp-plugin.php" "$PLUGIN/includes/class-wpcmcp-audit.php" "$PLUGIN/includes/class-wpcmcp-elementor-checkpoint.php" "$PLUGIN/includes/class-wpcmcp-page-support.php" "$PLUGIN/includes/class-wpcmcp-read-abilities.php" "$PLUGIN/includes/class-wpcmcp-write-abilities.php" "$PLUGIN/includes/class-wpcmcp-elementor-support.php" "$PLUGIN/includes/class-wpcmcp-elementor-read-abilities.php" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-abilities.php" "$PLUGIN/includes/class-wpcmcp-content-checkpoint.php" "$PLUGIN/includes/class-wpcmcp-media-abilities.php" "$PLUGIN/includes/class-wpcmcp-page-lifecycle-abilities.php")
-while IFS= read -r -d '' file; do php -l "$file" >/dev/null; done < <(find "$PLUGIN" -type f -name '*.php' -print0)
+ACTIVE_FILES=("$PLUGIN/wp-control-mcp.php" "$PLUGIN/includes/class-wpcmcp-abilities.php" "$PLUGIN/includes/class-wpcmcp-plugin.php" "$PLUGIN/includes/class-wpcmcp-audit.php" "$PLUGIN/includes/class-wpcmcp-elementor-checkpoint.php" "$PLUGIN/includes/class-wpcmcp-page-support.php" "$PLUGIN/includes/class-wpcmcp-read-abilities.php" "$PLUGIN/includes/class-wpcmcp-write-abilities.php" "$PLUGIN/includes/class-wpcmcp-elementor-support.php" "$PLUGIN/includes/class-wpcmcp-elementor-read-abilities.php" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-abilities.php" "$PLUGIN/includes/class-wpcmcp-content-checkpoint.php" "$PLUGIN/includes/class-wpcmcp-media-abilities.php" "$PLUGIN/includes/class-wpcmcp-page-lifecycle-abilities.php" "$PLUGIN/includes/class-wpcmcp-seo-abilities.php" "$PLUGIN/includes/class-wpcmcp-redirect-support.php" "$PLUGIN/includes/class-wpcmcp-redirect-abilities.php" "$PLUGIN/includes/class-wpcmcp-user-enum-guard.php" "$PLUGIN/includes/class-wpcmcp-user-enum-abilities.php")
+while IFS= read -r -d '' file; do "$PHP" -l "$file" >/dev/null; done < <(find "$PLUGIN" -type f -name '*.php' -print0)
 grep -q "Requires at least: 6.9" "$PLUGIN/wp-control-mcp.php"
 grep -q "Requires Plugins: mcp-adapter" "$PLUGIN/wp-control-mcp.php"
 grep -q "HttpTransport::class" "$PLUGIN/includes/class-wpcmcp-plugin.php"
 for ability in wordpress-get-site-info wordpress-list-pages wordpress-get-page wordpress-get-site-health wordpress-create-page wordpress-update-page wordpress-publish-page elementor-get-page-structure elementor-get-widget-tree elementor-get-site-settings elementor-update-widget elementor-regenerate-css elementor-clear-cache media-list-missing-alt media-update-alt wordpress-trash-page wordpress-restore-page; do grep -q "grenada-wp-control/$ability" "$PLUGIN/includes/class-wpcmcp-abilities.php"; done
-ability_count="$(grep -o "grenada-wp-control/[a-z-]*" "$PLUGIN/includes/class-wpcmcp-abilities.php" | sort -u | wc -l | tr -d ' ')"
-test "$ability_count" = "38"
+# SEO and user-enumeration names live in their own classes.
+ability_count="$(grep -oh "grenada-wp-control/[a-z-]*" "$PLUGIN/includes/class-wpcmcp-abilities.php" "$PLUGIN/includes/class-wpcmcp-seo-abilities.php" "$PLUGIN/includes/class-wpcmcp-user-enum-abilities.php" | sort -u | wc -l | tr -d ' ')"
+test "$ability_count" = "43"
 grep -q "confirm_live" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "expected_modified_gmt" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "dry_run" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
@@ -71,3 +74,10 @@ if grep -nE 'update_option|delete_option|add_option|wp_cache_flush|wp_clear_sche
 if grep -nE "debug.log.*content|file_get_contents|readfile" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php" "$PLUGIN/includes/class-wpcmcp-diagnostic-abilities.php"; then echo "Phase 6 diagnostics expose log/file contents" >&2; exit 1; fi
 grep -Fq "( \$d['wp_debug'] && \$d['wp_debug_display'] ) || \$d['php_display_errors']" "$PLUGIN/includes/class-wpcmcp-diagnostic-support.php"
 echo "Grenada WP Control Phase 6 read-only diagnostics static verification passed."
+
+"$PHP" "$ROOT/tests/test-seo-abilities.php"
+"$PHP" "$ROOT/tests/media-trash-test.php"
+"$PHP" "$ROOT/tests/redirects-test.php"
+"$PHP" "$ROOT/tests/user-enum-test.php"
+"$PYTHON" "$ROOT/tests/phase7-media-trash-test.py"
+echo "Grenada WP Control Phase 7 tests passed."
