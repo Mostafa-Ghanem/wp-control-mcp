@@ -48,7 +48,8 @@ function get_term( $term, $taxonomy = '' ) {
 	$id = (int) $term;
 	if ( isset( $GLOBALS['wps']['hidden_term'] ) && $id === $GLOBALS['wps']['hidden_term'] ) { unset( $GLOBALS['wps']['hidden_term'] ); return null; }
 	$row = term_row( $id );
-	if ( ! $row || ( '' !== $taxonomy && $row->taxonomy !== $taxonomy ) ) { return null; }
+	// Fault: get_term() ignores the taxonomy, so a test can see whether the module checks it itself.
+	if ( ! $row || ( '' !== $taxonomy && empty( $GLOBALS['wps']['get_term_any_taxonomy'] ) && $row->taxonomy !== $taxonomy ) ) { return null; }
 	return clone $row;
 }
 function get_terms( $args = array() ) {
@@ -223,14 +224,14 @@ $r = create_term_confirmed( array( 'name' => 'Failing' ) );
 check( 'a failed insert changes nothing and is reported as rolled back', 'wpcmcp_write_failed' === code( $r ) && 'wpcmcp_term_insert_failed' === err( $r, 'cause' ) && true === err( $r, 'rolled_back' ) && 0 === named( 'Failing' ), $r );
 $w['hide_next_term'] = true;
 $r = create_term_confirmed( array( 'name' => 'Unreadable' ) );
-$new_id = is_wp_error( $r ) ? 0 : (int) ( err( $r, 'restore_info' )['created_term_id'] ?? 0 );
+$new_id = (int) ( err( $r, 'restore_info' )['created_term_id'] ?? 0 );
 check( 'a created term that cannot be read back is reported, not hidden', 'wpcmcp_write_failed' === code( $r ) && 'wpcmcp_term_missing' === err( $r, 'cause' ) && false === err( $r, 'rolled_back' ) && $new_id > 0 && 1 === named( 'Unreadable' ), $r );
 check( 'the failed create is audited as failed', 'failed' === last_audit( 'status' ) );
 
 /* content-set-terms. */
 $r = set_terms( array( 'term_ids' => array( 23, 22 ), 'mode' => 'replace' ) );
 check( 'replace mode sets two terms and drops the old one', ! is_wp_error( $r ) && true === $r['applied'] && array( 21 ) === $r['before']['terms']['category'] && array( 22, 23 ) === $r['after']['terms']['category'], $r );
-check( 'a write is checkpointed and audited', ! is_wp_error( $r ) && $r['checkpoint_id'] > 0 && 'success' === last_audit( 'status' ) && 'grenada-wp-control/content-set-terms' === last_audit( 'ability_name' ), $r );
+check( 'a write is checkpointed and audited', ! is_wp_error( $r ) && $r['checkpoint_id'] > 0 && 'success' === last_audit( 'status' ) && 'content-set-terms' === last_audit( 'ability_name' ), $r );
 check( 'content-set-terms output fields', ! is_wp_error( $r ) && array( 'after', 'applied', 'audit_request_id', 'before', 'checkpoint_id', 'dry_run', 'state_hash' ) === keys_of( $r ), $r );
 $w['terms'][1]['category'] = array( term_copy( 21 ) );
 $r = set_terms( array( 'term_ids' => array( 22 ), 'mode' => 'add' ) );
@@ -250,6 +251,10 @@ check( 'a numeric string ID is refused and creates no term', 'ability_invalid_in
 $before_calls = term_calls_count();
 $r = set_terms( array( 'taxonomy' => 'post_tag', 'term_ids' => array( 21 ) ) );
 check( 'an ID from another taxonomy is refused', 'wpcmcp_term_not_found' === code( $r ) && $before_calls === term_calls_count() && array() === terms_now( 1, 'post_tag' ), $r );
+$w['get_term_any_taxonomy'] = true;
+$r = set_terms( array( 'taxonomy' => 'post_tag', 'term_ids' => array( 21 ) ) );
+$w['get_term_any_taxonomy'] = false;
+check( 'the module refuses another taxonomy itself, not only through get_term', 'wpcmcp_term_not_found' === code( $r ) && array() === terms_now( 1, 'post_tag' ), $r );
 
 $before_calls = term_calls_count();
 $r = set_terms( array( 'post_id' => 3, 'taxonomy' => 'category', 'term_ids' => array( 22 ) ) );
