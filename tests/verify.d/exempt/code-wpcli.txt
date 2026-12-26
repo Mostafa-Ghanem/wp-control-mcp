@@ -1,0 +1,1 @@
+wp-control-mcp/modules/code-wpcli/class-wpcmcp-code-wpcli.php WP-CLI runs via proc_open with an argv array so argument text never enters a shell.
