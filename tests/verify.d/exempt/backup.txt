@@ -1,1 +1,1 @@
-wp-control-mcp/modules/backup/class-wpcmcp-backup.php Direct filesystem writes are required to stream gzipped SQL table dumps, manifest.json, deny rules, and HTTP exposure probes outside WordPress media handling.
+wp-control-mcp/modules/backup/class-wpcmcp-backup.php Writes gzipped table dumps, manifest.json, deny rules and an HTTP test file. B01-backup-test.php checks that the other rules (no program execution, no SQL writes) still hold for this file.
