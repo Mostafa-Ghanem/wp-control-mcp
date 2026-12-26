@@ -14,9 +14,14 @@ if ( ! defined( 'WPCMCP_CODE_LOG' ) ) {
 if ( ! defined( 'WPCMCP_BACKUP_DIR' ) ) {
 	define( 'WPCMCP_BACKUP_DIR', $x04_root . DIRECTORY_SEPARATOR . 'backups' );
 }
-if ( 'missing-path' !== $x04_phase && ! defined( 'WPCMCP_WPCLI_PATH' ) ) {
-	define( 'WPCMCP_WPCLI_PATH', PHP_BINARY );
+$x04_paths = array( 'relative-path' => 'php', 'batch-path' => $x04_root . DIRECTORY_SEPARATOR . 'wp.bat', 'absent-path' => $x04_root . DIRECTORY_SEPARATOR . 'no-such-wp' );
+if ( 'batch-path' === $x04_phase ) {
+	file_put_contents( $x04_paths['batch-path'], "@echo off\r\n" );
 }
+if ( 'missing-path' !== $x04_phase && ! defined( 'WPCMCP_WPCLI_PATH' ) ) {
+	define( 'WPCMCP_WPCLI_PATH', isset( $x04_paths[ $x04_phase ] ) ? $x04_paths[ $x04_phase ] : PHP_BINARY );
+}
+define( 'X04_SMTP_PASSWORD', 'smtp/value-1234' ); // A secret of another plugin in wp-config.php.
 if ( ! defined( 'DB_PASSWORD' ) ) {
 	define( 'DB_PASSWORD', 'x04-database-password-value' );
 }
@@ -152,11 +157,12 @@ ini_set( 'error_log', WPCMCP_CODE_LOG . '.php-error.log' );
 
 need( 'modules/code-gate/class-wpcmcp-code-gate.php' );
 need( 'modules/backup/class-wpcmcp-backup.php' );
+need( 'modules/code-sql/class-wpcmcp-code-sql.php' );
 load_module( 'code-wpcli' );
 manifest_check( 'code-wpcli' );
 x04_open_window();
 
-if ( 'missing-path' === $x04_phase || 'proc-disabled' === $x04_phase ) {
+if ( '' !== $x04_phase ) {
 	$error = call( 'code-run-wpcli', array( 'arguments' => array( 'core', 'version' ) ) );
 	check( 'unavailable WP-CLI prerequisites return a clear error', 'wpcmcp_wpcli_unavailable' === code( $error ), $error );
 	finish();
@@ -191,6 +197,18 @@ if ( '' === $x04_phase ) {
 		check( 'disabled proc_open subprocess starts', false );
 	}
 
+	foreach ( array(
+		'a binary name without a path (it would be searched for)' => array( 'relative-path' ),
+		'a batch file, which cmd.exe would run'                   => array( 'batch-path' ),
+		'a binary that does not exist'                            => array( 'absent-path' ),
+		'a host without proc_terminate'                           => array( 'no-terminate', '-d', 'disable_functions=proc_terminate' ),
+	) as $label => $phase ) {
+		$name    = array_shift( $phase );
+		$process = proc_open( array_merge( array( PHP_BINARY ), $phase, array( __FILE__, $name ) ), array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $phase_pipes );
+		$text    = stream_get_contents( $phase_pipes[1] );
+		check( $label . ' is refused', 0 === proc_close( $process ), $text );
+	}
+
 	$refused_require = call( 'code-run-wpcli', x04_input( array( 'plugin', 'list', '--require=/tmp/x.php' ) ) );
 	$refused_exec = call( 'code-run-wpcli', x04_input( array( 'plugin', 'list', '--exec=echo bad' ) ) );
 	$refused_ssh = call( 'code-run-wpcli', x04_input( array( '--ssh=prod', 'plugin', 'list' ) ) );
@@ -211,6 +229,18 @@ if ( '' === $x04_phase ) {
 	$read_only = call( 'code-run-wpcli', x04_input( array( 'config', 'get', 'DB_PASSWORD' ) ) );
 	check( 'config get is on the short read-only list', is_array( $read_only ) && ! empty( $read_only['read_only'] ), $read_only );
 
+	foreach ( array(
+		'config get with another config file runs that file' => array( 'config', 'get', 'DB_NAME', '--config-file=/tmp/x.php' ),
+		'media list is not a WP-CLI command'                 => array( 'media', 'list' ),
+	) as $label => $arguments ) {
+		$result = call( 'code-run-wpcli', x04_input( $arguments ) );
+		check( $label . ', so it needs a backup', 'wpcmcp_code_backup_required' === code( $result ), $result );
+	}
+	foreach ( array( array( 'db', 'cli', '--execute=DELETE FROM wp_posts' ), array( 'db', 'connect' ), array( 'post', 'list', '--fields=ID,post_password' ), array( 'plugin', 'list', '--prompt' ), array( 'eval-file', '-' ), array( 'eval-file', 'php://stdin' ) ) as $arguments ) {
+		$result = call( 'code-run-wpcli', x04_input( $arguments ) );
+		check( implode( ' ', $arguments ) . ' is refused', 'wpcmcp_wpcli_argument_refused' === code( $result ), $result );
+	}
+
 	x04_write_backup();
 	$backup_check = WPCMCP_Backup::latest_verified( 900 );
 	check( 'test backup fixture is recognized as recent and verified', is_array( $backup_check ), $backup_check );
@@ -225,9 +255,59 @@ if ( '' === $x04_phase ) {
 	$masked = call( 'code-run-wpcli', x04_input( array( '-r', $secret_script, 'config', 'get', 'DB_PASSWORD' ) ) );
 	check( 'config get password output is masked', is_array( $masked ) && false === strpos( $masked['output'], DB_PASSWORD ) && false !== strpos( $masked['output'], '[REDACTED]' ), $masked );
 
+	// Another plugin's secret, and password hashes, have no name next to them that the gate knows.
+	$result = call( 'code-run-wpcli', x04_input( array( '-r', 'echo "[", $argv[1], "]", json_encode( $argv[1] );', X04_SMTP_PASSWORD ) ) );
+	check( 'a secret constant of another plugin is masked', is_array( $result ) && 0 === strpos( $result['output'], '[[REDACTED]]"[REDACTED]"' ), $result );
+	$hashes = array( '$P$B' . str_repeat( 'a', 30 ), '$wp$2y$10$' . str_repeat( 'b', 53 ), '$2y$10$' . str_repeat( 'c', 53 ) );
+	$result = call( 'code-run-wpcli', x04_input( array_merge( array( '-r', 'echo implode( " ", array_slice( $argv, 1, 3 ) );' ), $hashes ) ) );
+	check( 'password hashes are masked', is_array( $result ) && 0 === strpos( $result['output'], '[REDACTED] [REDACTED] [REDACTED]' ) && false === strpos( $result['output'], 'bbbb' ), $result );
+	$mask = new ReflectionMethod( 'WPCMCP_Code_WPCLI', 'mask_config_value' );
+	if ( PHP_VERSION_ID < 80100 ) { $mask->setAccessible( true ); }
+	check( 'config get of a secret name shows nothing of a value this process does not know', '[REDACTED]' === $mask->invoke( null, array( 'config', 'get', 'OTHER_API_KEY' ), "abc\n" ) && "utf8\n" === $mask->invoke( null, array( 'config', 'get', 'DB_CHARSET' ), "utf8\n" ) );
+
+	// The variables of the host that change how WP-CLI reads its arguments do not reach it.
+	putenv( 'WP_CLI_STRICT_ARGS_MODE=1' );
+	$result = call( 'code-run-wpcli', x04_input( array( '-r', 'echo var_export( getenv( "WP_CLI_STRICT_ARGS_MODE" ), true );' ) ) );
+	check( 'strict argument mode cannot hide the fixed --path', is_array( $result ) && 'false' === $result['output'] && '1' === getenv( 'WP_CLI_STRICT_ARGS_MODE' ), $result );
+	putenv( 'WP_CLI_STRICT_ARGS_MODE' );
+
+	// The gate keeps 64 KB, so what the caller must know may not be at the end of a long output.
+	$result = call( 'code-run-wpcli', x04_input( array( '-r', 'echo str_repeat( "x", 200000 ); fwrite( STDERR, "Error: it failed" ); exit( 1 );' ) ) );
+	check( 'a long output keeps the error message and says it was cut', is_array( $result ) && 'failed' === $result['exit_state'] && false !== strpos( $result['output'], 'Error: it failed' ) && false !== strpos( $result['output'], 'truncated' ), is_array( $result ) ? array( strlen( $result['output'] ), substr( $result['output'], -60 ) ) : $result );
+
+	// db query has the statement rules of code-run-sql.
+	foreach ( array(
+		'DELETE without WHERE'   => array( 'db', 'query', 'DELETE FROM wp_posts' ),
+		'two statements'         => array( 'db', 'query', 'SELECT 1; DROP TABLE wp_posts' ),
+		'SQL in an option'       => array( 'db', 'query', '--execute=DELETE FROM wp_posts' ),
+		'a client shell command' => array( 'db', 'query', '\\! id' ),
+		'a client source file'   => array( 'db', 'query', 'source /tmp/x.sql' ),
+		'no statement'           => array( 'db', 'query' ),
+		'a global option first'  => array( '--user=1', 'db', 'query', 'DELETE FROM wp_posts' ),
+	) as $label => $arguments ) {
+		$result = call( 'code-run-wpcli', x04_input( $arguments ) );
+		check( "db query refuses $label", 'wpcmcp_wpcli_sql_refused' === code( $result ), $result );
+	}
+
+	// eval-file: the file is the code.
+	$eval_file = $x04_root . DIRECTORY_SEPARATOR . 'eval-me.php';
+	file_put_contents( $eval_file, '<?php echo "first version";' );
+	$dry = call( 'code-run-wpcli', array( 'arguments' => array( 'eval-file', $eval_file ), 'dry_run' => true ) );
+	file_put_contents( $eval_file, '<?php echo "second version";' );
+	$confirmed = array( 'arguments' => array( 'eval-file', $eval_file ), 'confirm' => true, 'expected_code_sha256' => is_array( $dry ) ? $dry['expected_code_sha256'] : '' );
+	$result    = call( 'code-run-wpcli', $confirmed );
+	check( 'a changed eval-file does not run with the old confirmation', 'wpcmcp_code_lock_closed' === code( $result ) && 'per_call_confirmation' === err( $result, 'lock' ), $result );
+	file_put_contents( $eval_file, '<?php echo "first version";' );
+	$result = call( 'code-run-wpcli', $confirmed );
+	$logged = array_filter( audits(), static function ( $entry ) {
+		return isset( $entry['event'], $entry['code'] ) && 'started' === $entry['event'] && false !== strpos( (string) json_encode( json_decode( $entry['code'], true ) ), 'first version' );
+	} );
+	check( 'the content of the eval-file is in the log', is_array( $result ) && 1 === count( $logged ), $result );
+	$result = call( 'code-run-wpcli', x04_input( array( 'eval-file', $x04_root . DIRECTORY_SEPARATOR . 'absent.php' ) ) );
+	check( 'an eval-file that cannot be read is refused', 'wpcmcp_wpcli_file_unreadable' === code( $result ), $result );
+
 	foreach ( array(
 		'eval'      => array( 'eval', 'echo "x04-eval-source";' ),
-		'eval-file' => array( 'eval-file', '/tmp/x04-eval-file.php' ),
 		'db query'  => array( 'db', 'query', 'SELECT "x04-db-query";' ),
 	) as $label => $arguments ) {
 		$logged = call( 'code-run-wpcli', x04_input( $arguments ) );
@@ -244,7 +324,7 @@ if ( '' === $x04_phase ) {
 	delete_option( 'wpcmcp_code_gate_window' );
 	foreach ( array(
 		'eval'      => array( 'eval', 'echo "locked";' ),
-		'eval-file' => array( 'eval-file', '/tmp/x04-locked.php' ),
+		'eval-file' => array( 'eval-file', $eval_file ),
 		'db query'  => array( 'db', 'query', 'SELECT 1;' ),
 	) as $label => $arguments ) {
 		$locked = WPCMCP_Code_WPCLI::run( x04_input( $arguments ) );
@@ -253,7 +333,9 @@ if ( '' === $x04_phase ) {
 	x04_open_window();
 
 	$marker = $x04_root . DIRECTORY_SEPARATOR . 'timeout-heartbeat.txt';
-	$timeout_script = '$m = ' . var_export( $marker, true ) . '; while ( true ) { file_put_contents( $m, (string) microtime( true ) ); usleep( 100000 ); }';
+	$heartbeat_script = '$m = ' . var_export( $marker, true ) . '; while ( true ) { file_put_contents( $m, (string) microtime( true ) ); usleep( 100000 ); }';
+	// The heartbeat comes from a child of the command, as mysql is a child of "wp db query".
+	$timeout_script = '$c = proc_open( array( PHP_BINARY, "-r", ' . var_export( $heartbeat_script, true ) . ' ), array(), $p ); sleep( 300 );';
 	$timed = call( 'code-run-wpcli', x04_input( array( '-r', $timeout_script, 'x04-test-command' ) ) );
 	$heartbeat = is_file( $marker ) ? file_get_contents( $marker ) : '';
 	usleep( 250000 );
@@ -264,6 +346,7 @@ if ( '' === $x04_phase ) {
 			$timeout_audited = true;
 		}
 	}
+	check( 'the child of the timed-out command was running', '' !== $heartbeat );
 	check( 'timed-out process has stopped writing its heartbeat', is_array( $timed ) && 'timeout' === $timed['exit_state'] && ! $still_running, $timed );
 	check( 'timeout is recorded in the finished audit event', $timeout_audited, $timed );
 	finish();
