@@ -678,6 +678,7 @@ check( 'after a killed step every row is in the file once', 700 === count( $b01_
 check( 'a finished backup leaves no cron event', array() === $GLOBALS['b01_cron'], $GLOBALS['b01_cron'] );
 
 // The same in the middle of a table: the first step ends in time, the second is killed after it wrote rows.
+$GLOBALS['wpdb']->tables['wp_a']['rows'] = array_map( static function ( $n ) { return array( 'id' => (string) $n, 'v' => "row $n" ); }, range( 1, 1500 ) );
 $n = 0;
 $GLOBALS['wpdb']->on_select = static function () use ( &$n ) { if ( 2 === ++$n ) { usleep( 1050000 ); } };
 $r = call( 'backup-create', array( 'confirm' => true, 'max_seconds' => 1 ) );
@@ -691,7 +692,9 @@ $grew = $part && filesize( $part[0] ) > $size;
 $GLOBALS['wpdb']->on_select = null;
 $r   = call( 'backup-status', array( 'id' => $r['id'] ) );
 $sql = is_array( $r ) && 'verified' === $r['status'] ? b01_gunzip( glob( $storage_dir . '/' . $r['id'] . '/t-*.gz' )[0] ) : '';
-check( 'rows written by a killed step in the middle of a table are not in the file twice', $grew && 700 === count( $b01_values( $sql ) ) && 700 === count( array_unique( $b01_values( $sql ) ) ), array( $grew, $r['status'] ?? $r, count( $b01_values( $sql ) ) ) );
+check( 'rows written by a killed step in the middle of a table are not in the file twice', $grew && 1500 === count( $b01_values( $sql ) ) && 1500 === count( array_unique( $b01_values( $sql ) ) ), array( $grew, $r['status'] ?? $r, count( $b01_values( $sql ) ) ) );
+
+$GLOBALS['wpdb']->tables = $b01_two;
 
 // 11. Cron and backup-status at the same time: only one of them writes.
 $yields = 1;
