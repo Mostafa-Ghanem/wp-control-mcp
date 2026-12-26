@@ -1,0 +1,32 @@
+{
+  "status": "not_run",
+  "reason": "No local staging WordPress site with Elementor and Elementor Pro 4.4.4 was available; E02 forbids live-site access.",
+  "live_host_contacted": false,
+  "versions": {
+    "wordpress": null,
+    "elementor_core": null,
+    "elementor_pro": null,
+    "wp_control_mcp": null
+  },
+  "plugin_list_output": null,
+  "ability_list_output": null,
+  "pages": {
+    "v3_widgets": "not_run",
+    "atomic_v4_widgets": "not_run",
+    "draft": "not_run",
+    "published": "not_run"
+  },
+  "checks": {
+    "ours_preserves_other_page_data": "not_run_on_site",
+    "elementor_editor_opens_after_ours": "not_run",
+    "global_classes_survive": "not_run",
+    "global_variables_survive": "not_run",
+    "staged_mcp_changes": "not_run_on_site",
+    "html_after_css_regeneration": "not_run"
+  },
+  "screenshots": {
+    "before": null,
+    "after": null
+  },
+  "raw_output_files": []
+}
