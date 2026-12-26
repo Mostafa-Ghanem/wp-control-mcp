@@ -61,7 +61,7 @@ GA4's responses can also carry `totals`, `maximums` and `minimums`. The module d
 | `empty_reason` | GA4 sends `emptyReason` |
 | `data_truncation` | GA4 sends `dataTruncationReasons` (type and message) |
 
-`property_quota` holds the remaining quota buckets GA4 reports for the property, as `consumed` and `remaining`: `tokens_per_day`, `tokens_per_hour`, `concurrent_requests`, `server_errors_per_project_per_hour`, `potentially_thresholded_requests_per_hour`, `tokens_per_project_per_hour`. A bucket at `remaining: 0` is passed on as it is.
+`property_quota` holds the remaining quota buckets GA4 reports for the property, as `consumed` and `remaining`: `tokens_per_day`, `tokens_per_hour`, `concurrent_requests`, `server_errors_per_project_per_hour`, `potentially_thresholded_requests_per_hour`, `tokens_per_project_per_hour`. A bucket at `remaining: 0` is passed on as it is. If Google leaves one of the two fields out of a bucket, it is returned as 0.
 
 `ga4-realtime` has no `data_quality` block: GA4's realtime response has no metadata, so no thresholding, sampling or (other) flag exists to report.
 
@@ -78,7 +78,7 @@ GA4's responses can also carry `totals`, `maximums` and `minimums`. The module d
 | `wpcmcp_ga4_name_invalid` | 400 | A dimension or metric name is not a GA4 API name, or is repeated. |
 | `wpcmcp_ga4_date_invalid` | 400 | A date is not in an accepted format, or `start_date` is after `end_date`. |
 | `wpcmcp_ga4_access_denied` | 403 | Google answered 403. The message names the service account email to add as a Viewer. |
-| `wpcmcp_ga4_quota_exhausted` | 429 | Google answered 429. The message passes on what Google said. Nothing is retried. |
+| `wpcmcp_ga4_quota_exhausted` | 429 | Google answered 429. The message passes on what Google said. `retry_after` is the number of seconds from Google's Retry-After header, or null when Google sent none. Nothing is retried. |
 | `wpcmcp_ga4_bad_response` | 502 | Google answered without JSON. |
 | `wpcmcp_ga4_auth_missing` | 503 | The google-auth module is not loaded. |
 | `wpcmcp_google_*` | as in google-auth | Any other Google answer or transport error, passed on by google-auth with its redaction. |

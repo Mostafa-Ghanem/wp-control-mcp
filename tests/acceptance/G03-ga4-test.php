@@ -355,7 +355,7 @@ $named_hosts = array_values( array_unique( $hosts[1] ) );
 sort( $named_hosts );
 check(
 	'the module names only the Data API host and the read-only scope URL',
-	'' !== $source && array( 'analyticsdata.googleapis.com', 'www.googleapis.com' ) === $named_hosts && substr_count( $source, 'www.googleapis.com' ) === substr_count( $source, 'www.googleapis.com/auth/analytics.readonly' ),
+	'' !== $source && array( 'analyticsdata.googleapis.com', 'www.googleapis.com' ) === $named_hosts && substr_count( $source, 'www.googleapis.com' ) === substr_count( $source, "'https://www.googleapis.com/auth/analytics.readonly'" ),
 	$hosts[1]
 );
 
@@ -482,6 +482,12 @@ $GLOBALS['g03_answer'] = g03_answer( 200, g03_report_json( array( 'propertyQuota
 $used                  = call( 'ga4-run-report', g03_report() );
 check( 'a used-up daily quota is passed on as remaining 0, not hidden', 0 === g03_path( $used, array( 'property_quota', 'tokens_per_day', 'remaining' ) ), $used );
 
+/* JSON made from protocol buffers may leave out a field whose value is 0. */
+g03_reset_runtime();
+$GLOBALS['g03_answer'] = g03_answer( 200, g03_report_json( array( 'propertyQuota' => array( 'tokensPerDay' => array( 'consumed' => 200000 ), 'concurrentRequests' => array( 'remaining' => 10 ) ) ) ) );
+$omitted               = call( 'ga4-run-report', g03_report() );
+check( 'a quota field that Google left out counts as 0, so a used-up quota is not hidden', array( 'tokens_per_day' => array( 'consumed' => 200000, 'remaining' => 0 ), 'concurrent_requests' => array( 'consumed' => 0, 'remaining' => 10 ) ) === g03_path( $omitted, array( 'property_quota' ) ), $omitted );
+
 g03_reset_runtime();
 $GLOBALS['g03_answer'] = g03_answer( 200, g03_report_json( array( 'rows' => array(), 'rowCount' => 0, 'metadata' => array( 'emptyReason' => 'NO_DATA_FOR_RANGE' ) ) ) );
 $empty                 = call( 'ga4-run-report', g03_report() );
@@ -510,6 +516,19 @@ $quota_out             = call( 'ga4-run-report', g03_report() );
 check( 'a 429 is reported as the quota used up', 'wpcmcp_ga4_quota_exhausted' === code( $quota_out ), $quota_out );
 check( 'a 429 passes on what Google said', is_wp_error( $quota_out ) && false !== strpos( $quota_out->get_error_message(), 'Exhausted concurrent requests quota' ), $quota_out );
 check( 'a 429 keeps status 429 and is not retried in a loop', 429 === err( $quota_out, 'status' ) && 1 === count( g03_api_calls() ), $quota_out );
+
+g03_reset_runtime();
+$GLOBALS['g03_answer'] = static function () {
+	$answer            = g03_http( 429, array( 'error' => array( 'code' => 429, 'message' => 'Exhausted.', 'status' => 'RESOURCE_EXHAUSTED' ) ) );
+	$answer['headers'] = array( 'retry-after' => '30' );
+	return $answer;
+};
+foreach ( array( 'ga4-run-report' => g03_report(), 'ga4-realtime' => g03_realtime() ) as $ability_name => $input ) {
+	$wait = call( $ability_name, $input );
+	check( "$ability_name: a 429 passes on retry_after from the Retry-After header", 'wpcmcp_ga4_quota_exhausted' === code( $wait ) && 30 === err( $wait, 'retry_after' ), $wait );
+}
+$quota_data = is_wp_error( $quota_out ) ? $quota_out->get_error_data() : array();
+check( 'retry_after is null when Google sent no Retry-After', array_key_exists( 'retry_after', $quota_data ) && null === $quota_data['retry_after'], $quota_data );
 
 g03_reset_runtime();
 $GLOBALS['g03_answer'] = g03_answer( 400, array( 'error' => array( 'code' => 400, 'message' => 'Invalid date range in request.', 'status' => 'INVALID_ARGUMENT' ) ) );

@@ -325,7 +325,10 @@ final class WPCMCP_GA4 {
 					'The GA4 quota for this property is used up. Google said: %s Wait before you retry. Daily quotas reset at midnight Pacific time, and hourly quotas within the hour.',
 					$error->get_error_message()
 				),
-				array( 'status' => 429 )
+				array(
+					'status'      => 429,
+					'retry_after' => isset( $data['retry_after'] ) && is_numeric( $data['retry_after'] ) ? (int) $data['retry_after'] : null,
+				)
 			);
 		}
 
@@ -395,16 +398,18 @@ final class WPCMCP_GA4 {
 		);
 	}
 
-	/** The six buckets GA4 sent, under snake_case names. Null when GA4 sent none. */
+	/** The buckets GA4 sent, under snake_case names. Null when GA4 sent none. A field left out of a bucket is 0, as in protobuf JSON. */
 	private static function quota( $json ) {
 		$buckets = isset( $json['propertyQuota'] ) && is_array( $json['propertyQuota'] ) ? $json['propertyQuota'] : array();
 		$out     = array();
 		foreach ( self::QUOTA_NAMES as $google_name => $name ) {
 			$bucket = isset( $buckets[ $google_name ] ) && is_array( $buckets[ $google_name ] ) ? $buckets[ $google_name ] : array();
-			if ( isset( $bucket['consumed'], $bucket['remaining'] ) && is_numeric( $bucket['consumed'] ) && is_numeric( $bucket['remaining'] ) ) {
+			$consumed  = isset( $bucket['consumed'] ) ? $bucket['consumed'] : 0;
+			$remaining = isset( $bucket['remaining'] ) ? $bucket['remaining'] : 0;
+			if ( array() !== $bucket && is_numeric( $consumed ) && is_numeric( $remaining ) ) {
 				$out[ $name ] = array(
-					'consumed'  => (int) $bucket['consumed'],
-					'remaining' => (int) $bucket['remaining'],
+					'consumed'  => (int) $consumed,
+					'remaining' => (int) $remaining,
 				);
 			}
 		}
