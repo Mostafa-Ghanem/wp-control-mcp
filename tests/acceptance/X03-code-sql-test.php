@@ -366,6 +366,9 @@ $x03_limit = array_search( 'SET SESSION sql_select_limit = 501', $db->queries, t
 $x03_query = array_search( 'SELECT * FROM wp_posts', $db->queries, true );
 $x03_reset = array_search( 'SET SESSION sql_select_limit = DEFAULT', $db->queries, true );
 check( 'the server stops after 501 rows, so a large table does not fill the PHP memory', false !== $x03_limit && $x03_limit < $x03_query && $x03_query < $x03_reset, $db->queries );
+$db->queries = array();
+x03_run( 'SELECT * FROM wp_posts INTO OUTFILE "/tmp/x03"' );
+check( 'the row limit does not cut a SELECT ... INTO', in_array( 'SELECT * FROM wp_posts INTO OUTFILE "/tmp/x03"', $db->queries, true ) && array() === preg_grep( '/sql_select_limit/', $db->queries ), $db->queries );
 
 $x03_bad = array();
 foreach ( array(

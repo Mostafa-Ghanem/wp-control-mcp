@@ -134,6 +134,8 @@ final class WPCMCP_Code_SQL {
 			if ( '' !== $unsafe ) {
 				return self::error( 'wpcmcp_code_sql_read_feature_forbidden', 'The read tool refuses ' . $unsafe . '.', 400 );
 			}
+		} elseif ( self::is_forbidden_statement( $parsed ) ) {
+			return self::error( 'wpcmcp_code_sql_statement_forbidden', 'This statement is refused: it runs another statement inside it, or it changes the transaction, locks, or settings of the connection that also writes the audit log. Send the statement itself; every call commits at once.', 400 );
 		} elseif ( in_array( $type, array( 'UPDATE', 'DELETE' ), true ) && ! self::has_top_level_word( $parsed['tokens'], 'WHERE', $parsed['main_index'] ) && true !== ( isset( $input['all_rows'] ) ? $input['all_rows'] : null ) ) {
 			return self::error( 'wpcmcp_code_sql_where_required', 'UPDATE and DELETE need a WHERE clause unless all_rows is true.', 400 );
 		}
@@ -255,13 +257,14 @@ final class WPCMCP_Code_SQL {
 				continue;
 			}
 
-			if ( ctype_alpha( $char ) || '_' === $char || '$' === $char ) {
+			// A name may start with a digit and hold any character above ASCII. Otherwise the end of such a name looks like a keyword.
+			$name_length = strcspn( $sql, "\0\t\n\v\f\r !\"#%&'()*+,-./:;<=>?@[\\]^`{|}~", $i );
+			if ( $name_length > 0 && ( ord( $char ) > 127 || ctype_alnum( $char ) || '_' === $char || '$' === $char ) ) {
 				$start = $i;
-				$i++;
-				while ( $i < $length && ( ctype_alnum( $sql[ $i ] ) || '_' === $sql[ $i ] || '$' === $sql[ $i ] ) ) {
-					$i++;
-				}
-				$tokens[] = array( 'type' => 'word', 'value' => substr( $sql, $start, $i - $start ), 'start' => $start, 'end' => $i, 'depth' => $depth );
+				$i    += $name_length;
+				// After a dot or an @ even a keyword is a name.
+				$is_name  = $start > 0 && in_array( $sql[ $start - 1 ], array( '.', '@' ), true );
+				$tokens[] = array( 'type' => $is_name ? 'identifier' : 'word', 'value' => substr( $sql, $start, $i - $start ), 'start' => $start, 'end' => $i, 'depth' => $depth );
 				continue;
 			}
 
@@ -387,15 +390,54 @@ final class WPCMCP_Code_SQL {
 		return false;
 	}
 
+	/** Statements that would get around the WHERE rule, or leave the connection in a state that loses the audit entries. */
+	private static function is_forbidden_statement( $parsed ) {
+		$tokens = $parsed['tokens'];
+		$main   = $parsed['main_index'];
+		$type   = $parsed['statement_type'];
+		if ( in_array( $type, array( 'PREPARE', 'EXECUTE', 'DEALLOCATE', 'BEGIN', 'START', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'XA', 'LOCK', 'UNLOCK', 'BACKUP', 'USE' ), true ) ) {
+			return true;
+		}
+		if ( 'SET' === $type ) {
+			// One server setting only: a second assignment could be one of the session.
+			$global = false;
+			foreach ( array( 'GLOBAL', 'PERSIST', 'PERSIST_ONLY', 'PASSWORD' ) as $word ) {
+				$global = $global || self::word_at( $tokens, $main + 1, $word );
+			}
+			foreach ( $tokens as $token ) {
+				if ( 0 === $token['depth'] && 'symbol' === $token['type'] && ',' === $token['value'] ) {
+					return true;
+				}
+			}
+			return ! $global;
+		}
+		if ( 'FLUSH' === $type ) {
+			return self::has_top_level_word( $tokens, 'LOCK', $main ) || self::has_top_level_word( $tokens, 'EXPORT', $main );
+		}
+		if ( in_array( $type, array( 'ANALYZE', 'EXPLAIN', 'DESCRIBE', 'DESC' ), true ) && self::has_top_level_word( $tokens, 'ANALYZE', $main ) ) {
+			// ANALYZE UPDATE runs the update.
+			foreach ( array( 'UPDATE', 'DELETE', 'INSERT', 'REPLACE' ) as $word ) {
+				if ( self::has_top_level_word( $tokens, $word, $main ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	private static function unsafe_read_feature( $tokens ) {
 		$blocked = array( 'LOAD_FILE', 'SLEEP', 'BENCHMARK', 'GET_LOCK' );
 		foreach ( $tokens as $index => $token ) {
-			if ( 'word' !== $token['type'] ) {
+			if ( 'symbol' === $token['type'] ) {
 				continue;
 			}
 			$word = strtoupper( $token['value'] );
-			if ( in_array( $word, $blocked, true ) ) {
+			// The server also runs a built-in function whose name is quoted.
+			if ( in_array( $word, $blocked, true ) && ( 'word' === $token['type'] || self::symbol_at( $tokens, $index + 1, '(' ) ) ) {
 				return $word;
+			}
+			if ( 'word' !== $token['type'] ) {
+				continue;
 			}
 			if ( 'INTO' === $word ) {
 				$destination = isset( $tokens[ $index + 1 ] ) && 'word' === $tokens[ $index + 1 ]['type'] ? strtoupper( $tokens[ $index + 1 ]['value'] ) : '';
@@ -408,14 +450,29 @@ final class WPCMCP_Code_SQL {
 	private static function execute_read_query( $sql, $parsed ) {
 		$result = self::with_read_only_transaction(
 			static function () use ( $sql, $parsed ) {
-				$rows = self::get_results( $sql );
+				self::limit_rows( $parsed, true );
+				try {
+					$rows = self::get_results( $sql );
+				} finally {
+					self::limit_rows( $parsed, false );
+				}
 				if ( is_wp_error( $rows ) ) {
 					return self::failed_result();
 				}
-				return self::bounded_result( $rows, self::has_sensitive_reference( $parsed['tokens'] ) );
+				return self::bounded_result( $rows, $parsed['tokens'] );
 			}
 		);
-		return is_wp_error( $result ) ? self::failed_result() : $result;
+		// These messages are our own and hold no database details.
+		return is_wp_error( $result ) ? self::failed_result( $result->get_error_message() ) : $result;
+	}
+
+	/** Without a LIMIT of its own, let the server stop after one row more than the answer can hold. */
+	private static function limit_rows( $parsed, $on ) {
+		global $wpdb;
+		// SELECT ... INTO sends its rows elsewhere; a limit would cut that copy without a word.
+		if ( 'SELECT' === $parsed['statement_type'] && ! self::has_top_level_word( $parsed['tokens'], 'INTO', $parsed['main_index'] ) ) {
+			$wpdb->query( 'SET SESSION sql_select_limit = ' . ( $on ? self::MAX_RESULT_ROWS + 1 : 'DEFAULT' ) );
+		}
 	}
 
 	private static function execute_write_query( $sql, $parsed ) {
@@ -430,20 +487,31 @@ final class WPCMCP_Code_SQL {
 		if ( is_callable( array( $wpdb, 'suppress_errors' ) ) ) {
 			$previous_suppression = $wpdb->suppress_errors( true );
 		}
+		$failure = 'The SQL statement failed; database error details were withheld. On a MyISAM table, part of the change may remain.';
+		$failed  = true;
+		$rows    = array();
 		try {
-			$affected = $wpdb->query( $sql );
+			self::limit_rows( $parsed, true );
+			$affected  = $wpdb->query( $sql );
+			$failed    = false === $affected || self::last_error( $wpdb );
+			$rows      = isset( $wpdb->last_result ) && is_array( $wpdb->last_result ) ? $wpdb->last_result : array();
+			$insert_id = isset( $wpdb->insert_id ) ? (int) $wpdb->insert_id : null;
+		} catch ( Throwable $e ) {
+			$failed = true;
 		} finally {
+			self::limit_rows( $parsed, false );
 			if ( null !== $previous_suppression ) {
 				$wpdb->suppress_errors( $previous_suppression );
 			}
 		}
-		if ( false === $affected || self::last_error( $wpdb ) ) {
-			return self::failed_result();
+		if ( $failed ) {
+			return self::failed_result( $failure );
 		}
-		$rows = isset( $wpdb->last_result ) && is_array( $wpdb->last_result ) ? $wpdb->last_result : array();
-		$result = self::bounded_result( $rows, self::has_sensitive_reference( $parsed['tokens'] ) );
-		$result['affected_rows'] = is_int( $affected ) ? $affected : null;
-		$result['insert_id']     = isset( $wpdb->insert_id ) ? (int) $wpdb->insert_id : null;
+		$result = self::bounded_result( $rows, $parsed['tokens'] );
+		// wpdb counts changed rows, and sets insert_id, only for a statement that starts with one of these words.
+		$counted = 0 === $parsed['main_index'] && in_array( $parsed['statement_type'], array( 'INSERT', 'REPLACE', 'UPDATE', 'DELETE' ), true );
+		$result['affected_rows'] = $counted && is_int( $affected ) ? $affected : null;
+		$result['insert_id']     = $counted && in_array( $parsed['statement_type'], array( 'INSERT', 'REPLACE' ), true ) ? $insert_id : null;
 		return $result;
 	}
 
@@ -461,11 +529,11 @@ final class WPCMCP_Code_SQL {
 			if ( property_exists( $wpdb, 'last_error' ) ) {
 				$wpdb->last_error = '';
 			}
-			$in_transaction = $wpdb->get_var( 'SELECT @@session.in_transaction' );
-			if ( null === $in_transaction || false === $in_transaction || self::last_error( $wpdb ) ) {
+			$in_transaction = self::in_transaction();
+			if ( null === $in_transaction ) {
 				return new WP_Error( 'wpcmcp_code_sql_transaction_state_unknown', 'The current database transaction state is unknown; the read was not run.', array( 'status' => 500 ) );
 			}
-			if ( in_array( strtolower( (string) $in_transaction ), array( '1', 'true' ), true ) ) {
+			if ( $in_transaction ) {
 				return new WP_Error( 'wpcmcp_code_sql_transaction_active', 'A database transaction is already active; the read was not run.', array( 'status' => 409 ) );
 			}
 			if ( property_exists( $wpdb, 'last_error' ) ) {
@@ -507,6 +575,24 @@ final class WPCMCP_Code_SQL {
 		}
 	}
 
+	/** True or false, or null when the server does not tell. */
+	private static function in_transaction() {
+		global $wpdb;
+		$state = $wpdb->get_var( 'SELECT @@session.in_transaction' ); // MariaDB only.
+		if ( null !== $state && false !== $state && ! self::last_error( $wpdb ) ) {
+			return in_array( strtolower( (string) $state ), array( '1', 'true' ), true );
+		}
+		// MySQL: outside a transaction a savepoint is gone at once, so releasing it fails with error 1305.
+		if ( false === $wpdb->query( 'SAVEPOINT wpcmcp_probe' ) ) {
+			return null;
+		}
+		if ( false !== $wpdb->query( 'RELEASE SAVEPOINT wpcmcp_probe' ) ) {
+			return true;
+		}
+		$code = isset( $wpdb->dbh ) && $wpdb->dbh instanceof mysqli ? $wpdb->dbh->errno : 0;
+		return 1305 === $code || false !== stripos( (string) $wpdb->last_error, 'does not exist' ) ? false : null;
+	}
+
 	private static function get_results( $sql ) {
 		global $wpdb;
 		if ( ! is_object( $wpdb ) || ! is_callable( array( $wpdb, 'get_results' ) ) ) {
@@ -526,16 +612,18 @@ final class WPCMCP_Code_SQL {
 		return is_object( $wpdb ) && isset( $wpdb->last_error ) && '' !== (string) $wpdb->last_error;
 	}
 
-	private static function failed_result() {
+	private static function failed_result( $message = 'The SQL statement failed; database error details were withheld.' ) {
 		return array(
 			'rows'      => array(),
 			'row_count' => 0,
 			'truncated' => false,
-			'error'     => 'The SQL statement failed; database error details were withheld.',
+			'error'     => $message,
 		);
 	}
 
-	private static function bounded_result( $rows, $mask_all = false ) {
+	private static function bounded_result( $rows, $tokens ) {
+		$mask_all  = self::has_sensitive_reference( $tokens );
+		$expected  = self::renamed_star_columns( $tokens );
 		$rows      = is_array( $rows ) ? array_values( $rows ) : array();
 		$selected  = array();
 		$truncated = count( $rows ) > self::MAX_RESULT_ROWS;
@@ -545,7 +633,8 @@ final class WPCMCP_Code_SQL {
 				break;
 			}
 			$row = self::normalize_row( $row );
-			$row = self::mask_sensitive_columns( $row, $mask_all );
+			$renamed = array_diff( $expected, array_map( 'strtolower', array_map( 'strval', array_keys( $row ) ) ) );
+			$row     = self::mask_sensitive_columns( $row, $mask_all || $renamed );
 			$trial = $selected;
 			$trial[] = $row;
 			$encoded = json_encode( array( 'rows' => $trial, 'row_count' => count( $trial ), 'truncated' => true ), JSON_INVALID_UTF8_SUBSTITUTE );
@@ -601,7 +690,7 @@ final class WPCMCP_Code_SQL {
 	private static function mask_sensitive_columns( $row, $mask_all = false ) {
 		$session_row = false;
 		foreach ( $row as $key => $value ) {
-			if ( 'meta_key' === strtolower( (string) $key ) && is_string( $value ) && in_array( strtolower( $value ), array( 'session_tokens', '_session_tokens' ), true ) ) {
+			if ( 'meta_key' === strtolower( (string) $key ) && is_string( $value ) && in_array( strtolower( $value ), array( 'session_tokens', '_session_tokens', '_application_passwords' ), true ) ) {
 				$session_row = true;
 			}
 		}
@@ -614,12 +703,52 @@ final class WPCMCP_Code_SQL {
 		return $row;
 	}
 
+	/**
+	 * SELECT * names no column. When the query can also rename the columns, by a UNION or a column list, the secret
+	 * columns must show up under their own names; if one does not, it is in the row under another name.
+	 */
+	private static function renamed_star_columns( $tokens ) {
+		$expected = array();
+		$star     = false;
+		$renames  = false;
+		foreach ( $tokens as $index => $token ) {
+			if ( 'symbol' === $token['type'] ) {
+				$star = $star || ( '*' === $token['value'] && ! ( self::symbol_at( $tokens, $index - 1, '(' ) && self::symbol_at( $tokens, $index + 1, ')' ) ) );
+				if ( ')' === $token['value'] ) {
+					$next    = $index + ( self::word_at( $tokens, $index + 1, 'AS' ) ? 2 : 1 );
+					$renames = $renames || ( isset( $tokens[ $next ] ) && 'symbol' !== $tokens[ $next ]['type'] && self::symbol_at( $tokens, $next + 1, '(' ) );
+				}
+				continue;
+			}
+			if ( 'word' === $token['type'] ) {
+				$word    = strtoupper( $token['value'] );
+				$star    = $star || 'TABLE' === $word;
+				$renames = $renames || in_array( $word, array( 'UNION', 'INTERSECT', 'EXCEPT', 'MINUS', 'WITH' ), true );
+			}
+			if ( self::is_user_table( $token['value'], 'users' ) ) {
+				$expected[] = 'user_pass';
+				$expected[] = 'user_activation_key';
+			} elseif ( self::is_user_table( $token['value'], 'usermeta' ) ) {
+				$expected[] = 'meta_key';
+				$expected[] = 'meta_value';
+			}
+		}
+		return $star && $renames ? array_unique( $expected ) : array();
+	}
+
+	/** The WordPress table, also of another site or prefix, and the custom table names of wp-config.php. */
+	private static function is_user_table( $name, $table ) {
+		global $wpdb;
+		return 1 === preg_match( '/(?:^|_)' . $table . '\z/i', $name ) || ( isset( $wpdb->$table ) && 0 === strcasecmp( (string) $wpdb->$table, $name ) );
+	}
+
 	private static function has_sensitive_reference( $tokens ) {
 		$has_meta_value = false;
 		$has_session_key = false;
 		$has_usermeta = false;
 		foreach ( $tokens as $token ) {
-			if ( in_array( $token['type'], array( 'word', 'identifier' ), true ) ) {
+			// A quoted text can be a column alias too: SELECT 1 AS 'user_pass'.
+			if ( 'symbol' !== $token['type'] ) {
 				$name = strtolower( $token['value'] );
 				if ( in_array( $name, array( 'user_pass', 'user_activation_key', 'session_tokens', '_session_tokens' ), true ) ) {
 					return true;
@@ -630,23 +759,22 @@ final class WPCMCP_Code_SQL {
 				if ( 'meta_key' === $name ) {
 					$has_session_key = true;
 				}
-				if ( 1 === preg_match( '/(?:^|_)usermeta\z/', $name ) ) {
+				if ( self::is_user_table( $name, 'usermeta' ) ) {
 					$has_usermeta = true;
 				}
-			} elseif ( 'literal' === $token['type'] && in_array( strtolower( trim( $token['value'], "'\"" ) ), array( 'session_tokens', '_session_tokens' ), true ) ) {
-				$has_session_key = true;
 			}
 		}
 		return ( $has_meta_value && $has_session_key ) || ( $has_meta_value && $has_usermeta );
 	}
 
 	private static function preview_write( $sql, $parsed ) {
-		$tables = self::table_names( $parsed['tokens'], $parsed['statement_type'], $parsed['main_index'] );
+		$complete = true;
+		$tables   = self::table_names( $parsed['tokens'], $parsed['statement_type'], $parsed['main_index'], $complete );
 		if ( count( $tables ) > self::MAX_PREVIEW_TABLES ) {
 			return self::error( 'wpcmcp_code_sql_preview_too_large', 'The SQL statement references too many tables for a safe dry run.', 400 );
 		}
 		$preview = self::with_read_only_transaction(
-			static function () use ( $tables, $sql, $parsed ) {
+			static function () use ( $tables, $complete, $sql, $parsed ) {
 				$engines = self::read_table_engines( $tables );
 				if ( is_wp_error( $engines ) ) {
 					return $engines;
@@ -667,18 +795,22 @@ final class WPCMCP_Code_SQL {
 					}
 				}
 				$ddl = self::is_implicit_commit_type( $parsed['statement_type'] );
-				$rollbackable = ! $ddl && ! empty( $engines ) && ! in_array( false, array_map( static function ( $row ) {
+				$rollbackable = ! $ddl && $complete && ! empty( $engines ) && ! in_array( false, array_map( static function ( $row ) {
 					return in_array( strtoupper( $row['engine'] ), array( 'INNODB', 'XTRADB' ), true );
 				}, $engines ), true );
 				$transactionality = $ddl ? 'not transactional' : ( $rollbackable ? 'transactional' : 'not transactional' );
 				$warnings = array();
 				if ( in_array( $parsed['statement_type'], array( 'UPDATE', 'DELETE' ), true ) && '' !== $unsafe ) {
 					$warnings[] = 'Matching rows were not counted because the statement contains a function that the read tool blocks.';
+				} elseif ( in_array( $parsed['statement_type'], array( 'UPDATE', 'DELETE' ), true ) && null === $matching_rows ) {
+					$warnings[] = 'Matching rows could not be counted. Check the statement before you run it.';
 				}
 				if ( $ddl ) {
 					$warnings[] = 'This statement can commit implicitly and cannot be rolled back; restore from a verified backup.';
 				} elseif ( ! $rollbackable ) {
 					$warnings[] = 'The table engine is non-transactional or unknown; the write cannot be assumed to roll back.';
+				} else {
+					$warnings[] = 'A successful call is committed at once and can only be undone from a backup. Rollbackable means that the server undoes a statement that fails halfway.';
 				}
 				return array(
 					'statement_type'   => $parsed['statement_type'],
@@ -724,7 +856,8 @@ final class WPCMCP_Code_SQL {
 		return $engines;
 	}
 
-	private static function table_names( $tokens, $type, $main_index ) {
+	/** @param bool $complete Set to false when a table may be missing from the list. */
+	private static function table_names( $tokens, $type, $main_index, &$complete ) {
 		$tables = array();
 		for ( $i = $main_index, $count = count( $tokens ); $i < $count; $i++ ) {
 			if ( 0 !== $tokens[ $i ]['depth'] || 'word' !== $tokens[ $i ]['type'] ) {
@@ -732,12 +865,15 @@ final class WPCMCP_Code_SQL {
 			}
 			$word = strtoupper( $tokens[ $i ]['value'] );
 			$next = null;
-			if ( 'UPDATE' === $word && 'UPDATE' === $type ) {
+			if ( ( $i === $main_index && in_array( $type, array( 'UPDATE', 'INSERT', 'REPLACE' ), true ) ) || in_array( $word, array( 'FROM', 'JOIN', 'STRAIGHT_JOIN' ), true ) ) {
 				$next = $i + 1;
-				while ( isset( $tokens[ $next ] ) && in_array( strtoupper( $tokens[ $next ]['value'] ), array( 'LOW_PRIORITY', 'IGNORE' ), true ) ) {
+				while ( isset( $tokens[ $next ] ) && 'word' === $tokens[ $next ]['type'] && in_array( strtoupper( $tokens[ $next ]['value'] ), array( 'LOW_PRIORITY', 'HIGH_PRIORITY', 'DELAYED', 'IGNORE', 'INTO' ), true ) ) {
 					$next++;
 				}
-			} elseif ( in_array( $word, array( 'FROM', 'JOIN', 'INTO' ), true ) ) {
+				self::add_table_list( $tokens, $next, $tables, $complete );
+				continue;
+			}
+			if ( 'INTO' === $word && ! in_array( $type, array( 'INSERT', 'REPLACE' ), true ) ) {
 				$next = $i + 1;
 			} elseif ( 'TABLE' === $word ) {
 				$next = $i + 1;
@@ -766,6 +902,42 @@ final class WPCMCP_Code_SQL {
 			}
 		}
 		return array_values( $tables );
+	}
+
+	/** Add the tables of a FROM or UPDATE list. Between two commas may stand an alias, a join, or an index hint. */
+	private static function add_table_list( $tokens, $index, &$tables, &$complete ) {
+		$expected = true;
+		while ( isset( $tokens[ $index ] ) && 0 === $tokens[ $index ]['depth'] ) {
+			$is_group = self::symbol_at( $tokens, $index, '(' );
+			if ( $expected ) {
+				$expected = false;
+				$parts    = self::table_parts_at( $tokens, $index );
+				if ( is_array( $parts ) ) {
+					$tables[ $parts['schema'] . '.' . $parts['name'] ] = $parts;
+					$index = self::table_parts_end_index( $tokens, $index );
+					continue;
+				}
+				// A subquery cannot be changed. Any other group holds tables that this list does not name.
+				if ( ! $is_group || ! ( self::word_at( $tokens, $index + 1, 'SELECT' ) || self::word_at( $tokens, $index + 1, 'WITH' ) ) ) {
+					$complete = false;
+				}
+			}
+			if ( self::symbol_at( $tokens, $index, ')' ) ) {
+				return;
+			}
+			if ( $is_group ) {
+				$index = self::after_group( $tokens, $index );
+				if ( null === $index ) {
+					return;
+				}
+				continue;
+			}
+			if ( 'word' === $tokens[ $index ]['type'] && in_array( strtoupper( $tokens[ $index ]['value'] ), array( 'SET', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'LIMIT', 'RETURNING', 'UNION', 'VALUES', 'VALUE', 'SELECT', 'WITH', 'TABLE', 'DUPLICATE' ), true ) ) {
+				return;
+			}
+			$expected = self::symbol_at( $tokens, $index, ',' );
+			$index++;
+		}
 	}
 
 	private static function table_parts_at( $tokens, $index ) {
