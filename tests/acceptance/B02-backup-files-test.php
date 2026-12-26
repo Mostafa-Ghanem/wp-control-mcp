@@ -634,6 +634,29 @@ $r = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins', 'config'
 check( 'linked part: a part that leaves the site is listed, and the backup is not complete', is_array( $r ) && false === $r['complete'] && b02_listed( $r['skipped'], 'plugins', array( 'outside_site' ) ) && ! b02_any( b02_names( $db ), 'secret' ), $r );
 check( 'missing part: wp-config.php that is not there is listed', is_array( $r ) && b02_listed( $r['skipped'], 'config', array( 'missing' ) ), $r );
 
+// wp-config.php one level above WordPress, by the rule of wp-load.php. A real WordPress folder always has wp-settings.php.
+$above = dirname( ABSPATH ) . '/wp-config.php';
+b02_reset();
+b02_write( ABSPATH . 'wp-settings.php', '<?php' );
+rename( ABSPATH . 'wp-config.php', $above );
+$r = b02_create( array( 'confirm' => true ) );
+check( 'config above WordPress: it is archived and the backup is complete', is_array( $r ) && true === $r['complete'] && in_array( 'config/wp-config.php', b02_names( $db ), true ), $r );
+b02_reset();
+b02_write( ABSPATH . 'wp-settings.php', '<?php' );
+b02_write( $above, '<?php // above' );
+$r = b02_create( array( 'confirm' => true, 'parts' => array( 'config' ) ) );
+$m = json_decode( (string) @file_get_contents( b02_dir( $db ) . '/unit-0001.json' ), true );
+check( 'config above WordPress: the one beside WordPress goes first', is_array( $r ) && filesize( ABSPATH . 'wp-config.php' ) === ( $m['entries'][0]['bytes'] ?? 0 ), $m );
+b02_reset();
+b02_write( ABSPATH . 'wp-settings.php', '<?php' );
+unlink( ABSPATH . 'wp-config.php' );
+b02_write( $above, '<?php // of another WordPress' );
+b02_write( dirname( ABSPATH ) . '/wp-settings.php', '<?php' );
+$r = b02_create( array( 'confirm' => true, 'parts' => array( 'config' ) ) );
+check( 'config above WordPress: the one of another WordPress there is not taken', is_array( $r ) && false === $r['complete'] && b02_listed( $r['skipped'], 'config', array( 'missing' ) ) && ! b02_any( b02_names( $db ), 'wp-config' ), $r );
+@unlink( $above );
+@unlink( dirname( ABSPATH ) . '/wp-settings.php' );
+
 /* ---------- Review: a step that is always killed does not repeat for ever ---------- */
 
 foreach ( array( 1, 3 ) as $attempts ) {
