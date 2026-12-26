@@ -115,7 +115,8 @@ final class WPCMCP_Meta_Tools {
 								'type'                 => 'object',
 								'properties'           => array(
 									'name'      => array( 'type' => 'string', 'minLength' => 1 ),
-									'arguments' => array( 'type' => 'object', 'description' => 'Arguments for this ability. Confirmation, when needed, belongs here.' ),
+									'arguments' => array( 'type' => 'object', 'description' => 'Arguments for this ability, matching its input schema. A grenada-wp-control ability takes its confirm field here.' ),
+									'confirm'   => array( 'type' => 'boolean', 'description' => 'Only for write and danger abilities of other plugins: set to true to run the call. It has no effect on grenada-wp-control abilities.' ),
 								),
 								'required'             => array( 'name', 'arguments' ),
 								'additionalProperties' => false,
@@ -179,9 +180,11 @@ final class WPCMCP_Meta_Tools {
 
 		foreach ( function_exists( 'wp_get_abilities' ) ? wp_get_abilities() : array() as $ability ) {
 			$name = is_object( $ability ) ? $ability->get_name() : '';
-			if ( ! self::is_visible_ability( $name, $ability ) ) {
+			$tool = self::resolve_tool( $name );
+			if ( null === $tool || ! self::is_visible_tool( $tool ) ) {
 				continue;
 			}
+			$ability = $tool['ability'];
 
 			$rank = self::match_rank( $ability, $tokens );
 			if ( null === $rank ) {
@@ -193,8 +196,8 @@ final class WPCMCP_Meta_Tools {
 					'name'             => $name,
 					'label'            => $ability->get_label(),
 					'description'      => $ability->get_description(),
-					'mode'             => self::mode_for( $ability ),
-					'requires_confirm' => self::requires_confirm( $ability ),
+					'mode'             => $tool['mode'],
+					'requires_confirm' => self::requires_confirm( $tool ),
 				),
 			);
 		}
@@ -216,20 +219,16 @@ final class WPCMCP_Meta_Tools {
 		$not_found = array();
 
 		foreach ( isset( $input['names'] ) && is_array( $input['names'] ) ? $input['names'] : array() as $name ) {
-			if ( ! is_string( $name ) || ! self::is_first_party_name( $name ) || ! function_exists( 'wp_has_ability' ) || ! wp_has_ability( $name ) ) {
+			$tool = is_string( $name ) ? self::resolve_tool( $name ) : null;
+			if ( null === $tool || ! self::is_visible_tool( $tool ) ) {
 				$not_found[] = $name;
 				continue;
 			}
-
-			$ability = wp_get_ability( $name );
-			if ( ! is_object( $ability ) || ! self::is_visible_ability( $name, $ability ) ) {
-				$not_found[] = $name;
-				continue;
-			}
+			$ability = $tool['ability'];
 
 			$items[] = array(
 				'name'          => $name,
-				'mode'          => self::mode_for( $ability ),
+				'mode'          => $tool['mode'],
 				'input_schema'  => self::json_schema( $ability->get_input_schema() ),
 				'output_schema' => self::json_schema( $ability->get_output_schema() ),
 			);
@@ -249,18 +248,22 @@ final class WPCMCP_Meta_Tools {
 		foreach ( $calls as $index => $call ) {
 			$call = self::as_array( $call );
 			$name = isset( $call['name'] ) && is_string( $call['name'] ) ? $call['name'] : '';
-			$ability = null;
-			if ( ! self::is_first_party_name( $name ) || ! function_exists( 'wp_has_ability' ) || ! wp_has_ability( $name ) ) {
+			$tool = self::resolve_tool( $name );
+			if ( null === $tool ) {
 				$preflight_errors[ $index ] = self::error_value( 'wpcmcp_tool_not_found', 'The requested tool was not found.', null );
 			} else {
-				$ability = wp_get_ability( $name );
-				if ( ! is_object( $ability ) || 'meta' === self::mode_for( $ability ) ) {
+				if ( 'meta' === $tool['mode'] ) {
 					$preflight_errors[ $index ] = self::error_value( 'wpcmcp_tool_not_found', 'The requested tool was not found.', null );
-				} elseif ( $batch_has_danger && 'danger' === self::mode_for( $ability ) ) {
+				} elseif ( $batch_has_danger && 'danger' === $tool['mode'] ) {
 					$preflight_errors[ $index ] = self::error_value( 'wpcmcp_danger_call_must_be_alone', 'A danger tool must be called by itself.', null );
 				}
 			}
-			$prepared[ $index ] = array( 'name' => $name, 'arguments' => isset( $call['arguments'] ) ? self::as_array( $call['arguments'] ) : array(), 'ability' => $ability );
+			$prepared[ $index ] = array(
+				'name'      => $name,
+				'arguments' => isset( $call['arguments'] ) ? self::as_array( $call['arguments'] ) : array(),
+				'confirm'   => isset( $call['confirm'] ) ? $call['confirm'] : null,
+				'tool'      => $tool,
+			);
 		}
 
 		if ( $preflight_errors ) {
@@ -289,8 +292,11 @@ final class WPCMCP_Meta_Tools {
 			$executed++;
 			try {
 				// An ability without an input schema accepts only null.
-				$arguments = array() === $call['arguments'] && ! $call['ability']->get_input_schema() ? null : $call['arguments'];
-				$result    = $call['ability']->execute( $arguments );
+				$ability   = $call['tool']['ability'];
+				$arguments = array() === $call['arguments'] && ! $ability->get_input_schema() ? null : $call['arguments'];
+				$result    = ! empty( $call['tool']['external'] )
+					? WPCMCP_External_Bridge::execute( $call['tool'], $arguments, $call['confirm'] )
+					: $ability->execute( $arguments );
 			} catch ( Throwable $e ) {
 				$result = self::exception_error();
 			}
@@ -406,12 +412,51 @@ final class WPCMCP_Meta_Tools {
 		}
 	}
 
-	private static function is_visible_ability( $name, $ability ) {
-		if ( ! self::is_first_party_name( $name ) || 'meta' === self::mode_for( $ability ) ) {
+	private static function resolve_tool( $name ) {
+		if ( ! is_string( $name ) || '' === $name ) {
+			return null;
+		}
+
+		$resolved = null;
+		try {
+			$resolved = apply_filters( 'wpcmcp_meta_resolve_tool', null, $name );
+		} catch ( Throwable $e ) {
+			$resolved = null;
+		}
+
+		if ( class_exists( 'WPCMCP_External_Bridge' ) && ! self::is_first_party_name( $name ) && is_array( $resolved ) && isset( $resolved['ability'], $resolved['profile'] ) && is_object( $resolved['ability'] ) && is_array( $resolved['profile'] ) ) {
+			$mode = isset( $resolved['profile']['mode'] ) ? $resolved['profile']['mode'] : '';
+			if ( in_array( $mode, array( 'read', 'write', 'danger' ), true ) && is_callable( array( $resolved['ability'], 'get_name' ) ) && $name === $resolved['ability']->get_name() ) {
+				return array(
+					'ability'  => $resolved['ability'],
+					'profile'  => $resolved['profile'],
+					'mode'     => $mode,
+					'external' => true,
+				);
+			}
+		}
+
+		if ( ! self::is_first_party_name( $name ) || ! function_exists( 'wp_has_ability' ) || ! wp_has_ability( $name ) ) {
+			return null;
+		}
+		$ability = wp_get_ability( $name );
+		return is_object( $ability ) ? array(
+			'ability'  => $ability,
+			'profile'  => array(),
+			'mode'     => self::mode_for( $ability ),
+			'external' => false,
+		) : null;
+	}
+
+	private static function is_visible_tool( $tool ) {
+		if ( ! is_array( $tool ) || ! isset( $tool['ability'], $tool['mode'] ) || ! is_object( $tool['ability'] ) || 'meta' === $tool['mode'] ) {
 			return false;
 		}
 		try {
-			return true === $ability->check_permissions();
+			$ability = $tool['ability'];
+			// The permission callback of another plugin may need the schema default instead of null.
+			$input = ! empty( $tool['external'] ) && is_callable( array( $ability, 'normalize_input' ) ) ? $ability->normalize_input( null ) : null;
+			return ! is_wp_error( $input ) && true === $ability->check_permissions( $input );
 		} catch ( Throwable $e ) {
 			return false;
 		}
@@ -430,7 +475,11 @@ final class WPCMCP_Meta_Tools {
 		return $readonly ? 'read' : 'write';
 	}
 
-	private static function requires_confirm( $ability ) {
+	private static function requires_confirm( $tool ) {
+		if ( ! empty( $tool['external'] ) ) {
+			return in_array( $tool['mode'], array( 'write', 'danger' ), true );
+		}
+		$ability = $tool['ability'];
 		$schema = is_callable( array( $ability, 'get_input_schema' ) ) ? $ability->get_input_schema() : array();
 		$properties = is_array( $schema ) && isset( $schema['properties'] ) && is_array( $schema['properties'] ) ? $schema['properties'] : array();
 		foreach ( $properties as $name => $property ) {
