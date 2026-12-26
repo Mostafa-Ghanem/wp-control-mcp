@@ -225,29 +225,35 @@ final class WPCMCP_Semrush {
 		}
 
 		$query  = $params + array( 'key' => $key, 'export_escape' => 1 );
+		// Reserved before sending. A timeout or an unreadable answer keeps the reservation, because Semrush may have charged it.
+		$day = gmdate( 'Y-m-d' );
+		self::add_usage( $worst );
 		$answer = self::fetch( self::API_URL . '?' . http_build_query( $query, '', '&', PHP_QUERY_RFC3986 ) );
 		if ( is_wp_error( $answer ) ) {
+			if ( true === $answer->get_error_data()['not_sent'] ) {
+				self::release_usage( $day, $worst );
+			}
 			return $answer;
 		}
 		if ( 1 === preg_match( '/\AERROR (\d+)/', $answer['body'], $match ) ) {
+			self::release_usage( $day, $worst );
 			// ERROR 50 is NOTHING FOUND. It is an empty answer, and Semrush does not charge for it.
 			if ( 50 !== (int) $match[1] ) {
 				return self::semrush_error( (int) $match[1] );
 			}
 			$rows = array();
 		} elseif ( 200 !== $answer['status'] ) {
+			self::release_usage( $day, $worst );
 			return self::http_error( $answer['status'] );
 		} else {
 			$rows = self::parse_rows( $answer['body'], $fields );
 			if ( is_wp_error( $rows ) ) {
 				return $rows;
 			}
+			self::release_usage( $day, $worst - self::UNITS_PER_LINE * count( $rows ) );
 		}
 
 		$units = self::UNITS_PER_LINE * count( $rows );
-		if ( $units > 0 ) {
-			self::add_usage( $units );
-		}
 		self::cache_set( $cache_key, array( 'rows' => $rows ) );
 
 		$result['cached']           = false;
@@ -274,7 +280,9 @@ final class WPCMCP_Semrush {
 			)
 		);
 		if ( is_wp_error( $response ) ) {
-			return new WP_Error( 'wpcmcp_semrush_unreachable', 'Semrush could not be reached.', array( 'status' => 502 ) );
+			// Name lookup, connection and TLS failures (cURL 5, 6, 7, 35, 60) happen before the request is sent.
+			$not_sent = 1 === preg_match( '/\AcURL error (?:5|6|7|35|60):/', $response->get_error_message() );
+			return new WP_Error( 'wpcmcp_semrush_unreachable', 'Semrush could not be reached.', array( 'status' => 502, 'not_sent' => $not_sent ) );
 		}
 		return array(
 			'status' => (int) wp_remote_retrieve_response_code( $response ),
@@ -345,7 +353,7 @@ final class WPCMCP_Semrush {
 	/** @return string|WP_Error */
 	private static function api_key() {
 		if ( defined( 'WPCMCP_SEMRUSH_KEY' ) && is_string( WPCMCP_SEMRUSH_KEY ) && '' !== trim( WPCMCP_SEMRUSH_KEY ) ) {
-			return WPCMCP_SEMRUSH_KEY;
+			return trim( WPCMCP_SEMRUSH_KEY );
 		}
 		return new WP_Error( 'wpcmcp_semrush_not_configured', 'Semrush is not configured on this site. The site owner must define WPCMCP_SEMRUSH_KEY.', array( 'status' => 503 ) );
 	}
@@ -369,6 +377,13 @@ final class WPCMCP_Semrush {
 
 	private static function add_usage( $units ) {
 		update_option( self::USAGE_OPTION, array( 'day' => gmdate( 'Y-m-d' ), 'units' => self::usage_today() + (int) $units ), false );
+	}
+
+	/* Gives units back to the day they were reserved on. After midnight UTC that day is over, so nothing changes. */
+	private static function release_usage( $day, $units ) {
+		if ( gmdate( 'Y-m-d' ) === $day ) {
+			update_option( self::USAGE_OPTION, array( 'day' => $day, 'units' => max( 0, self::usage_today() - (int) $units ) ), false );
+		}
 	}
 
 	/* The key is not part of the cache key, so a cache entry cannot hold it. */

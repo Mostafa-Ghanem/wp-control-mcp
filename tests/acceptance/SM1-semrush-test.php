@@ -132,7 +132,7 @@ $d = call( 'semrush-organic-keywords', array( 'domain' => 'example.com', 'limit'
 check( 'dry run of 20 organic rows estimates 200 units and sends nothing', is_array( $d ) && 200 === $d['estimated_units'] && 'us' === $d['database'] && 20 === $d['limit'] && 0 === sm1_calls(), $d );
 
 /* 3. Key and a daily limit of 100 units for the live tests. */
-define( 'WPCMCP_SEMRUSH_KEY', SM1_KEY );
+define( 'WPCMCP_SEMRUSH_KEY', ' ' . SM1_KEY . "\n" ); // Spaces around the key, as after a careless paste.
 define( 'WPCMCP_SEMRUSH_DAILY_UNITS', 100 );
 
 /* A. Answers that are empty, refused, failed, or unreadable. */
@@ -162,6 +162,7 @@ $r = call( 'semrush-organic-keywords', array( 'domain' => 'fail.example' ) );
 check( 'an HTTP failure gives the unreachable code', 'wpcmcp_semrush_unreachable' === code( $r ), $r );
 check( 'HTTP failure: the message has no key', ! sm1_leaks( $r ) );
 
+sm1_fresh();
 sm1_queue( sm1_reply( 500, 'gateway said ' . SM1_KEY ) );
 $r = call( 'semrush-organic-keywords', array( 'domain' => 'http.example' ) );
 check( 'an HTTP 500 gives its status and not the body', 'wpcmcp_semrush_http_error' === code( $r ) && 500 === err( $r, 'http_status' ) && ! sm1_leaks( $r ), $r );
@@ -170,14 +171,40 @@ sm1_queue( sm1_reply( 200, "Keyword;Position\nfoo;1\n" ) );
 $r = call( 'semrush-organic-keywords', array( 'domain' => 'short.example' ) );
 check( 'a CSV line with the wrong number of fields is refused', 'wpcmcp_semrush_bad_answer' === code( $r ) && ! sm1_leaks( $r ), $r );
 
+sm1_fresh();
 sm1_queue( sm1_reply( 200, '' ) );
 $r = call( 'semrush-organic-keywords', array( 'domain' => 'empty.example' ) );
 check( 'an empty answer is refused', 'wpcmcp_semrush_bad_answer' === code( $r ), $r );
 
+sm1_fresh();
 $quoted = SM1_KEYWORD_HEADER . "\n" . '"a;b";1;2;3;4;0.5;"https://example.test/a";1;2;0.1;5' . "\n";
 sm1_queue( sm1_reply( 200, $quoted ) );
 $r = call( 'semrush-organic-keywords', array( 'domain' => 'quoted.example', 'limit' => 1 ) );
 check( 'a quoted field with a semicolon stays one field, and 10 units are charged', is_array( $r ) && 1 === count( $r['rows'] ) && 'a;b' === $r['rows'][0]['keyword'] && 10 === $r['units_used'] && 10 === $r['daily_units_used'], $r );
+
+/* A2. Units that Semrush may have charged count against the daily limit, even when no rows can be returned. */
+function sm1_used() {
+	$r = call( 'semrush-domain-overview', array( 'domain' => 'usage.example', 'dry_run' => true ) );
+	return is_array( $r ) ? $r['daily_units_used'] : null;
+}
+$cases = array(
+	'an unreadable HTTP 200 answer'      => array( sm1_reply( 200, "Keyword;Position\nfoo;1\n" ), 60 ),
+	'a timeout after sending'            => array( new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' ), 60 ),
+	'a failed name lookup (never sent)'  => array( new WP_Error( 'http_request_failed', 'cURL error 6: Could not resolve host' ), 0 ),
+	'an ERROR 132 answer'                => array( sm1_reply( 200, 'ERROR 132 :: NOT ENOUGH API UNITS' ), 0 ),
+	'an ERROR 50 answer'                 => array( sm1_reply( 200, 'ERROR 50 :: NOTHING FOUND' ), 0 ),
+	'an HTTP 403 answer'                 => array( sm1_reply( 403, 'no' ), 0 ),
+	'a readable answer with fewer rows'  => array( sm1_reply( 200, sm1_organic_csv( 2 ) ), 20 ),
+);
+foreach ( $cases as $what => $case ) {
+	sm1_fresh( array( $case[0] ) );
+	call( 'semrush-organic-keywords', array( 'domain' => 'charge.example', 'limit' => 6 ) );
+	check( "$what counts {$case[1]} units", $case[1] === sm1_used(), sm1_used() );
+}
+sm1_fresh( array( sm1_reply( 200, "a;b\n1;2\n" ), sm1_reply( 200, "a;b\n1;2\n" ) ) );
+call( 'semrush-organic-keywords', array( 'domain' => 'charge.example', 'limit' => 6 ) );
+$r = call( 'semrush-organic-keywords', array( 'domain' => 'charge.example', 'limit' => 6 ) );
+check( 'repeated unreadable answers reach the daily limit', 'wpcmcp_semrush_daily_limit' === code( $r ) && 1 === sm1_calls(), $r );
 
 /* B. Cache, 24 hours, and the daily limit. */
 sm1_fresh( array( sm1_reply( 200, sm1_organic_csv( 3 ) ) ) );

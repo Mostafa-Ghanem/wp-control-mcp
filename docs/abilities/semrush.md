@@ -21,7 +21,7 @@ Numbers in `rows` are numbers, and a value Semrush left empty is `null`. The key
 ## Cost control
 
 - Semrush charges 10 API units per row returned. A request with no data (`ERROR 50 :: NOTHING FOUND`) costs nothing.
-- `limit` caps the rows. Before a live call, the module reserves `10 × limit` units against the daily limit. If the reservation does not fit, the call is refused and no request is sent. After the call, the units for the rows actually returned are recorded.
+- `limit` caps the rows. Before a live call, the module reserves `10 × limit` units against the daily limit. If the reservation does not fit, the call is refused and no request is sent. After a readable answer, only the units for the rows returned stay counted. An `ERROR` answer, an HTTP status other than 200, or a request that never left the site gives the whole reservation back. A timeout or an unreadable answer keeps it, because Semrush may have charged for it.
 - `dry_run: true` sends nothing and does not need the key. It returns `estimated_units` (`10 × limit`, or `0` for a cached answer), `allowed` (whether a live call would be accepted now), and today's usage.
 - Answers are cached for 24 hours per report, domain, database and limit. A cache hit costs no units and is served even when the daily limit is reached.
 - The daily count is for the UTC day and is stored in the option `wpcmcp_semrush_usage`.
@@ -40,6 +40,8 @@ define( 'WPCMCP_SEMRUSH_DAILY_UNITS', 1000 ); // optional, default 1000
 - A `WPCMCP_SEMRUSH_DAILY_UNITS` that is not a number, or is negative, allows no live calls.
 - The key is sent only in the query string of an HTTPS request, with redirects off (`redirection => 0`).
 - No error, cache entry or output holds the key or the URL. The text of a failed HTTP request is not passed on, because it can contain the URL. Only the HTTP status and Semrush's error number are returned.
+- WordPress passes the full URL, with the key, to its own `http_api_debug` hook. A plugin that records outgoing requests (such as Query Monitor or an HTTP logger) can therefore see or store the key. This module cannot prevent that, so do not log HTTP requests on a site that uses it.
+- Spaces and line breaks around the key are removed.
 
 ## Error codes
 
@@ -52,7 +54,7 @@ define( 'WPCMCP_SEMRUSH_DAILY_UNITS', 1000 ); // optional, default 1000
 | `wpcmcp_semrush_units_exhausted` | 402 | Semrush answered `ERROR 132`: not enough API units. |
 | `wpcmcp_semrush_error` | 502 | Semrush answered `ERROR n` for any n other than 50 and 132. `data.semrush_code` holds n. |
 | `wpcmcp_semrush_http_error` | 502 | The HTTP status is not 200. `data.http_status` holds it. |
-| `wpcmcp_semrush_unreachable` | 502 | The request failed before any answer came back. |
+| `wpcmcp_semrush_unreachable` | 502 | The request failed before any answer came back. `data.not_sent` is `true` when it never left the site and cost nothing. |
 | `wpcmcp_semrush_bad_answer` | 502 | The answer is empty, has the wrong number of fields, or (for units) is not a number. |
 
 Values outside the input schema (for example `limit` 101, or a `key` field) are refused with `ability_invalid_input` before the module runs.
@@ -69,4 +71,4 @@ These differ from the task or the documentation, and were checked against Semrus
 
 - Backlink summary. The task's goal mentions it, but its list of abilities does not include one, so none was added.
 - Position tracking projects, as the task excludes them.
-- The daily check is best-effort under concurrency: two calls that run at the same moment can both pass it before either records its units.
+- The daily check is best-effort under concurrency: two calls that start at the same moment can both pass it before either saves its reservation.
