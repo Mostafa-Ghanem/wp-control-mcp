@@ -55,3 +55,10 @@ Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file an
 - `grenada-wp-control/wordpress-trash-page` and `grenada-wp-control/wordpress-restore-page` require `confirm=true`, a fresh `expected_modified_gmt`, page delete permission, a checkpoint, verification, and an audit entry. Both refuse when `EMPTY_TRASH_DAYS` is zero or unavailable.
 - WordPress documents `alt_text` on media records and supports normal collection pagination, but it does not define a missing-alt query parameter. The list ability filters attachment metadata itself using the WordPress API. [Media REST API](https://developer.wordpress.org/rest-api/reference/media/)
 - WordPress documents that `wp_trash_post()` permanently deletes a page when Trash is disabled. For pages, `wp_untrash_post()` restores to draft by default since WordPress 5.6, unless a site filter changes that status. [wp_trash_post()](https://developer.wordpress.org/reference/functions/wp_trash_post/) · [wp_untrash_post()](https://developer.wordpress.org/reference/functions/wp_untrash_post/)
+
+## Phase 7 — Redirects (Redirection plugin)
+
+- `grenada-wp-control/redirect-list` — read-only paged listing via Redirection's internal REST API (`/redirection/v1/redirect`), returning `items`, `total`, `page`, `per_page`, and a SHA-256 `state_hash`.
+- `grenada-wp-control/redirect-create` — creates a redirect rule with `confirm=true` (or `dry_run=true`), optional `expected_state_hash` concurrency guard, duplicate and loop/cycle prevention, private checkpoint (`wpcmcp_redir_cp`), post-create verification, and audit log entry.
+
+Requires `manage_options` and an active Redirection plugin. Redirection's REST API is documented as unstable and redirect items do not expose `modified_gmt`, so `state_hash` / `expected_state_hash` is used instead.
