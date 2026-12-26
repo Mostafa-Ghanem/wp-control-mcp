@@ -8,6 +8,9 @@ final class WPCMCP_Code_PHP {
 	const MAX_OUTPUT_BYTES     = 65536;
 	const MAX_EXECUTION_SECONDS = 5;
 	const MAX_MEMORY_BYTES     = 134217728;
+	/* Read past the limit, so that a secret at the cut is complete when it is masked. The end of the read part may still hold half of one. */
+	const OUTPUT_MARGIN        = 8192;
+	const UNSAFE_TAIL          = 2048;
 	const OUTPUT_MARKER        = "\n[output truncated]";
 
 	private static $active_run         = null;
@@ -20,7 +23,7 @@ final class WPCMCP_Code_PHP {
 			array(
 				'name'          => 'code-run-php',
 				'label'         => 'Run PHP',
-				'description'   => 'Runs one PHP snippet with the full permissions of the WordPress process. This is arbitrary code execution, not a sandbox. The dry-run risk list is informational. Dry-run first, then confirm the exact SHA-256 and keep a current verified backup.',
+				'description'   => 'Runs one PHP snippet with the full permissions of the WordPress process. This is arbitrary code execution, not a sandbox. The dry-run risk list is informational. Dry-run first, then confirm the exact SHA-256 and keep a current verified backup. A snippet that calls exit or stops with a fatal error ends the request, so the answer is empty: it did run, so do not repeat it; its end and output are in the audit log.',
 				'mode'          => 'danger',
 				'capability'    => WPCMCP_Code_Gate::CAPABILITY,
 				'callback'      => array( __CLASS__, 'run_php' ),
@@ -50,6 +53,7 @@ final class WPCMCP_Code_PHP {
 						'output_truncated'      => array( 'type' => 'boolean' ),
 						'return_value'          => array( 'type' => array( 'string', 'number', 'integer', 'boolean', 'object', 'array', 'null' ) ),
 						'return_value_available' => array( 'type' => 'boolean' ),
+						'return_value_too_large' => array( 'type' => 'boolean' ),
 						'error_code'            => array( 'type' => 'string' ),
 						'read_only'             => array( 'type' => 'boolean' ),
 						'time_limit_seconds'    => array( 'type' => 'integer' ),
@@ -78,6 +82,10 @@ final class WPCMCP_Code_PHP {
 		$code = $input['code'];
 		if ( '' === $code || strlen( $code ) > self::MAX_CODE_BYTES || 1 !== preg_match( '//u', $code ) ) {
 			return new WP_Error( 'wpcmcp_code_input_invalid', 'The PHP code request is invalid.', array( 'status' => 400 ) );
+		}
+
+		if ( ! function_exists( 'token_get_all' ) ) {
+			return new WP_Error( 'wpcmcp_php_runtime_unavailable', 'The PHP tokenizer extension is missing, so the syntax cannot be checked; the snippet was not run.', array( 'status' => 500 ) );
 		}
 
 		$hash      = hash( 'sha256', $code );
@@ -145,7 +153,7 @@ final class WPCMCP_Code_PHP {
 		}
 
 		$execution    = self::$last_execution;
-		$return_value = self::safe_return_value( $execution['return_value'], $execution['return_value_available'] );
+		$return_value = self::safe_return_value( $execution['return_value'] );
 		$result       = array(
 			'dry_run'                => false,
 			'expected_code_sha256'   => $hash,
@@ -159,6 +167,7 @@ final class WPCMCP_Code_PHP {
 			'output_truncated'       => ! empty( $execution['output_truncated'] ),
 			'return_value'           => $return_value['value'],
 			'return_value_available' => $return_value['available'],
+			'return_value_too_large' => ! empty( $execution['return_value_too_large'] ),
 			'error_code'             => $execution['error_code'],
 			'read_only'              => false,
 			'time_limit_seconds'     => isset( $execution['time_limit_seconds'] ) ? $execution['time_limit_seconds'] : self::MAX_EXECUTION_SECONDS,
@@ -236,11 +245,12 @@ final class WPCMCP_Code_PHP {
 
 	private static function risky_calls( $tokens ) {
 		$risky = array(
-			'assert', 'call_user_func', 'call_user_func_array', 'chmod', 'copy', 'curl_exec', 'curl_init', 'delete_option', 'die', 'eval', 'exec', 'file_get_contents',
-			'file_put_contents', 'fopen', 'fread', 'fwrite', 'getenv', 'glob', 'include', 'include_once', 'ini_alter', 'ini_set', 'mail', 'mkdir', 'mysqli_multi_query',
-			'mysqli_query', 'ob_end_clean', 'ob_end_flush', 'ob_get_clean', 'ob_get_contents', 'ob_start', 'opendir', 'pcntl_exec', 'popen', 'proc_open', 'passthru', 'query',
-			'readfile', 'register_shutdown_function', 'rename', 'require', 'require_once', 'restore_error_handler', 'rmdir', 'scandir', 'set_error_handler', 'set_time_limit',
-			'shell_exec', 'system', 'unlink', 'unserialize', 'update_option', 'wp_delete_post', 'wp_insert_post', 'wp_mail', 'wp_remote_get', 'wp_remote_post', 'wp_remote_request', 'wp_update_post',
+			'add_user_meta', 'assert', 'call_user_func', 'call_user_func_array', 'chmod', 'copy', 'curl_exec', 'curl_init', 'delete', 'delete_option', 'die', 'dl', 'eval', 'exec', 'exit', 'file_get_contents',
+			'file_put_contents', 'fopen', 'fputs', 'fread', 'fsockopen', 'fwrite', 'getenv', 'glob', 'include', 'include_once', 'insert', 'ini_alter', 'ini_set', 'mail', 'mkdir', 'mysqli_multi_query',
+			'mysqli_query', 'ob_end_clean', 'ob_end_flush', 'ob_get_clean', 'ob_get_contents', 'ob_start', 'opendir', 'pcntl_exec', 'popen', 'proc_open', 'passthru', 'putenv', 'query',
+			'readfile', 'register_shutdown_function', 'rename', 'replace', 'require', 'require_once', 'restore_error_handler', 'rmdir', 'scandir', 'set_error_handler', 'set_time_limit',
+			'set_role', 'shell_exec', 'stream_socket_client', 'switch_theme', 'symlink', 'system', 'touch', 'unlink', 'unserialize', 'update', 'update_option', 'update_user_meta',
+			'activate_plugin', 'add_cap', 'deactivate_plugins', 'delete_plugins', 'move_uploaded_file', 'wp_create_user', 'wp_delete_post', 'wp_delete_user', 'wp_insert_post', 'wp_insert_user', 'wp_mail', 'wp_remote_get', 'wp_remote_post', 'wp_remote_request', 'wp_set_current_user', 'wp_set_password', 'wp_update_post', 'wp_update_user',
 		);
 		$found   = array();
 		$special = array(
@@ -257,6 +267,12 @@ final class WPCMCP_Code_PHP {
 		}
 
 		foreach ( $tokens as $index => $token ) {
+			if ( '`' === $token ) {
+				$found['shell_exec'] = true; // The backtick operator.
+			}
+			if ( is_array( $token ) && T_VARIABLE === $token[0] && self::next_significant_is_call( $tokens, $index ) ) {
+				$found['variable function call'] = true;
+			}
 			if ( ! is_array( $token ) ) { continue; }
 			$token_id = $token[0];
 			$name     = '';
@@ -308,7 +324,9 @@ final class WPCMCP_Code_PHP {
 			'old_time_limit'    => (string) ini_get( 'max_execution_time' ),
 			'old_memory_limit'  => (string) ini_get( 'memory_limit' ),
 			'previous_error'    => is_array( $previous_error ) ? $previous_error : null,
-			'code_sha256'       => hash( 'sha256', $code ),
+			'code'              => $code,
+			'user_id'           => get_current_user_id(),
+			'blog_id'           => function_exists( 'get_current_blog_id' ) ? get_current_blog_id() : 0,
 			'run_id'            => self::active_gate_run_id(),
 			'running'           => true,
 		);
@@ -322,17 +340,17 @@ final class WPCMCP_Code_PHP {
 		if ( is_wp_error( $limits ) ) {
 			self::restore_runtime_limits();
 			self::$active_run = null;
-			return array( 'output' => '', 'exit_state' => 'failed', 'error_code' => 'wpcmcp_php_limits_unavailable', 'return_value' => null, 'return_value_available' => false );
+			return array( 'output' => '', 'exit_state' => 'failed', 'error_code' => 'wpcmcp_php_limits_unavailable', 'return_value' => null );
 		}
 
 		if ( ! ob_start( array( __CLASS__, 'capture_output' ), 4096 ) ) {
 			self::restore_runtime_limits();
 			self::$active_run = null;
-			return array( 'output' => '', 'exit_state' => 'failed', 'error_code' => 'wpcmcp_php_output_buffer_failed', 'return_value' => null, 'return_value_available' => false );
+			return array( 'output' => '', 'exit_state' => 'failed', 'error_code' => 'wpcmcp_php_output_buffer_failed', 'return_value' => null );
 		}
 
 		$return_value           = null;
-		$return_value_available = false;
+		$return_value_too_large = false;
 		$error_code             = '';
 		$exit_state             = 'success';
 		try {
@@ -343,18 +361,28 @@ final class WPCMCP_Code_PHP {
 				$exit_state = 'failed';
 				$error_code = 'wpcmcp_php_runner_unavailable';
 			} else {
-				$return_value = $runner();
-				$return_value_available = true;
+				// The value can be an object with its own code, so it is encoded and released in here, where output and exceptions are caught.
+				$value        = $runner();
+				$return_value = wp_json_encode( $value, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE );
+				$value        = null;
+				if ( ! is_string( $return_value ) || strlen( $return_value ) > self::MAX_OUTPUT_BYTES ) {
+					$return_value_too_large = is_string( $return_value );
+					$return_value           = null;
+				}
 			}
 		} catch ( Throwable $e ) {
+			$return_value = null;
+			$return_value_too_large = false;
 			$exit_state = 'failed';
 			$error_code = $e instanceof ParseError ? 'wpcmcp_php_parse_error' : 'wpcmcp_php_exception';
+			$e          = null;
 		}
 
 		self::close_output_buffers();
-		$output = self::finished_output();
+		$output = self::$active_run['output'];
 		$output_truncated = ! empty( self::$active_run['output_truncated'] );
 		self::restore_runtime_limits();
+		self::restore_identity();
 		self::$active_run = null;
 
 		return array(
@@ -363,7 +391,7 @@ final class WPCMCP_Code_PHP {
 			'exit_state'             => $exit_state,
 			'error_code'             => $error_code,
 			'return_value'           => $return_value,
-			'return_value_available' => $return_value_available,
+			'return_value_too_large' => $return_value_too_large,
 			'time_limit_seconds'     => $limits['time_limit_seconds'],
 			'memory_limit_bytes'     => $limits['memory_limit_bytes'],
 		);
@@ -376,9 +404,10 @@ final class WPCMCP_Code_PHP {
 		}
 		$chunk = (string) $chunk;
 		$used  = strlen( self::$active_run['output'] );
-		$room  = max( 0, self::MAX_OUTPUT_BYTES - $used );
+		$limit = self::MAX_OUTPUT_BYTES + self::OUTPUT_MARGIN;
+		$room  = max( 0, $limit - $used );
 		if ( strlen( $chunk ) > $room ) {
-			self::$active_run['output'] = substr( self::$active_run['output'] . $chunk, 0, self::MAX_OUTPUT_BYTES );
+			self::$active_run['output'] = substr( self::$active_run['output'] . $chunk, 0, $limit );
 			self::$active_run['output_truncated'] = true;
 		} elseif ( '' !== $chunk ) {
 			self::$active_run['output'] .= $chunk;
@@ -396,19 +425,28 @@ final class WPCMCP_Code_PHP {
 		$error  = error_get_last();
 		$fatal  = self::is_new_fatal_error( $error, self::$active_run['previous_error'] );
 		self::close_output_buffers();
-		$output = self::finished_output();
+		$output = self::gate_output( self::$active_run['output'], self::$active_run['output_truncated'] );
 		self::restore_runtime_limits();
+		self::restore_identity();
 
-		$state  = $fatal ? 'fatal' : 'exited';
-		$status = $fatal ? 'failed' : 'finished';
-		$error_code = $fatal ? 'wpcmcp_php_fatal' : '';
-		if ( self::write_shutdown_audit( self::$active_run, $state, $status, $error_code, $output ) ) {
+		$message = $fatal && isset( $error['message'] ) ? self::gate_output( $error['message'], false )['output'] : '';
+		if ( self::write_shutdown_audit( self::$active_run, $fatal, $output['output'], $message ) ) {
 			$active = get_option( WPCMCP_Code_Gate::OPT_ACTIVE, null );
 			if ( is_array( $active ) && isset( $active['run_id'] ) && $active['run_id'] === self::$active_run['run_id'] ) {
 				delete_option( WPCMCP_Code_Gate::OPT_ACTIVE );
 			}
 		}
 		self::$active_run = null;
+	}
+
+	/** The end of the run is logged for the user who started it, and the request goes on as that user, on that site. */
+	private static function restore_identity() {
+		if ( get_current_user_id() !== self::$active_run['user_id'] ) {
+			wp_set_current_user( self::$active_run['user_id'] );
+		}
+		if ( function_exists( 'get_current_blog_id' ) && function_exists( 'switch_to_blog' ) && get_current_blog_id() !== self::$active_run['blog_id'] ) {
+			switch_to_blog( self::$active_run['blog_id'] );
+		}
 	}
 
 	private static function close_output_buffers() {
@@ -419,20 +457,14 @@ final class WPCMCP_Code_PHP {
 		}
 	}
 
-	private static function finished_output() {
-		if ( null === self::$active_run || ! is_array( self::$active_run ) ) { return ''; }
-		$output = self::$active_run['output'];
-		if ( ! empty( self::$active_run['output_truncated'] ) ) {
-			$max = max( 0, self::MAX_OUTPUT_BYTES - strlen( self::OUTPUT_MARKER ) );
-			$output = substr( $output, 0, $max ) . self::OUTPUT_MARKER;
-		}
-		return $output;
-	}
-
+	/** Mask the secrets first and cut afterwards. */
 	private static function gate_output( $output, $truncated ) {
 		$encoded = json_encode( (string) $output, JSON_INVALID_UTF8_SUBSTITUTE );
 		$decoded = is_string( $encoded ) ? json_decode( $encoded ) : null;
 		$output  = is_string( $decoded ) ? WPCMCP_Code_Gate::mask_output( $decoded ) : '';
+		if ( $truncated ) {
+			$output = substr( $output, 0, -self::UNSAFE_TAIL );
+		}
 		if ( $truncated || strlen( $output ) > self::MAX_OUTPUT_BYTES ) {
 			$max = max( 0, self::MAX_OUTPUT_BYTES - strlen( self::OUTPUT_MARKER ) );
 			$output = self::utf8_prefix( $output, $max ) . self::OUTPUT_MARKER;
@@ -490,50 +522,32 @@ final class WPCMCP_Code_PHP {
 		return isset( $error['type'] ) && in_array( $error['type'], $fatal_types, true );
 	}
 
-	private static function write_shutdown_audit( $run, $exit_state, $status, $error_code, $output ) {
-		if ( ! function_exists( 'wp_insert_post' ) || ! function_exists( 'wp_generate_uuid4' ) ) { return false; }
-		$request_id = wp_generate_uuid4();
-		$after      = array(
-			'code_sha256'   => $run['code_sha256'],
-			'exit_state'    => $exit_state,
-			'output_sha256' => hash( 'sha256', $output ),
+	/**
+	 * Write the "finished" record that the gate can no longer write, in the same form and to the same places: the audit
+	 * and the log outside the web root. The gate has no public method for it, so this runs in its scope.
+	 */
+	private static function write_shutdown_audit( $run, $fatal, $output, $message ) {
+		$record = Closure::bind(
+			static function () use ( $run, $fatal, $output, $message ) {
+				$entry = self::event_entry( 'finished', $run['run_id'], 'php', $run['code'], hash( 'sha256', $run['code'] ), $fatal ? 'fatal' : 'exited', $output, false );
+				$entry['status'] = $fatal ? 'failed' : 'finished';
+				$entry['error']  = $fatal ? 'wpcmcp_php_fatal' : '';
+				if ( $fatal ) {
+					$entry['fatal_message'] = $message;
+				}
+				return self::record_event( $entry );
+			},
+			null,
+			WPCMCP_Code_Gate::class
 		);
-		$entry = array(
-			'id'             => $request_id,
-			'timestamp'      => gmdate( 'c' ),
-			'actor_user_id'  => get_current_user_id(),
-			'ability_name'   => 'grenada-wp-control/code-run-php',
-			'operation_type' => 'execute',
-			'resource_type'  => 'code',
-			'resource_id'    => (string) $run['run_id'],
-			'before_hash'    => '',
-			'after_hash'     => hash( 'sha256', wp_json_encode( $after, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) ),
-			'status'         => $status,
-			'error'          => $error_code,
-			'checkpoint_id'  => 0,
-		);
-		$content = wp_json_encode( $entry, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP );
-		if ( ! is_string( $content ) ) { return false; }
-		$post_id = wp_insert_post(
-			array(
-				'post_type'    => WPCMCP_Audit::POST_TYPE,
-				'post_status'  => 'private',
-				'post_title'   => 'EXECUTE code ' . sanitize_text_field( (string) $run['run_id'] ),
-				'post_content' => wp_slash( $content ),
-				'post_author'  => get_current_user_id(),
-			),
-			true
-		);
-		if ( is_wp_error( $post_id ) || ! is_numeric( $post_id ) || (int) $post_id < 1 ) { return false; }
-		$stored = get_post( (int) $post_id );
-		if ( ! is_object( $stored ) || ! isset( $stored->post_content ) ) { return false; }
-		$decoded = json_decode( $stored->post_content, true );
-		return is_array( $decoded ) && isset( $decoded['id'], $decoded['status'] ) && $request_id === $decoded['id'] && $status === $decoded['status'];
+		try {
+			return true === $record();
+		} catch ( Throwable $e ) {
+			return false; // The marker stays, so code-status reports an unknown outcome.
+		}
 	}
 
-	private static function safe_return_value( $value, $available ) {
-		if ( ! $available ) { return array( 'value' => null, 'available' => false ); }
-		$encoded = wp_json_encode( $value, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE );
+	private static function safe_return_value( $encoded ) {
 		if ( ! is_string( $encoded ) ) { return array( 'value' => null, 'available' => false ); }
 		$masked = WPCMCP_Code_Gate::mask_output( $encoded );
 		$decoded = json_decode( $masked, true );

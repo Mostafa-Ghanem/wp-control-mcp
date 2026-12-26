@@ -209,7 +209,7 @@ load_module( 'code-php' );
 manifest_check( 'code-php' );
 
 if ( 'child' === $x02_phase ) {
-	if ( in_array( $x02_result_path, array( 'exit', 'fatal', 'loop', 'exit-large', 'exit-user' ), true ) ) {
+	if ( in_array( $x02_result_path, array( 'exit', 'fatal', 'loop', 'exit-large', 'exit-user', 'memory' ), true ) ) {
 		$mode = $x02_result_path;
 		$path = isset( $argv[3] ) ? (string) $argv[3] : '';
 		x02_open_window();
@@ -225,6 +225,7 @@ if ( 'child' === $x02_phase ) {
 		);
 		$codes = array(
 			'exit-large' => 'echo DB_PASSWORD, str_repeat( "x", 70000 ); exit;',
+			'memory'     => 'echo str_repeat( "m", 70000 ); $o = null; while ( true ) { $n = new stdClass(); $n->p = $o; $o = $n; }',
 			'exit-user'  => 'wp_set_current_user( 99 ); exit;',
 		);
 		$code = isset( $codes[ $mode ] ) ? $codes[ $mode ] : ( 'exit' === $mode ? 'echo "before-exit"; exit;' : ( 'fatal' === $mode ? 'trigger_error("fatal detail", E_USER_ERROR);' : 'while ( true ) { }' ) );
@@ -394,6 +395,10 @@ check( 'output before exit is masked, cut to 64 KB, and says so', strlen( $x02_l
 $x02_user = x02_child( 'exit-user' );
 $x02_last = x02_last_event( $x02_user['data']['audits'] ?? array() );
 check( 'the end is recorded for the administrator who sent the code, also when the snippet switches the user and exits', 7 === ( $x02_last['user_id'] ?? 0 ) && 7 === ( $x02_last['actor_user_id'] ?? 0 ), $x02_last );
+
+$x02_memory = x02_child( 'memory' );
+$x02_last   = x02_last_event( $x02_memory['data']['audits'] ?? array() );
+check( 'a snippet that uses up the memory still leaves a full record', 'fatal' === ( $x02_last['exit_state'] ?? '' ) && false !== strpos( $x02_last['fatal_message'] ?? '', 'memory' ) && array_key_exists( 'active', (array) $x02_memory['data'] ) && null === $x02_memory['data']['active'], array( substr( $x02_memory['text'], -300 ), array_keys( $x02_last ) ) );
 
 $x02_switched = call( 'code-run-php', x02_input( 'wp_set_current_user( 99 ); return get_current_user_id();' ) );
 $x02_logs = x02_code_logs();
