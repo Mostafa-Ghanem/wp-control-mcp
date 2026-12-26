@@ -6,6 +6,12 @@ if ( ! defined( 'EMPTY_TRASH_DAYS' ) ) { define( 'EMPTY_TRASH_DAYS', 30 ); }
 if ( ! defined( 'ICL_SITEPRESS_VERSION' ) ) { define( 'ICL_SITEPRESS_VERSION', '4.8' ); }
 
 register_post_type( 'post', array( 'public' => true, 'show_ui' => true, 'label' => 'Posts' ) );
+
+/* C02's content-create path needs these WordPress save helpers, absent from the shared stubs. */
+function sanitize_post_field( $field, $value, $post_id, $context = 'display' ) { return apply_filters( str_replace( 'post_', '', $field ) . '_save_pre', $value ); }
+function wp_encode_emoji( $text ) { return (string) $text; }
+function sanitize_title( $title ) { return trim( preg_replace( '/[^a-z0-9%_]+/', '-', strtolower( wp_unslash( (string) $title ) ) ), '-' ); }
+
 need( 'modules/content-read/class-wpcmcp-content-read.php' );
 need( 'modules/content-write/class-wpcmcp-content-write.php' );
 need( 'modules/wpml-read/class-wpcmcp-wpml-read.php' );
