@@ -1,0 +1,2 @@
+seo-content-get
+seo-content-update

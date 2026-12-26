@@ -196,7 +196,7 @@ final class WPCMCP_SEO_Abilities {
 	}
 
 	/** Mirror the SEO plugin's own per-field permission rules. */
-	private static function check_field_capability( $plugin, $field ) {
+	public static function check_field_capability( $plugin, $field ) {
 		if ( 'rank_math' === $plugin ) {
 			$capability = 'canonical' === $field ? 'rank_math_onpage_advanced' : 'rank_math_onpage_general';
 			if ( current_user_can( $capability ) ) { return true; }
