@@ -94,6 +94,8 @@ final class X03_SQL_DB {
 	public $read_only_writes = 0;
 	public $fail_sql = false;
 	public $count = 7;
+	public $insert_id = 555; // Left over from the audit entry that the gate wrote before the statement.
+	public $mysql = false;   // MySQL has no @@in_transaction.
 
 	public function prepare( $query, ...$args ) {
 		if ( 1 === count( $args ) && is_array( $args[0] ) ) {
@@ -115,6 +117,14 @@ final class X03_SQL_DB {
 			$this->read_only = true;
 			$this->in_transaction = true;
 			return 0;
+		}
+		if ( 0 === strpos( $sql, 'SAVEPOINT' ) ) {
+			return 0;
+		}
+		if ( 0 === strpos( $sql, 'RELEASE SAVEPOINT' ) ) {
+			// Outside a transaction the savepoint is gone at once.
+			$this->last_error = $this->in_transaction ? '' : 'SAVEPOINT wpcmcp_probe does not exist';
+			return $this->in_transaction ? 0 : false;
 		}
 		if ( 1 === preg_match( '/\A\s*ROLLBACK\s*\z/i', $sql ) ) {
 			$this->read_only = false;
@@ -155,6 +165,10 @@ final class X03_SQL_DB {
 
 	public function get_var( $sql = null, $column = 0, $row = 0 ) {
 		$this->queries[] = $sql;
+		if ( $this->mysql ) {
+			$this->last_error = "Unknown system variable 'in_transaction'";
+			return null;
+		}
 		return $this->in_transaction ? '1' : '0';
 	}
 }
@@ -266,5 +280,117 @@ $bounded = call( 'code-query-sql', x03_query_input( 'SELECT * FROM wp_posts' ) )
 $bounded_rows_json = is_array( $bounded ) && isset( $bounded['result']['rows'] ) ? json_encode( $bounded['result']['rows'] ) : '';
 $bounded_result_json = is_array( $bounded ) && isset( $bounded['result'] ) ? json_encode( $bounded['result'] ) : '';
 check( 'query results stay within 500 rows and 256 KB', is_array( $bounded ) && count( $bounded['result']['rows'] ) <= 500 && strlen( $bounded_rows_json ) <= 262144 && strlen( $bounded_result_json ) <= 262144 && true === $bounded['result']['truncated'], is_array( $bounded ) ? $bounded['result'] : $bounded );
+
+
+/* Review: other ways to write the same thing, MySQL, and answers that promise too much. */
+function x03_run( $sql, $extra = array() ) { return call( 'code-run-sql', x03_query_input( $sql, $extra ) ); }
+function x03_dry( $sql, $extra = array() ) { return call( 'code-run-sql', array_merge( array( 'sql' => $sql, 'dry_run' => true ), $extra ) ); }
+function x03_code( $result ) { return is_wp_error( $result ) ? $result->get_error_code() : ''; }
+
+$db->rows = array();
+$x03_bad = array();
+foreach ( array( 'SELECT `SLEEP`(5)', 'SELECT `benchmark` (2, 1)', 'SELECT "LOAD_FILE"("/etc/passwd")', 'SELECT `GET_LOCK`("x", 1)' ) as $sql ) {
+	$result = call( 'code-query-sql', x03_query_input( $sql ) );
+	if ( 'wpcmcp_code_sql_read_feature_forbidden' !== x03_code( $result ) ) { $x03_bad[ $sql ] = $result; }
+}
+check( 'quoting the name of a forbidden function does not hide it', array() === $x03_bad, $x03_bad );
+
+$x03_bad = array();
+foreach ( array(
+	'UPDATE wp_posts SET post_title = @where',
+	'UPDATE wp_posts SET wp_posts.where = 1',
+	"UPDATE wp_posts \xC3\xA9where SET post_title = 1",
+	'UPDATE wp_posts 1where SET post_title = 1',
+) as $sql ) {
+	$result = x03_dry( $sql );
+	if ( 'wpcmcp_code_sql_where_required' !== x03_code( $result ) ) { $x03_bad[ $sql ] = $result; }
+}
+check( 'a variable, column, or alias with "where" in its name is not a WHERE clause', array() === $x03_bad, $x03_bad );
+
+$x03_bad = array();
+$db->queries = array();
+foreach ( array(
+	"EXECUTE IMMEDIATE 'DELETE FROM wp_posts'",
+	"PREPARE s FROM 'DELETE FROM wp_posts'",
+	'ANALYZE UPDATE wp_posts SET post_title = 1',
+	'ANALYZE FORMAT=JSON DELETE FROM wp_posts',
+	'SET STATEMENT max_statement_time = 1 FOR DELETE FROM wp_posts',
+	'BEGIN', 'START TRANSACTION', 'COMMIT', 'ROLLBACK', 'XA START "x"',
+	'SET autocommit = 0', 'SET SESSION sql_log_bin = 0', 'SET GLOBAL max_connections = 5, autocommit = 0',
+	'LOCK TABLES wp_posts READ', 'FLUSH TABLES WITH READ LOCK', 'USE other_database',
+) as $sql ) {
+	$result = x03_run( $sql );
+	if ( 'wpcmcp_code_sql_statement_forbidden' !== x03_code( $result ) ) { $x03_bad[ $sql ] = $result; }
+}
+check( 'statements that hide another one, or would change the connection of the audit log, are refused', array() === $x03_bad && array() === $db->queries, $x03_bad );
+$x03_ok = array( x03_run( 'SET GLOBAL max_connections = 50' ), x03_run( 'ANALYZE TABLE wp_posts' ), x03_run( 'FLUSH TABLES' ) );
+check( 'server settings and table maintenance still run', array( 'success', 'success', 'success' ) === array_column( array_filter( $x03_ok, 'is_array' ), 'exit_state' ), $x03_ok );
+
+$db->mysql = true;
+$db->queries = array();
+$x03_mysql = call( 'code-query-sql', x03_query_input( 'SELECT 1' ) );
+check( 'the read tool works on MySQL, which has no in_transaction variable', is_array( $x03_mysql ) && 'success' === $x03_mysql['exit_state'] && in_array( 'START TRANSACTION READ ONLY', $db->queries, true ), $x03_mysql );
+$db->queries = array();
+$db->in_transaction = true;
+$x03_mysql = call( 'code-query-sql', x03_query_input( 'SELECT 1' ) );
+$db->in_transaction = false;
+$db->mysql = false;
+check( 'an active transaction on MySQL is found, left intact, and named in the error', is_array( $x03_mysql ) && 'failed' === $x03_mysql['exit_state'] && ! in_array( 'START TRANSACTION READ ONLY', $db->queries, true ) && false !== strpos( $x03_mysql['result']['error'], 'already active' ), $x03_mysql );
+
+$x03_bad = array();
+foreach ( array(
+	'SELECT 1, 2, 3 UNION ALL SELECT * FROM wp_users',
+	'WITH t (a, b, c) AS (SELECT * FROM wp_users) SELECT * FROM t',
+	'SELECT * FROM (SELECT * FROM wp_users) AS t (a, b, c)',
+	'SELECT 1, 2, 3 UNION TABLE wp_users',
+	"SELECT 1 AS 'user_pass', 2, 3 UNION SELECT * FROM wp_users",
+	'SELECT 1, 2, 3, 4 UNION SELECT * FROM wp_usermeta',
+	"SELECT 1 AS 'meta_key', 2 AS 'meta_value', 3, 4 UNION SELECT * FROM wp_usermeta",
+) as $sql ) {
+	$db->rows = array( (object) array( 'a' => 'alice', 'b' => 'x03-renamed-secret' ) );
+	if ( false !== strpos( $sql, "'user_pass'" ) ) { $db->rows = array( (object) array( 'user_pass' => 1, 'b' => 'x03-renamed-secret' ) ); }
+	if ( false !== strpos( $sql, "'meta_key'" ) ) { $db->rows = array( (object) array( 'meta_key' => 1, 'meta_value' => 2, 'b' => 'x03-renamed-secret' ) ); }
+	foreach ( array( call( 'code-query-sql', x03_query_input( $sql ) ), x03_run( $sql ) ) as $result ) {
+		if ( ! is_array( $result ) || false !== strpos( json_encode( $result ), 'x03-renamed-secret' ) ) { $x03_bad[ $sql ] = $result; }
+	}
+}
+check( 'secret columns stay masked when a UNION or a column list renames them', array() === $x03_bad, $x03_bad );
+$db->rows = array( (object) array( 'user_login' => 'alice', 'user_pass' => 'x03-hash' ) );
+$x03_plain = call( 'code-query-sql', x03_query_input( 'SELECT u.* FROM wp_users u JOIN wp_posts p ON p.post_author = u.ID' ) );
+check( 'an ordinary users query still shows the other columns', is_array( $x03_plain ) && 'alice' === $x03_plain['result']['rows'][0]['user_login'] && '[REDACTED]' === $x03_plain['result']['rows'][0]['user_pass'], $x03_plain );
+
+$db->rows = array();
+$db->queries = array();
+call( 'code-query-sql', x03_query_input( 'SELECT * FROM wp_posts' ) );
+$x03_limit = array_search( 'SET SESSION sql_select_limit = 501', $db->queries, true );
+$x03_query = array_search( 'SELECT * FROM wp_posts', $db->queries, true );
+$x03_reset = array_search( 'SET SESSION sql_select_limit = DEFAULT', $db->queries, true );
+check( 'the server stops after 501 rows, so a large table does not fill the PHP memory', false !== $x03_limit && $x03_limit < $x03_query && $x03_query < $x03_reset, $db->queries );
+
+$x03_bad = array();
+foreach ( array(
+	'UPDATE wp_posts p, wp_legacy l SET l.x = 1 WHERE p.ID = l.ID',
+	'UPDATE wp_posts AS p, wp_legacy AS l SET l.x = 1 WHERE p.ID = l.ID',
+	'DELETE p, l FROM wp_posts p, wp_legacy l WHERE p.ID = l.ID',
+	'UPDATE wp_posts p JOIN (wp_legacy l, wp_posts q) SET l.x = 1 WHERE p.ID = l.ID',
+) as $sql ) {
+	$result = x03_dry( $sql );
+	if ( ! is_array( $result ) || false !== $result['rollbackable'] ) { $x03_bad[ $sql ] = $result; }
+}
+check( 'a MyISAM table behind an alias or in parentheses is not reported as rollbackable', array() === $x03_bad, $x03_bad );
+$x03_insert = x03_dry( 'INSERT wp_legacy VALUES (1)' );
+check( 'INSERT without INTO still names its table', is_array( $x03_insert ) && 'MyISAM' === ( $x03_insert['table_engines'][0]['engine'] ?? '' ), $x03_insert );
+$x03_inno = x03_dry( 'UPDATE wp_posts p SET p.post_title = 1 WHERE p.ID = 8' );
+check( 'an InnoDB dry run says that a finished statement is final', is_array( $x03_inno ) && true === $x03_inno['rollbackable'] && false !== strpos( implode( ' ', $x03_inno['warnings'] ), 'committed at once' ), $x03_inno );
+
+$x03_update = x03_run( 'UPDATE wp_posts SET post_title = 1 WHERE ID = 9' );
+$x03_added  = x03_run( 'INSERT INTO wp_posts (ID) VALUES (9)' );
+check( 'insert_id is given for an INSERT and not left over from another query', is_array( $x03_update ) && null === $x03_update['result']['insert_id'] && 555 === $x03_added['result']['insert_id'], $x03_update );
+$x03_cte = x03_run( 'WITH t AS (SELECT 1 AS id) UPDATE wp_posts JOIN t ON t.id = wp_posts.ID SET post_title = 1 WHERE t.id = 1' );
+check( 'affected_rows is null when WordPress does not count them', is_array( $x03_cte ) && null === $x03_cte['result']['affected_rows'], $x03_cte );
+$db->fail_sql = true;
+$x03_failed = x03_run( 'UPDATE wp_legacy SET x = 1 WHERE ID > 1' );
+$db->fail_sql = false;
+check( 'a failed write says that a MyISAM table may be partly changed', is_array( $x03_failed ) && 'failed' === $x03_failed['exit_state'] && false !== strpos( $x03_failed['result']['error'], 'part of the change' ), $x03_failed );
 
 finish();
