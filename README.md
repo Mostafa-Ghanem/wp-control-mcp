@@ -43,3 +43,11 @@ Lifecycle: `plugin-list`, `plugin-get-info`, `plugin-create-managed`, `plugin-ru
 Managed code: `plugin-update-managed-file`, `theme-create-child-theme`, `theme-get-managed-file`, `theme-update-managed-file`, `theme-check-template-errors`.
 
 Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file and theme `style.css`/`theme.json`; plugin must be inactive before its source changes; every write requires `expected_sha256`, `confirm=true`, passes a preflight (PHP tokenizer / JSON), checkpoints the old source, writes atomically, re-reads and verifies the hash, rolls back on failure, and audits hashes only. Nothing auto-activates and no arbitrary PHP/shell/SQL/path writer exists. All extension tools require the custom `wpcmcp_manage_extensions` capability.
+
+## Phase 7 — Media alt text and page lifecycle
+
+- `grenada-wp-control/media-list-missing-alt` lists image attachments whose alt text is missing or empty, with bounded pagination.
+- `grenada-wp-control/media-update-alt` updates one image attachment. It requires `confirm=true`, a fresh `expected_modified_gmt`, image edit permission, a content checkpoint, write verification, and an audit entry.
+- `grenada-wp-control/wordpress-trash-page` and `grenada-wp-control/wordpress-restore-page` require `confirm=true`, a fresh `expected_modified_gmt`, page delete permission, a checkpoint, verification, and an audit entry. Both refuse when `EMPTY_TRASH_DAYS` is zero or unavailable.
+- WordPress documents `alt_text` on media records and supports normal collection pagination, but it does not define a missing-alt query parameter. The list ability filters attachment metadata itself using the WordPress API. [Media REST API](https://developer.wordpress.org/rest-api/reference/media/)
+- WordPress documents that `wp_trash_post()` permanently deletes a page when Trash is disabled. For pages, `wp_untrash_post()` restores to draft by default since WordPress 5.6, unless a site filter changes that status. [wp_trash_post()](https://developer.wordpress.org/reference/functions/wp_trash_post/) · [wp_untrash_post()](https://developer.wordpress.org/reference/functions/wp_untrash_post/)
