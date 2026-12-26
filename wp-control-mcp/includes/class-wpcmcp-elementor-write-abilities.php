@@ -33,8 +33,8 @@ final class WPCMCP_Elementor_Write_Abilities {
 		$document = self::get_document( $page->ID );
 		if ( is_wp_error( $document ) ) { return $document; }
 		// Elementor's MCP keeps edits to a published page in an autosave. Publishing it later would overwrite this update, so refuse until it is resolved.
-		if ( method_exists( $document, 'get_newer_autosave' ) && $document->get_newer_autosave() ) {
-			return new WP_Error( 'wpcmcp_elementor_staged_changes', __( 'This page has unpublished staged changes in an Elementor autosave. Publish or discard them in Elementor first, then read the page again.', 'wp-control-mcp' ), array( 'status' => 409 ) );
+		if ( ( method_exists( $document, 'get_newer_autosave' ) && $document->get_newer_autosave() ) || self::has_newer_autosave( $page ) ) {
+			return new WP_Error( 'wpcmcp_elementor_staged_changes', __( 'This page has unpublished staged changes in an autosave, possibly from another user. Publish or discard them in Elementor first, then read the page again.', 'wp-control-mcp' ), array( 'status' => 409 ) );
 		}
 
 		$raw = WPCMCP_Elementor_Support::get_raw_data( $page->ID );
@@ -128,6 +128,15 @@ final class WPCMCP_Elementor_Write_Abilities {
 		if ( is_wp_error( $result ) ) { return $result; }
 		$request_id = WPCMCP_Audit::log( 'elementor-clear-cache', 'maintenance', 'page', $page->ID, array(), array( 'cache_cleared' => true ), 'success' );
 		return array( 'page' => WPCMCP_Elementor_Support::page_meta( get_post( $page->ID ) ), 'css_regenerated' => false, 'cache_cleared' => true, 'audit_request_id' => $request_id );
+	}
+
+	// Elementor's get_newer_autosave() looks only at the current user. WordPress keeps one autosave per author, so check them all.
+	private static function has_newer_autosave( $page ) {
+		$autosaves = wp_get_post_revisions( $page->ID, array( 'name' => $page->ID . '-autosave-v1', 'check_enabled' => false ) );
+		foreach ( $autosaves as $autosave ) {
+			if ( strcmp( (string) $autosave->post_modified_gmt, (string) $page->post_modified_gmt ) > 0 ) { return true; }
+		}
+		return false;
 	}
 
 	private static function save_elements( $page_id, $elements ) {
