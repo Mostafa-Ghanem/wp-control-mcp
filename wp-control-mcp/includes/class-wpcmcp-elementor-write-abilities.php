@@ -30,6 +30,13 @@ final class WPCMCP_Elementor_Write_Abilities {
 			return new WP_Error( 'wpcmcp_elementor_patch_empty', __( 'settings_patch must contain at least one setting.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
 
+		$document = self::get_document( $page->ID );
+		if ( is_wp_error( $document ) ) { return $document; }
+		// Elementor's MCP keeps edits to a published page in an autosave. Publishing it later would overwrite this update, so refuse until it is resolved.
+		if ( method_exists( $document, 'get_newer_autosave' ) && $document->get_newer_autosave() ) {
+			return new WP_Error( 'wpcmcp_elementor_staged_changes', __( 'This page has unpublished staged changes in an Elementor autosave. Publish or discard them in Elementor first, then read the page again.', 'wp-control-mcp' ), array( 'status' => 409 ) );
+		}
+
 		$raw = WPCMCP_Elementor_Support::get_raw_data( $page->ID );
 		if ( is_wp_error( $raw ) ) { return $raw; }
 		$current_settings = self::find_widget_settings( $raw, $widget_id );
