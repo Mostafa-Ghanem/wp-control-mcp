@@ -336,6 +336,17 @@ final class WPCMCP_Content_Write {
 	 * is worked out from the GMT date. Every part is tried, and the first problem is returned.
 	 */
 	public static function restore_state( $post_id, $state, $snapshot = null ) {
+		// WordPress refuses to save an item without title, content and excerpt, but the item may have been like that.
+		$allow_empty = static function () { return false; };
+		add_filter( 'wp_insert_post_empty_content', $allow_empty, PHP_INT_MAX );
+		try {
+			return self::put_state_back( $post_id, $state, $snapshot );
+		} finally {
+			remove_filter( 'wp_insert_post_empty_content', $allow_empty, PHP_INT_MAX );
+		}
+	}
+
+	private static function put_state_back( $post_id, $state, $snapshot ) {
 		$post_id = (int) $post_id;
 		$post    = get_post( $post_id );
 		if ( ! $post || ! is_array( $state ) ) {

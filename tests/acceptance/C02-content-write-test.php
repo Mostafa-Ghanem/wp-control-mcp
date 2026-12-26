@@ -26,7 +26,7 @@ function c02_save( $p, $id ) {
 	$wps = &$GLOBALS['wps']; $old = $id ? $wps['posts'][ $id ] : null; $was = $old ? $old->post_status : 'new';
 	$p  += array( 'post_title' => '', 'post_content' => '', 'post_excerpt' => '', 'post_name' => '', 'post_status' => 'draft', 'post_parent' => 0, 'post_password' => '', 'post_date' => '', 'post_date_gmt' => '' );
 	foreach ( array( 'post_title', 'post_content', 'post_excerpt' ) as $f ) { $p[ $f ] = sanitize_post_field( $f, $p[ $f ], (int) $id, 'db' ); }
-	if ( '' === $p['post_title'] . $p['post_content'] . $p['post_excerpt'] ) { return new WP_Error( 'empty_content', 'x' ); }
+	if ( apply_filters( 'wp_insert_post_empty_content', '' === $p['post_title'] . $p['post_content'] . $p['post_excerpt'], $p ) ) { return new WP_Error( 'empty_content', 'x' ); }
 	$status = $p['post_status']; $name = $p['post_name'];
 	if ( 'pending' === $status && ! current_user_can( 'publish_post', $id ) ) { $name = ''; }
 	$name = '' === $name ? ( c02_floating( $status ) ? '' : sanitize_title( $p['post_title'] ) ) : sanitize_title( $name );
@@ -294,6 +294,16 @@ $dry = call( 'content-set-status', array( 'post_id' => 21, 'status' => 'private'
 $private = call( 'content-set-status', c02_input( 21, array( 'status' => 'private' ) ) );
 check( 'the dry run and the write say that private removes the password', true === ( $dry['password_removed'] ?? null ) && ! is_wp_error( $private ) && true === $private['password_removed'] && false === strpos( json_encode( $private ), 'private-secret' ), $private );
 
+/* WordPress refuses to save an item without title, content and excerpt. A rollback to such a draft must still work. */
+wps_post( 26, array( 'post_type' => 'post', 'post_title' => '', 'post_content' => '', 'post_excerpt' => '', 'post_name' => '' ) );
+wp_set_object_terms( 26, array( 45 ), 'category' );
+$start = c02_raw( 26 );
+$GLOBALS['wps']['interfere_on_save'] = true;
+$blank = call( 'content-update', c02_input( 26, array( 'title' => 'First title', 'slug' => 'first' ) ) );
+check( 'a failed update of an empty draft makes it empty again', true === err( $blank, 'rolled_back' ) && $start === c02_raw( 26 ), array( $blank, c02_raw( 26 ) ) );
+$blank = call( 'content-update', c02_input( 20, array( 'title' => '', 'content' => '', 'excerpt' => '' ) ) );
+check( 'an update still cannot empty an item', 'empty_content' === err( $blank, 'cause' ) && true === err( $blank, 'rolled_back' ), $blank );
+
 /* A user without unfiltered_html, on content that an administrator wrote. */
 $embed = 'Before <iframe src="https://maps.test"></iframe> \\ after';
 wps_post( 22, array( 'post_type' => 'post', 'post_title' => 'A & B', 'post_content' => $embed ) );
@@ -398,6 +408,11 @@ update_post_meta( 19, '_elementor_data', '[{"id":"x"}]' );
 $elementor_content = call( 'content-update', c02_input( 19, array( 'content' => 'refuse' ) ) );
 $elementor_title = call( 'content-update', c02_input( 19, array( 'title' => 'Title only is okay' ) ) );
 check( 'Elementor content edits use Elementor tools while title-only edits work', 'wpcmcp_use_elementor_tools' === code( $elementor_content ) && ! is_wp_error( $elementor_title ) && 'Title only is okay' === get_post( 19 )->post_title, array( $elementor_content, $elementor_title ) );
+
+/* The page abilities check templates too. The theme gives file => name; only wp-admin has get_page_templates(), which flips it. */
+need( 'includes/class-wpcmcp-page-support.php' );
+check( 'the page tools accept a template file outside wp-admin', ! function_exists( 'get_page_templates' ) && true === WPCMCP_Page_Support::validate_template( 'custom.php' ) && true === WPCMCP_Page_Support::validate_template( 'default' ) );
+check( 'the page tools refuse a template name and an unknown file', 'wpcmcp_invalid_template' === code( WPCMCP_Page_Support::validate_template( 'Custom' ) ) && 'wpcmcp_invalid_template' === code( WPCMCP_Page_Support::validate_template( 'gone.php' ) ) );
 
 /* The scenarios that need a working Trash. */
 putenv( 'C02_TRASH_DAYS=30' );

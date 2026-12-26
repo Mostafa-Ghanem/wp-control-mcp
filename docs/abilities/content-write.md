@@ -28,6 +28,10 @@ The answer has `applied`, `dry_run`, `state_hash`, `checkpoint_id`, `audit_reque
 - **Restore** gives a draft, as WordPress does since 5.6. If the site filters `wp_untrash_post_status` to the old status, a public status is used only when the user has `publish_posts`.
 - Items in Trash cannot be updated or given a status. Restore them first.
 
+## What the service role gets
+
+This module adds `publish_posts`, `delete_posts`, `delete_others_posts`, `delete_published_posts` and `delete_private_posts` to the service role. The abilities here never delete an existing item for good. The capabilities themselves are wider than the abilities: WordPress also uses them for media and for every custom type with the `post` capability type, and its own REST API (`DELETE /wp/v2/posts/<id>?force=true`) deletes for good with them. Keep the credentials of the service user as safe as those of an editor. A custom type with its own capabilities is not covered until the site grants them.
+
 ## Errors
 
 | Code | Status | Meaning |

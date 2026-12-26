@@ -46,9 +46,8 @@ final class WPCMCP_Page_Support {
 	public static function validate_template( $template ) {
 		$template = sanitize_text_field( (string) $template );
 		if ( '' === $template || 'default' === $template ) { return true; }
-		$templates = wp_get_theme()->get_page_templates();
-		if ( function_exists( 'get_page_templates' ) ) { $templates = array_merge( $templates, get_page_templates() ); }
-		if ( ! in_array( $template, array_values( $templates ), true ) ) {
+		// File => name. The function of the same name in wp-admin returns name => file and is not loaded in REST requests.
+		if ( ! array_key_exists( $template, wp_get_theme()->get_page_templates() ) ) {
 			return new WP_Error( 'wpcmcp_invalid_template', __( 'The requested page template is not available on this site.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
 		return true;
