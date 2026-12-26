@@ -23,13 +23,70 @@ if ( ! function_exists( 'wp_remote_get' ) ) {
 		return array( 'response' => array( 'code' => 200 ), 'headers' => array( 'content-type' => 'application/json' ), 'body' => '{}' );
 	}
 }
+/** Named locks, and the one query shape that the cleanups use. */
 class WPT_O02_WPDB {
 	public $options = 'wp_options';
+	public $locks = array();
+	public $refuse_locks = false;
+	public $before_lock = null;
 	public function esc_like( $value ) { return addcslashes( $value, '_%\\' ); }
-	public function prepare( $query, ...$args ) { return $query; }
-	public function get_col( $query ) {
-		return array_values( array_filter( array_keys( $GLOBALS['wps']['options'] ), static function ( $name ) { return 0 === strpos( $name, WPCMCP_OAuth_Resource::TOKEN_OPTION_PREFIX ); } ) );
+	public function prepare( $query, ...$args ) {
+		return vsprintf( str_replace( '%s', "'%s'", $query ), $args );
 	}
+	public function get_var( $query ) {
+		if ( preg_match( "/GET_LOCK\( '([^']+)'/", $query, $m ) ) {
+			if ( $this->before_lock ) { // What another request does just before this one gets the lock.
+				$other = $this->before_lock;
+				$this->before_lock = null;
+				$other();
+			}
+			if ( $this->refuse_locks || isset( $this->locks[ $m[1] ] ) || strlen( $m[1] ) > 64 ) { return '0'; }
+			$this->locks[ $m[1] ] = true;
+			return '1';
+		}
+		if ( preg_match( "/RELEASE_LOCK\( '([^']+)'/", $query, $m ) ) { unset( $this->locks[ $m[1] ] ); return '1'; }
+		return null;
+	}
+	public function get_col( $query ) {
+		preg_match( "/LIKE '([^']*)%'/", $query, $like );
+		preg_match( "/option_name > '([^']*)'/", $query, $after );
+		preg_match( '/LIMIT (\d+)/', $query, $limit );
+		$prefix = isset( $like[1] ) ? stripslashes( $like[1] ) : '';
+		$names  = array_values( array_filter( array_keys( $GLOBALS['wps']['options'] ), static function ( $name ) use ( $prefix, $after ) {
+			return 0 === strpos( $name, $prefix ) && ( ! isset( $after[1] ) || strcmp( $name, $after[1] ) > 0 );
+		} ) );
+		if ( isset( $after[1] ) ) { sort( $names, SORT_STRING ); }
+		return array_slice( $names, 0, isset( $limit[1] ) ? (int) $limit[1] : null );
+	}
+}
+$GLOBALS['wpdb'] = new WPT_O02_WPDB();
+
+$o02_phase = isset( $argv[1] ) ? (string) $argv[1] : '';
+if ( ! function_exists( 'is_user_logged_in' ) ) { function is_user_logged_in() { return ! empty( $GLOBALS['wps']['user'] ); } }
+if ( ! function_exists( 'wp_create_nonce' ) ) { function wp_create_nonce( $action = -1 ) { return 'valid-oauth-consent'; } }
+if ( ! function_exists( 'wp_http_validate_url' ) ) { function wp_http_validate_url( $url ) { return $url; } }
+if ( ! function_exists( 'wp_login_url' ) ) { function wp_login_url( $target = '' ) { return 'https://example.test/wp-login.php?redirect_to=' . rawurlencode( $target ); } }
+if ( ! function_exists( 'wp_safe_redirect' ) ) { function wp_safe_redirect( $url ) { echo 'LOGIN ' . $url; return true; } }
+if ( 'plain-permalinks' === $o02_phase || 'plain-login' === $o02_phase ) {
+	function rest_url( $path = '' ) { return 'https://example.test/index.php?rest_route=/' . $path; }
+} elseif ( ! function_exists( 'rest_url' ) ) {
+	function rest_url( $path = '' ) { return 'https://example.test/wp-json/' . $path; }
+}
+if ( ! function_exists( 'esc_attr' ) ) { function esc_attr( $text ) { return htmlspecialchars( (string) $text, ENT_QUOTES ); } }
+if ( ! function_exists( 'esc_url' ) ) { function esc_url( $url ) { return htmlspecialchars( (string) $url, ENT_QUOTES ); } }
+// Enough of cURL for the address check to get as far as the addresses.
+if ( ! function_exists( 'curl_init' ) ) { function curl_init() { return null; } }
+if ( ! function_exists( 'curl_exec' ) ) { function curl_exec( $handle ) { return false; } }
+foreach ( array( 'CURLOPT_PROXY' => 10004, 'CURLOPT_FOLLOWLOCATION' => 52, 'CURLOPT_RESOLVE' => 10203 ) as $name => $value ) {
+	if ( ! defined( $name ) ) { define( $name, $value ); }
+}
+class WPT_O02_Request {
+	public $query = array(), $form = array(), $json = null;
+	public function get_params() { return array_merge( $this->query, $this->form, (array) $this->json ); }
+	public function get_body_params() { return $this->form; }
+	public function get_json_params() { return $this->json; }
+	public function get_header( $name ) { return null === $this->json ? 'application/x-www-form-urlencoded' : 'application/json'; }
+	public function get_body() { return http_build_query( $this->form ); }
 }
 
 load_module( 'oauth-resource' );
@@ -52,6 +109,31 @@ $GLOBALS['wps']['options'][ WPCMCP_OAuth_Server::CLIENTS_OPTION ] = array(
 		'scopes'        => array( 'read', 'write', 'danger' ),
 	),
 );
+
+if ( '' !== $o02_phase ) {
+	$params = o02_authorization_params();
+	$route  = 'other-route' === $o02_phase || 'plain-permalinks' === $o02_phase ? '/wp/v2/posts' : '/wp-control-mcp/v1/oauth/authorize';
+	$_GET   = $params;
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['QUERY_STRING']   = http_build_query( $params );
+	$_SERVER['REQUEST_URI']    = false !== strpos( $o02_phase, 'plain' ) ? '/index.php?rest_route=' . rawurlencode( $route ) . '&' . http_build_query( $params ) : parse_url( rest_url( ltrim( $route, '/' ) ), PHP_URL_PATH ) . '?' . http_build_query( $params );
+	if ( false !== strpos( $o02_phase, 'login' ) ) {
+		$GLOBALS['wps']['user'] = 0;
+	}
+	if ( 'login-fetch' === $o02_phase ) {
+		$_GET['client_id'] = 'https://public.example/client.json';
+		WPCMCP_OAuth_Server::$lookup = static function () { echo 'LOOKUP '; return array(); };
+	}
+	WPCMCP_OAuth_Server::maybe_serve_request( (object) array( 'query_vars' => array( 'rest_route' => $route ) ) );
+	echo '#CONTINUED';
+	exit;
+}
+function o02_phase( $name ) {
+	$process = proc_open( array( PHP_BINARY, __FILE__, $name ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes );
+	$text    = stream_get_contents( $pipes[1] );
+	proc_close( $process );
+	return $text;
+}
 
 $metadata_document = WPCMCP_OAuth_Server::metadata_document();
 check( 'authorization metadata advertises code, refresh, PKCE S256 and the same-site issuer', home_url( '/' ) === ( $metadata_document['issuer'] ?? null ) && array( 'code' ) === ( $metadata_document['response_types_supported'] ?? null ) && array( 'authorization_code', 'refresh_token' ) === ( $metadata_document['grant_types_supported'] ?? null ) && array( 'S256' ) === ( $metadata_document['code_challenge_methods_supported'] ?? null ) );
@@ -215,10 +297,151 @@ $expired_access = WPCMCP_OAuth_Resource::issue_token( 7, 'cleanup-client', array
 $expired_access_hash = hash( 'sha256', $expired_access['access_token'] );
 $expired_access_option = WPCMCP_OAuth_Resource::TOKEN_OPTION_PREFIX . $expired_access_hash;
 $GLOBALS['wps']['options'][ $expired_access_option ]['expires_at'] = time() - 1;
-$GLOBALS['wpdb'] = new WPT_O02_WPDB();
 $cleaned = WPCMCP_OAuth_Resource::cleanup_expired_tokens();
 check( 'expired non-autoloaded OAuth resource token options are cleaned up', $cleaned >= 1 && false === get_option( $expired_access_option, false ) );
-unset( $GLOBALS['wpdb'] );
+
+// ---- Review: the browser page.
+$page = o02_phase( 'page' );
+check( 'the consent page is shown and WordPress does not add a REST answer to it', false !== strpos( $page, 'O02 Acceptance Client' ) && false === strpos( $page, '#CONTINUED' ), substr( $page, -200 ) );
+check( 'the consent page names the host that gets the code', false !== strpos( $page, 'client.example' ), $page );
+check( 'another route is left alone', '#CONTINUED' === o02_phase( 'other-route' ) );
+check( 'with plain permalinks another route is left alone', '#CONTINUED' === o02_phase( 'plain-permalinks' ) );
+$login = o02_phase( 'plain-login' );
+$target = array();
+parse_str( (string) parse_url( substr( $login, 6 ), PHP_URL_QUERY ), $target );
+$target = $target['redirect_to'] ?? '';
+check( 'the sign-in returns to a complete request, also with plain permalinks', 0 === strpos( $login, 'LOGIN ' ) && 1 === substr_count( $target, '?' ) && 1 === substr_count( $target, 'rest_route=' ) && false !== strpos( $target, 'code_challenge=' ), $login );
+$login = o02_phase( 'login-fetch' );
+check( 'a visitor who is not signed in cannot make the site fetch an address', 0 === strpos( $login, 'LOGIN ' ), $login );
+$policy = new ReflectionMethod( 'WPCMCP_OAuth_Server', 'content_security_policy' );
+if ( PHP_VERSION_ID < 80100 ) { $policy->setAccessible( true ); }
+check( 'the browser may follow the redirect after the consent form', false !== strpos( $policy->invoke( null, 'https://client.example/oauth/callback' ), "form-action 'self' https://client.example;" ) && false !== strpos( $policy->invoke( null, 'http://127.0.0.1:5000/cb' ), "form-action 'self' http://127.0.0.1:5000;" ) && false !== strpos( $policy->invoke( null, '' ), "form-action 'self';" ) );
+check( 'the page still cannot be framed', false !== strpos( $policy->invoke( null, 'https://client.example/cb' ), "frame-ancestors 'none'" ) );
+
+// A registered client may have several redirect hosts: the page must show the one that is used.
+$two_hosts = o02_authorization_params();
+WPCMCP_OAuth_Server::save_admin_client( 'o02-two-hosts', 'Two Hosts', array( 'https://trusted.example/cb', 'https://other.example/cb' ), array( 'read' ) );
+$two_hosts = array_merge( $two_hosts, array( 'client_id' => 'o02-two-hosts', 'scope' => 'read', 'redirect_uri' => 'https://other.example/cb' ) );
+$render = new ReflectionMethod( 'WPCMCP_OAuth_Server', 'render_consent_page' );
+if ( PHP_VERSION_ID < 80100 ) { $render->setAccessible( true ); }
+ob_start();
+@$render->invoke( null, WPCMCP_OAuth_Server::validate_authorization_request( $two_hosts ) );
+$html = ob_get_clean();
+check( 'the page shows the redirect host that is used, not the first one', false !== strpos( $html, '<strong>other.example</strong>' ) && false === strpos( $html, 'trusted.example' ), $html );
+
+// ---- Review: redirect addresses.
+WPCMCP_OAuth_Server::save_admin_client( 'o02-localhost', 'Local', array( 'http://localhost/callback' ), array( 'read' ) );
+$local = array_merge( o02_authorization_params(), array( 'client_id' => 'o02-localhost', 'scope' => 'read' ) );
+foreach ( array(
+	'http://localhost:53000/callback'      => true,
+	'http://127.0.0.1:53000/callback'      => false,
+	'http://localhost:53000/callback?'     => false,
+	'http://localhost:53000/callback?x=1'  => false,
+	'http://localhost.evil.example/callback' => false,
+	'http://localhost:1@evil.example/callback' => false,
+	'https://localhost:53000/callback'     => false,
+) as $uri => $allowed ) {
+	$result = WPCMCP_OAuth_Server::validate_authorization_request( array_merge( $local, array( 'redirect_uri' => $uri ) ) );
+	check( 'redirect ' . $uri . ( $allowed ? ' is accepted' : ' is refused' ), $allowed === is_array( $result ), $result );
+}
+
+// ---- Review: metadata documents. The addresses are really checked now.
+$GLOBALS['oauth_http_requests'] = array();
+WPCMCP_OAuth_Server::$lookup = static function ( $host, $type ) {
+	$ips = array( 'public.example' => '93.184.216.34', 'private.example' => '10.0.0.5' );
+	return DNS_A === $type && isset( $ips[ $host ] ) ? array( array( 'ip' => $ips[ $host ] ) ) : array();
+};
+WPCMCP_OAuth_Server::resolve_client( 'https://private.example/client.json' );
+WPCMCP_OAuth_Server::resolve_client( 'https://127.0.0.1/client.json' );
+check( 'a name that points to a private address is not fetched', array() === $GLOBALS['oauth_http_requests'], $GLOBALS['oauth_http_requests'] );
+WPCMCP_OAuth_Server::resolve_client( 'https://public.example/client.json' );
+check( 'a public address is fetched', array( 'https://public.example/client.json' ) === $GLOBALS['oauth_http_requests'], $GLOBALS['oauth_http_requests'] );
+$document = array(
+	'client_id'     => 'https://public.example/client.json',
+	'client_name'   => 'Desktop app',
+	'redirect_uris' => array( 'myapp://callback', 'https://public.example/cb' ),
+	'grant_types'   => array( 'authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:jwt-bearer' ),
+);
+$normalize = new ReflectionMethod( 'WPCMCP_OAuth_Server', 'normalize_client_metadata' );
+if ( PHP_VERSION_ID < 80100 ) { $normalize->setAccessible( true ); }
+$result = $normalize->invoke( null, $document, 'https://public.example/client.json' );
+check( 'an unsupported redirect or grant in a document is left out, not a reason to refuse the client', is_array( $result ) && array( 'https://public.example/cb' ) === $result['redirect_uris'] && array( 'authorization_code', 'refresh_token' ) === $result['grant_types'], $result );
+$document['redirect_uris'] = array( 'myapp://callback' );
+check( 'a document without any supported redirect is refused', is_wp_error( $normalize->invoke( null, $document, 'https://public.example/client.json' ) ) );
+
+// ---- Review: two requests at the same time.
+$db = $GLOBALS['wpdb'];
+$refresh = static function ( $token, $extra = array() ) use ( $client_id, $mcp ) {
+	return WPCMCP_OAuth_Server::token( array_merge( array( 'grant_type' => 'refresh_token', 'client_id' => $client_id, 'refresh_token' => $token, 'resource' => $mcp ), $extra ) );
+};
+$alive = static function ( $tokens ) {
+	return is_array( $tokens ) && false !== get_option( WPCMCP_OAuth_Resource::TOKEN_OPTION_PREFIX . hash( 'sha256', $tokens['access_token'] ), false );
+};
+$code  = o02_issue_code();
+$other = null;
+$db->before_lock = static function () use ( $code, &$other ) { $other = o02_token_from_code( $code ); };
+$mine  = o02_token_from_code( $code );
+check( 'a code redeemed by another request in the meantime gives no second token', is_array( $other ) && is_wp_error( $mine ) && ! $alive( $other ), array( $other, $mine ) );
+$first = o02_token_from_code( o02_issue_code() );
+$other = null;
+$db->before_lock = static function () use ( $refresh, $first, &$other ) { $other = $refresh( $first['refresh_token'] ); };
+$mine  = $refresh( $first['refresh_token'] );
+check( 'a refresh token used by another request in the meantime revokes the family', is_array( $other ) && is_wp_error( $mine ) && ! $alive( $other ) && is_wp_error( $refresh( $other['refresh_token'] ) ), array( $other, $mine ) );
+$code = o02_issue_code();
+$db->refuse_locks = true;
+$busy = o02_token_from_code( $code );
+$db->refuse_locks = false;
+check( 'without the database lock no token is issued, and the code stays valid', is_wp_error( $busy ) && 503 === err( $busy, 'status' ) && is_array( o02_token_from_code( $code ) ), $busy );
+$held = o02_token_from_code( o02_issue_code() );
+$db->refuse_locks = true;
+$result = WPCMCP_OAuth_Server::revoke( array( 'token' => $held['refresh_token'] ) );
+$db->refuse_locks = false;
+check( 'a revocation that could not be done is not reported as done', is_wp_error( $result ) && 503 === err( $result, 'status' ), $result );
+check( 'a revoked refresh token ends the whole connection', array() === WPCMCP_OAuth_Server::revoke( array( 'token' => $held['refresh_token'] ) ) && ! $alive( $held ) && is_wp_error( $refresh( $held['refresh_token'] ) ) );
+
+// ---- Review: refresh tokens.
+$tokens = o02_token_from_code( o02_issue_code() );
+$narrow = $refresh( $tokens['refresh_token'], array( 'scope' => 'read' ) );
+$wide   = is_array( $narrow ) ? $refresh( $narrow['refresh_token'] ) : $narrow;
+check( 'a narrower access token does not narrow the connection', is_array( $narrow ) && 'read' === $narrow['scope'] && is_array( $wide ) && 'read write' === $wide['scope'], $wide );
+check( 'a refresh cannot add a scope', is_wp_error( $refresh( $wide['refresh_token'] ?? '', array( 'scope' => 'read write danger' ) ) ) );
+$last = $wide;
+for ( $i = 0; $i < 1005 && is_array( $last ); $i++ ) {
+	foreach ( array_keys( $GLOBALS['wps']['options'] ) as $name ) { // An hour passes between two rotations.
+		if ( 0 === strpos( $name, WPCMCP_OAuth_Server::FAMILY_PREFIX ) && ! empty( $GLOBALS['wps']['options'][ $name ]['access_hashes'] ) ) {
+			$GLOBALS['wps']['options'][ $name ]['access_hashes'] = array_fill_keys( array_keys( $GLOBALS['wps']['options'][ $name ]['access_hashes'] ), time() - 1 );
+		}
+	}
+	$last = $refresh( $last['refresh_token'] );
+}
+check( 'a connection does not end after a thousand rotations', is_array( $last ), array( $i, $last ) );
+
+// ---- Review: the endpoints read the body only.
+$request = new WPT_O02_Request();
+$request->query = array( 'grant_type' => 'refresh_token', 'client_id' => $client_id, 'refresh_token' => is_array( $last ) ? $last['refresh_token'] : '', 'resource' => $mcp );
+$result = WPCMCP_OAuth_Server::token( $request );
+check( 'a token request with its secrets in the URL is refused', is_wp_error( $result ) && 'unsupported_grant_type' === code( $result ), $result );
+$request->form  = $request->query;
+$request->query = array();
+check( 'the same request as a form works', is_array( $last ) && is_array( WPCMCP_OAuth_Server::token( $request ) ) );
+
+// ---- Review: clients and cleanup.
+$tokens = o02_token_from_code( o02_issue_code() );
+$removed = is_callable( array( 'WPCMCP_OAuth_Server', 'remove_client' ) ) ? WPCMCP_OAuth_Server::remove_client( $client_id ) : null;
+check( 'removing a client ends its connections', true === $removed && ! $alive( $tokens ) && is_wp_error( $refresh( $tokens['refresh_token'] ) ) && is_wp_error( WPCMCP_OAuth_Server::resolve_client( $client_id ) ), $removed );
+$GLOBALS['wps']['options'][ WPCMCP_OAuth_Server::DYNAMIC_OPTION ] = '1';
+for ( $i = 0; $i < 150; $i++ ) {
+	$dynamic = WPCMCP_OAuth_Server::register_dynamic_client( array( 'client_name' => 'D', 'redirect_uris' => array( 'https://d.example/cb' ), 'token_endpoint_auth_method' => 'none' ) );
+}
+check( 'the number of dynamic clients is limited', is_wp_error( $dynamic ) && count( get_option( WPCMCP_OAuth_Server::CLIENTS_OPTION ) ) < 120 && true === WPCMCP_OAuth_Server::save_admin_client( 'o02-admin-after', 'Admin', array( 'https://a.example/cb' ), array( 'read' ) ), $dynamic );
+unset( $GLOBALS['wps']['options'][ WPCMCP_OAuth_Server::DYNAMIC_OPTION ] );
+for ( $i = 0; $i < 700; $i++ ) {
+	$GLOBALS['wps']['options'][ WPCMCP_OAuth_Server::REFRESH_PREFIX . sprintf( '%064x', $i ) ] = array( 'expires_at' => time() + ( $i < 650 ? 1000 : -1 ) );
+	$GLOBALS['wps']['options'][ WPCMCP_OAuth_Resource::TOKEN_OPTION_PREFIX . sprintf( '%064x', $i ) ] = array( 'expires_at' => time() + ( $i < 650 ? 1000 : -1 ) );
+}
+WPCMCP_OAuth_Server::cleanup_expired();
+check( 'the cleanup reaches expired records behind many valid ones', false === get_option( WPCMCP_OAuth_Server::REFRESH_PREFIX . sprintf( '%064x', 699 ), false ) && false !== get_option( WPCMCP_OAuth_Server::REFRESH_PREFIX . sprintf( '%064x', 5 ), false ) );
+check( 'so does the cleanup of access tokens', false === get_option( WPCMCP_OAuth_Resource::TOKEN_OPTION_PREFIX . sprintf( '%064x', 699 ), false ) && false !== get_option( WPCMCP_OAuth_Resource::TOKEN_OPTION_PREFIX . sprintf( '%064x', 5 ), false ) );
 
 $_SERVER['REMOTE_ADDR'] = '203.0.113.91';
 for ( $attempt = 0; $attempt < 20; $attempt++ ) {
