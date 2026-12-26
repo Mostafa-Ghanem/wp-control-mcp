@@ -91,6 +91,10 @@ if ( ! function_exists( 'add_submenu_page' ) ) {
 	function add_submenu_page( $parent, $page_title, $menu_title, $capability, $slug, $callback = '' ) { return $slug; }
 }
 
+if ( ! function_exists( 'wp_set_current_user' ) ) {
+	function wp_set_current_user( $id, $name = '' ) { $GLOBALS['wps']['user'] = (int) $id; return wp_get_current_user(); }
+}
+
 function x02_set_user( $id = 7, $roles = array( 'administrator' ), $caps = array( 'manage_options', 'wpcmcp_execute_code' ), $direct = null ) {
 	$GLOBALS['wps']['user']    = $id;
 	$GLOBALS['wps']['caps']    = null;
@@ -205,7 +209,7 @@ load_module( 'code-php' );
 manifest_check( 'code-php' );
 
 if ( 'child' === $x02_phase ) {
-	if ( in_array( $x02_result_path, array( 'exit', 'fatal', 'loop' ), true ) ) {
+	if ( in_array( $x02_result_path, array( 'exit', 'fatal', 'loop', 'exit-large', 'exit-user' ), true ) ) {
 		$mode = $x02_result_path;
 		$path = isset( $argv[3] ) ? (string) $argv[3] : '';
 		x02_open_window();
@@ -214,12 +218,16 @@ if ( 'child' === $x02_phase ) {
 			static function () use ( $path ) {
 				register_shutdown_function(
 					static function () use ( $path ) {
-						file_put_contents( $path, wp_json_encode( array( 'audits' => audits(), 'active' => get_option( WPCMCP_Code_Gate::OPT_ACTIVE, null ) ) ) );
+						file_put_contents( $path, wp_json_encode( array( 'audits' => audits(), 'active' => get_option( WPCMCP_Code_Gate::OPT_ACTIVE, null ), 'log' => (string) file_get_contents( WPCMCP_CODE_LOG ) ) ) );
 					}
 				);
 			}
 		);
-		$code = 'exit' === $mode ? 'echo "before-exit"; exit;' : ( 'fatal' === $mode ? 'trigger_error("fatal detail", E_USER_ERROR);' : 'while ( true ) { }' );
+		$codes = array(
+			'exit-large' => 'echo DB_PASSWORD, str_repeat( "x", 70000 ); exit;',
+			'exit-user'  => 'wp_set_current_user( 99 ); exit;',
+		);
+		$code = isset( $codes[ $mode ] ) ? $codes[ $mode ] : ( 'exit' === $mode ? 'echo "before-exit"; exit;' : ( 'fatal' === $mode ? 'trigger_error("fatal detail", E_USER_ERROR);' : 'while ( true ) { }' ) );
 		x02_direct_call( x02_input( $code ) );
 		exit( 3 );
 	}
@@ -364,4 +372,58 @@ $loop_statuses = is_array( $loop['data'] ) && isset( $loop['data']['audits'] ) ?
 check( 'time limit stops an endless loop and the shutdown handler records it', in_array( 'failed', $loop_statuses, true ) && is_array( $loop['data'] ) && array_key_exists( 'active', $loop['data'] ) && null === $loop['data']['active'], array( 'exit' => $loop['exit'], 'statuses' => $loop_statuses, 'active' => $loop['data']['active'] ?? 'missing', 'last_error' => isset( $loop['data']['audits'] ) ? end( $loop['data']['audits'] )['error'] : null, 'text' => $loop['text'] ) );
 
 check( 'service role is not granted code execution by module registration', ! in_array( 'wpcmcp_execute_code', WPCMCP_Module_Registry::service_caps(), true ) );
+
+/* Review: the record of a call that ends the request, secrets at the cut, and code that runs after the snippet. */
+function x02_last_event( $entries ) {
+	$out = array();
+	foreach ( (array) $entries as $entry ) { if ( isset( $entry['event'] ) && 'finished' === $entry['event'] ) { $out = $entry; } }
+	return $out;
+}
+function x02_log_events( $child ) {
+	return array_map( static function ( $line ) { return json_decode( $line, true ); }, array_filter( explode( "\n", (string) ( $child['data']['log'] ?? '' ) ) ) );
+}
+$x02_last = x02_last_event( $exit_audits );
+check( 'the audit entry after exit holds the run ID, code, user, exit state, and output, like any finished call', 'exited' === ( $x02_last['exit_state'] ?? '' ) && 'before-exit' === ( $x02_last['output'] ?? '' ) && 'echo "before-exit"; exit;' === ( $x02_last['code'] ?? '' ) && 'php' === ( $x02_last['kind'] ?? '' ) && '192.0.2.8' === ( $x02_last['ip'] ?? '' ) && ! empty( $x02_last['run_id'] ), $x02_last );
+$x02_log = x02_last_event( x02_log_events( $exit ) );
+check( 'the end after exit is also in the log file outside the web root', 'exited' === ( $x02_log['exit_state'] ?? '' ) && ( $x02_last['run_id'] ?? 1 ) === ( $x02_log['run_id'] ?? 2 ), $x02_log );
+$x02_last = x02_last_event( $fatal['data']['audits'] ?? array() );
+check( 'a fatal error is recorded with its message', 'fatal' === ( $x02_last['exit_state'] ?? '' ) && false !== strpos( $x02_last['fatal_message'] ?? '', 'fatal detail' ), $x02_last );
+$x02_large = x02_child( 'exit-large' );
+$x02_last  = x02_last_event( $x02_large['data']['audits'] ?? array() );
+check( 'output before exit is masked, cut to 64 KB, and says so', strlen( $x02_last['output'] ?? '' ) > 60000 && strlen( $x02_last['output'] ) <= 65536 && 0 === strpos( $x02_last['output'], '[REDACTED]xxx' ) && false !== strpos( $x02_last['output'], '[output truncated]' ), array( strlen( $x02_last['output'] ?? '' ), substr( $x02_last['output'] ?? '', 0, 40 ) ) );
+$x02_user = x02_child( 'exit-user' );
+$x02_last = x02_last_event( $x02_user['data']['audits'] ?? array() );
+check( 'the end is recorded for the administrator who sent the code, also when the snippet switches the user and exits', 7 === ( $x02_last['user_id'] ?? 0 ) && 7 === ( $x02_last['actor_user_id'] ?? 0 ), $x02_last );
+
+$x02_switched = call( 'code-run-php', x02_input( 'wp_set_current_user( 99 ); return get_current_user_id();' ) );
+$x02_logs = x02_code_logs();
+check( 'a snippet that switches the user does not change who is logged, or who the request goes on as', is_array( $x02_switched ) && 99 === $x02_switched['return_value'] && 7 === get_current_user_id() && 7 === end( $x02_logs )['user_id'], array( get_current_user_id(), end( $x02_logs ) ) );
+$GLOBALS['wps']['user'] = 7;
+
+$x02_bad = array();
+foreach ( array( 65536 - 12, 65536 - 19 - 12, 65536 - 19 - 5 ) as $before ) {
+	$result = call( 'code-run-php', x02_input( 'echo str_repeat( "-", ' . $before . ' ), DB_PASSWORD, str_repeat( "-", 90000 );' ) );
+	if ( ! is_array( $result ) || false !== strpos( $result['output'], 'x02' ) || true !== $result['output_truncated'] || strlen( $result['output'] ) > 65536 ) { $x02_bad[ $before ] = is_array( $result ) ? substr( $result['output'], -60 ) : $result; }
+}
+$result = call( 'code-run-php', x02_input( 'echo str_repeat( DB_PASSWORD . " ", 9000 );' ) );
+if ( ! is_array( $result ) || false !== strpos( $result['output'], 'x02' ) ) { $x02_bad['many'] = is_array( $result ) ? substr( $result['output'], -60 ) : $result; }
+check( 'the cut does not leave the first part of a secret unmasked', array() === $x02_bad, $x02_bad );
+
+$x02_object = 'return new class implements JsonSerializable { #[ReturnTypeWillChange]
+public function jsonSerialize() { echo "from-json"; %s return array( "ok" => 1 ); } public function __destruct() { echo "from-destruct"; } };';
+ob_start();
+try { $result = call( 'code-run-php', x02_input( sprintf( $x02_object, '' ) ) ); } catch ( Throwable $e ) { $result = get_class( $e ); }
+$x02_leak = ob_get_clean();
+check( 'code of the returned object runs while the output is captured', is_array( $result ) && array( 'ok' => 1 ) === $result['return_value'] && 'from-jsonfrom-destruct' === $result['output'] && '' === $x02_leak, array( $result, $x02_leak ) );
+ob_start();
+try { $result = call( 'code-run-php', x02_input( sprintf( $x02_object, 'throw new RuntimeException( "private detail" );' ) ) ); } catch ( Throwable $e ) { $result = get_class( $e ); }
+ob_end_clean();
+check( 'an exception of the returned object is caught like one of the snippet', is_array( $result ) && 'failed' === $result['exit_state'] && 'wpcmcp_php_exception' === $result['error_code'] && false === $result['return_value_available'], $result );
+
+$result = call( 'code-run-php', x02_input( 'return str_repeat( "y", 70000 );' ) );
+check( 'a return value over 64 KB is left out and says so', is_array( $result ) && 'success' === $result['exit_state'] && null === $result['return_value'] && false === $result['return_value_available'] && true === ( $result['return_value_too_large'] ?? null ), is_array( $result ) ? array_diff_key( $result, array( 'return_value' => 1 ) ) : $result );
+
+$result = call( 'code-run-php', x02_input( '$f = "phpinfo"; $f(); $x = `ls`; wp_create_user( 1, 2 ); $wpdb->delete( "t", array() ); exit;', array( 'dry_run' => true ) ) );
+check( 'the risk list names exit, backticks, variable functions, new users, and database deletes', is_array( $result ) && array() === array_diff( array( 'exit', 'shell_exec', 'variable function call', 'wp_create_user', 'delete' ), $result['risky_calls'] ), $result );
+
 finish();
