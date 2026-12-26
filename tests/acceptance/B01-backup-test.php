@@ -109,8 +109,9 @@ class B01_Fake_WPDB {
 	public function get_col( $query ) {
 		$this->queries[] = $query;
 		if ( preg_match( "/^SHOW TABLES LIKE '(.+)'$/", $query, $m ) ) {
-			$prefix = str_replace( array( '\\_', '\\%', '\\\\' ), array( '_', '%', '\\' ), rtrim( $m[1], '%' ) );
-			$out = array();
+			$like   = stripslashes( $m[1] );
+			$prefix = strtr( rtrim( $like, '%' ), array( '\\\\' => '\\', '\\_' => '_', '\\%' => '%' ) );
+			$out    = array();
 			foreach ( array_keys( $this->tables ) as $name ) {
 				if ( 0 === strpos( $name, $prefix ) ) {
 					$out[] = $name;
@@ -145,8 +146,9 @@ class B01_Fake_WPDB {
 	public function get_results( $query, $output = 'OBJECT' ) {
 		$this->queries[] = $query;
 		if ( preg_match( "/^SHOW TABLE STATUS LIKE '(.+)'$/", $query, $m ) ) {
-			$prefix = str_replace( array( '\\_', '\\%', '\\\\' ), array( '_', '%', '\\' ), rtrim( $m[1], '%' ) );
-			$out = array();
+			$like   = stripslashes( $m[1] );
+			$prefix = strtr( rtrim( $like, '%' ), array( '\\\\' => '\\', '\\_' => '_', '\\%' => '%' ) );
+			$out    = array();
 			foreach ( $this->tables as $name => $t ) {
 				if ( 0 === strpos( $name, $prefix ) ) {
 					$out[] = array(
