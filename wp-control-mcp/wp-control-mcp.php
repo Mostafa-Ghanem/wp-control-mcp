@@ -32,6 +32,8 @@ require_once WPCMCP_DIR.'includes/class-wpcmcp-media-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-page-lifecycle-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-redirect-support.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-redirect-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-user-enum-guard.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-user-enum-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-seo-abilities.php';WPCMCP_SEO_Abilities::boot();
 require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin.php';

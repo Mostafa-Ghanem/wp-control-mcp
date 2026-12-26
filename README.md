@@ -62,3 +62,16 @@ Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file an
 - `grenada-wp-control/redirect-create` — creates a redirect rule with `confirm=true` (or `dry_run=true`), optional `expected_state_hash` concurrency guard, duplicate and loop/cycle prevention, private checkpoint (`wpcmcp_redir_cp`), post-create verification, and audit log entry.
 
 Requires `manage_options` and an active Redirection plugin. Redirection's REST API is documented as unstable and redirect items do not expose `modified_gmt`, so `state_hash` / `expected_state_hash` is used instead.
+
+## Phase 7 — Restrict user enumeration
+
+`grenada-wp-control/security-restrict-user-enumeration` (requires `wpcmcp_manage_security`). Off until enabled.
+
+1. Call with `dry_run=true` to read the current state and `modified_gmt`.
+2. Call with `confirm=true` and `expected_modified_gmt` to enable. Pass `enabled=false` as well to undo.
+
+While enabled, anonymous requests to `/wp/v2/users` and everything below it return 401, and the core users sitemap returns 404. Logged-in requests are untouched, so the block editor keeps working. Anonymous `_embed` requests no longer include post author details. Each change is checkpointed, verified, rolled back on failure, and audited.
+
+Not covered: author archives (`/?author=N`), oEmbed author names, and the author sitemaps of Yoast or Rank Math. Protection stops if this plugin is deactivated.
+
+Tests: `php tests/user-enum-test.php` and `bash tests/verify.sh`.

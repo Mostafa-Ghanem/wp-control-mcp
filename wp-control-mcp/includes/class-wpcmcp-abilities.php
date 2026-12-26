@@ -18,6 +18,7 @@ final class WPCMCP_Abilities {
 			...WPCMCP_SEO_Abilities::tool_names(),
 			'grenada-wp-control/media-list-missing-alt','grenada-wp-control/media-update-alt','grenada-wp-control/wordpress-trash-page','grenada-wp-control/wordpress-restore-page',
 			'grenada-wp-control/redirect-list','grenada-wp-control/redirect-create',
+			WPCMCP_User_Enum_Abilities::NAME,
 		);
 	}
 
@@ -72,6 +73,7 @@ self::register('grenada-wp-control/security-check-debug-exposure','Check Debug E
 self::register('grenada-wp-control/security-check-file-permissions','Check WordPress File Permissions','Return normalized permission modes and world-writable flags for WordPress root, content, and wp-config without exposing absolute paths.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::file_permissions_schema(),array('WPCMCP_Diagnostic_Abilities','security_check_file_permissions'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
 		self::register('grenada-wp-control/redirect-list','List Redirects','List redirects managed by the Redirection plugin via its internal REST API, with pagination, filters, and a state hash.',WPCMCP_Redirect_Support::list_input_schema(),WPCMCP_Redirect_Support::list_output_schema(),array('WPCMCP_Redirect_Abilities','list_redirects'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),'manage_options');
 		self::register('grenada-wp-control/redirect-create','Create Redirect','Create a redirect in the Redirection plugin with confirm=true, optional expected_state_hash, duplicate/loop prevention, checkpoint, verification, and audit logging.',WPCMCP_Redirect_Support::create_input_schema(),WPCMCP_Redirect_Support::create_output_schema(),array('WPCMCP_Redirect_Abilities','create_redirect'),array('readonly'=>false,'destructive'=>false,'idempotent'=>false),'manage_options');
+		self::register(WPCMCP_User_Enum_Abilities::NAME,'Restrict User Enumeration','Stop anonymous visitors listing users through /wp/v2/users and the core users sitemap. Logged-in users and the block editor are unaffected. Call with dry_run=true first to read modified_gmt.',WPCMCP_User_Enum_Abilities::input_schema(),WPCMCP_User_Enum_Abilities::output_schema(),array('WPCMCP_User_Enum_Abilities','restrict_user_enumeration'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_SECURITY);
 	}
 
 	private static function register($name,$label,$description,$input_schema,$output_schema,$callback,$annotations,$capability='edit_pages'){
