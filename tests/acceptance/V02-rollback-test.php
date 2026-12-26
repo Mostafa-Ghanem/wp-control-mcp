@@ -12,6 +12,7 @@ namespace Elementor\Core\Files\CSS {
 }
 namespace {
 	require __DIR__ . '/../lib/harness.php';
+	define( 'EMPTY_TRASH_DAYS', 30 );
 
 	function post_type_supports( $type, $feature ) {
 		$object = get_post_type_object( (string) $type );
@@ -34,6 +35,7 @@ namespace {
 		);
 	}
 	function get_date_from_gmt( $date ) { return (string) $date; }
+	function get_post_field( $field, $post_id ) { $post = get_post( $post_id ); return $post && isset( $post->$field ) ? $post->$field : ''; }
 	function wp_trash_post( $post_id ) { return wp_update_post( array( 'ID' => (int) $post_id, 'post_status' => 'trash' ), true ); }
 	function wp_untrash_post( $post_id ) { return wp_update_post( array( 'ID' => (int) $post_id, 'post_status' => 'draft' ), true ); }
 
@@ -182,6 +184,14 @@ namespace {
 	$page_undo_preview = v02_preview_checkpoint( v02_value( $page_restore, 'checkpoint_id', 0 ), 'page', 60 );
 	$page_undo = v02_checkpoint_call( v02_value( $page_restore, 'checkpoint_id', 0 ), 'page', 60, v02_value( $page_undo_preview, 'state_hash', '' ) );
 	check( 'the undo of a legacy content checkpoint restores the state before it', is_array( $page_undo ) && 'trash' === get_post( 60 )->post_status, $page_undo );
+
+	wps_post( 61, array( 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_title' => 'Image' ) );
+	update_post_meta( 61, '_wp_attachment_image_alt', 'Old alt' );
+	$media_checkpoint = WPCMCP_Content_Checkpoint::create( 'media', 61, 'media-update-alt', WPCMCP_Content_Checkpoint::media_state( 61 ) );
+	update_post_meta( 61, '_wp_attachment_image_alt', 'New alt' );
+	$media_preview = v02_preview_checkpoint( $media_checkpoint, 'media', 61 );
+	$media_restore = v02_checkpoint_call( $media_checkpoint, 'media', 61, v02_value( $media_preview, 'state_hash', '' ) );
+	check( 'a legacy media checkpoint restores attachment alt text', is_array( $media_restore ) && 'Old alt' === get_post_meta( 61, '_wp_attachment_image_alt', true ), $media_restore );
 
 	wps_post( 70, array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Elementor checkpoint' ) );
 	$checkpoint_doc = new V02_Document( 70, $old_elements );
