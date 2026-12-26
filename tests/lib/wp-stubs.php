@@ -8,6 +8,7 @@
 error_reporting( E_ALL );
 if ( ! defined( 'ABSPATH' ) ) { define( 'ABSPATH', __DIR__ . '/' ); }
 
+#[AllowDynamicProperties]
 final class WP_Post {
 	public $ID = 0; public $post_type = 'post'; public $post_status = 'draft'; public $post_title = ''; public $post_name = '';
 	public $post_content = ''; public $post_excerpt = ''; public $post_parent = 0; public $post_author = 1; public $post_password = '';
@@ -118,7 +119,7 @@ function wp_update_post( $p, $wp_error = false ) {
 	foreach ( wp_unslash( $p ) as $k => $v ) { $GLOBALS['wps']['posts'][ $p['ID'] ]->$k = $v; }
 	$GLOBALS['wps']['posts'][ $p['ID'] ]->post_modified_gmt = '2026-02-02 00:00:' . sprintf( '%02d', ++$GLOBALS['wps']['next_id'] % 60 ); return $p['ID'];
 }
-function wp_delete_post( $id, $force = false ) { $p = get_post( $id ); unset( $GLOBALS['wps']['posts'][ $id ], $GLOBALS['wps']['meta'][ $id ] ); return $p; }
+function wp_delete_post( $id, $force = false ) { $p = get_post( $id ); $c = $p && 'attachment' !== $p->post_type ? apply_filters( 'pre_delete_post', null, $p, $force ) : null; if ( null !== $c ) { return $c; } unset( $GLOBALS['wps']['posts'][ $id ], $GLOBALS['wps']['meta'][ $id ] ); return $p; }
 function metadata_exists( $t, $id, $k ) { return isset( $GLOBALS['wps']['meta'][ $id ][ $k ] ); }
 function get_post_meta( $id, $k = '', $single = false ) { return isset( $GLOBALS['wps']['meta'][ $id ][ $k ] ) ? $GLOBALS['wps']['meta'][ $id ][ $k ] : ( $single ? '' : array() ); }
 function update_post_meta( $id, $k, $v ) { $GLOBALS['wps']['meta'][ $id ][ $k ] = is_scalar( $v ) ? (string) wp_unslash( (string) $v ) : wp_unslash( $v ); return true; }
