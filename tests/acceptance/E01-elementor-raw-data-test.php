@@ -49,6 +49,24 @@ namespace {
 	$r = WPCMCP_Elementor_Write_Abilities::update_widget( array( 'dry_run' => true ) + $in );
 	check( 'dry_run reports the staged changes too', 'wpcmcp_elementor_staged_changes' === code( $r ), $r );
 	$doc->autosave = false;
+
+	// The real get_newer_autosave() sees only the current user's autosave, so $doc->autosave stays false for these.
+	function wp_get_post_revisions( $id, $args = array() ) {
+		// Core returns nothing when revisions are off, unless check_enabled is false. Autosaves exist either way.
+		if ( ! isset( $args['check_enabled'] ) || false !== $args['check_enabled'] ) { return array(); }
+		return array_filter( $GLOBALS['wps']['posts'], static function ( $p ) use ( $id, $args ) { return 'revision' === $p->post_type && $id === $p->post_parent && ( ! isset( $args['name'] ) || $args['name'] === $p->post_name ); } );
+	}
+	$page_time = get_post( 5 )->post_modified_gmt; $in['expected_modified_gmt'] = $page_time;
+	$autosave = array( 'post_type' => 'revision', 'post_status' => 'inherit', 'post_parent' => 5, 'post_author' => 9, 'post_name' => '5-autosave-v1' );
+	wps_post( 78, array( 'post_modified_gmt' => '2099-01-01 00:00:00' ) + $autosave ); $doc->saves = 0; $before = $doc->elements;
+	$r = WPCMCP_Elementor_Write_Abilities::update_widget( $in );
+	check( "another user's newer autosave is refused", 'wpcmcp_elementor_staged_changes' === code( $r ) && 409 === err( $r, 'status' ) && 0 === $doc->saves && $before === $doc->elements, $r );
+	$r = WPCMCP_Elementor_Write_Abilities::update_widget( array( 'dry_run' => true ) + $in );
+	check( "dry_run reports another user's autosave too", 'wpcmcp_elementor_staged_changes' === code( $r ), $r );
+	wps_post( 78, array( 'post_modified_gmt' => '2000-01-01 00:00:00' ) + $autosave );
+	wps_post( 79, array( 'post_modified_gmt' => '2099-01-01 00:00:00', 'post_name' => '5-revision-v1' ) + $autosave );
+	$r = WPCMCP_Elementor_Write_Abilities::update_widget( array( 'dry_run' => true ) + $in );
+	check( 'an older autosave or a normal revision does not block', ! is_wp_error( $r ) && 'validated' === $r['verification'], $r );
 	\Elementor\Plugin::$instance->documents->doc = null;
 	check( 'a missing document is still an error', is_wp_error( WPCMCP_Elementor_Support::get_raw_data( 5 ) ) );
 	finish();

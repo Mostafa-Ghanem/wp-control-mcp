@@ -30,24 +30,8 @@ final class WPCMCP_Elementor_Support {
 		return $document;
 	}
 
-	public static function execute_elementor_ability( $ability_name, $input ) {
-		if ( ! function_exists( 'wp_get_ability' ) ) {
-			return new WP_Error( 'wpcmcp_abilities_unavailable', __( 'WordPress Abilities API is unavailable.', 'wp-control-mcp' ), array( 'status' => 503 ) );
-		}
-		$ability = wp_get_ability( (string) $ability_name );
-		if ( ! $ability ) {
-			return new WP_Error( 'wpcmcp_elementor_ability_unavailable', sprintf( __( 'Required Elementor ability is unavailable: %s', 'wp-control-mcp' ), sanitize_text_field( (string) $ability_name ) ), array( 'status' => 503 ) );
-		}
-		$result = $ability->execute( is_array( $input ) ? $input : array() );
-		return $result;
-	}
-
+	// Read the saved tree from the document itself. Since Elementor 4.3 the get-page-structure ability returns only a skeleton without settings, so this class does not call it.
 	public static function get_raw_data( $page_id ) {
-		$result = self::execute_elementor_ability( 'elementor/get-page-structure', array( 'post_id' => absint( $page_id ) ) );
-		if ( ! is_wp_error( $result ) && is_array( $result ) && isset( $result['elements'] ) && is_array( $result['elements'] ) ) {
-			return $result['elements'];
-		}
-		if ( is_wp_error( $result ) && 'wpcmcp_elementor_ability_unavailable' !== $result->get_error_code() ) { return $result; }
 		$document = self::get_document( $page_id );
 		if ( is_wp_error( $document ) ) { return $document; }
 		$elements = $document->get_elements_data();
