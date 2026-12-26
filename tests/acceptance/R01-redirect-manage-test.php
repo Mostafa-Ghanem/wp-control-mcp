@@ -36,7 +36,9 @@ function rest_do_request( $request ) { return r01_redirection( $request ); }
 function r01_reset( $items = array(), $routes = true ) {
 	$GLOBALS['r01'] = array(
 		'items' => $items, 'next' => 1000, 'writes' => array(), 'collateral' => 0, 'bad_list' => false,
-		'fail_update_once' => false, 'tamper_update_once' => false,
+		'fail_update_once' => false, 'tamper_update_once' => false, 'fail_delete_once' => false,
+		'fail_list_after_delete' => false, 'fail_next_list' => false, 'fail_create_once' => false,
+			'tamper_create_once' => false, 'tamper_then_fail_restore' => false,
 		'routes' => $routes ? array( '/redirection/v1/redirect' => array() ) : array(),
 	);
 }
@@ -70,13 +72,23 @@ function r01_redirection( WP_REST_Request $req ) {
 	$route = $req->get_route(); $method = $req->get_method(); $body = $req->get_body_params();
 	if ( 'GET' === $method && '/redirection/v1/redirect' === $route ) {
 		if ( $GLOBALS['r01']['bad_list'] ) { return new WP_REST_Response( array( 'code' => 'unexpected', 'message' => 'no list' ), 200 ); }
+		if ( $GLOBALS['r01']['fail_next_list'] ) { $GLOBALS['r01']['fail_next_list'] = false; return new WP_REST_Response( array( 'code' => 'db_down', 'message' => 'Simulated failure' ), 500 ); }
 		$q = $req->get_query_params();
 		$page = max( 0, (int) ( $q['page'] ?? 0 ) ); $per = max( 1, (int) ( $q['per_page'] ?? 25 ) ); // Redirection pages start at 0.
 		return new WP_REST_Response( array( 'items' => array_slice( $GLOBALS['r01']['items'], $page * $per, $per ), 'total' => count( $GLOBALS['r01']['items'] ) ), 200 );
 	}
 	$GLOBALS['r01']['writes'][] = array( $method, $route, $body );
 	if ( 'POST' === $method && '/redirection/v1/redirect' === $route ) {
-		$GLOBALS['r01']['items'][] = r01_stored( ++$GLOBALS['r01']['next'], $body );
+		if ( $GLOBALS['r01']['fail_create_once'] ) {
+			$GLOBALS['r01']['fail_create_once'] = false;
+			return new WP_REST_Response( array( 'code' => 'redirection_fail', 'message' => 'Simulated failure' ), 500 ); // Nothing is created.
+		}
+		$stored = r01_stored( ++$GLOBALS['r01']['next'], $body );
+		if ( $GLOBALS['r01']['tamper_create_once'] ) {
+			$GLOBALS['r01']['tamper_create_once'] = false;
+			$stored['action_data'] = array( 'url' => '/tampered' ); // Created differently from what was sent.
+		}
+		$GLOBALS['r01']['items'][] = $stored;
 		return r01_list_response();
 	}
 	if ( 'POST' === $method && preg_match( '#^/redirection/v1/redirect/(\d+)$#', $route, $m ) ) {
@@ -92,6 +104,9 @@ function r01_redirection( WP_REST_Request $req ) {
 			if ( $GLOBALS['r01']['tamper_update_once'] ) {
 				$GLOBALS['r01']['tamper_update_once'] = false;
 				$stored['action_data'] = array( 'url' => '/hijacked' ); // Stored differently from what was sent.
+				if ( $GLOBALS['r01']['tamper_then_fail_restore'] ) {
+					$GLOBALS['r01']['fail_update_once'] = true; // The rollback request that follows fails too.
+				}
 			}
 			$GLOBALS['r01']['items'][ $i ] = $stored;
 			return r01_list_response(); // The documented answer to an update is the list, not the item.
@@ -99,9 +114,21 @@ function r01_redirection( WP_REST_Request $req ) {
 		return new WP_REST_Response( array( 'code' => 'redirection_not_found', 'message' => 'Not found' ), 404 );
 	}
 	if ( 'POST' === $method && '/redirection/v1/bulk/redirect/delete' === $route ) {
+		if ( $GLOBALS['r01']['fail_delete_once'] ) {
+			$GLOBALS['r01']['fail_delete_once'] = false;
+			if ( $GLOBALS['r01']['fail_list_after_delete'] ) {
+				$GLOBALS['r01']['fail_list_after_delete'] = false;
+				$GLOBALS['r01']['fail_next_list'] = true; // The delete failed, and the read that the restore makes next fails too.
+			}
+			return new WP_REST_Response( array( 'code' => 'redirection_fail', 'message' => 'Simulated failure' ), 500 ); // Nothing is removed.
+		}
 		$drop = array_map( 'intval', isset( $body['items'] ) ? $body['items'] : array() );
 		if ( $GLOBALS['r01']['collateral'] ) { $drop[] = $GLOBALS['r01']['collateral']; }
 		$GLOBALS['r01']['items'] = array_values( array_filter( $GLOBALS['r01']['items'], static function ( $raw ) use ( $drop ) { return ! in_array( (int) $raw['id'], $drop, true ); } ) );
+		if ( $GLOBALS['r01']['fail_list_after_delete'] ) {
+			$GLOBALS['r01']['fail_list_after_delete'] = false;
+			$GLOBALS['r01']['fail_next_list'] = true; // The rule is gone, but the read that would confirm it fails.
+		}
 		return new WP_REST_Response( array( 'items' => array(), 'total' => count( $GLOBALS['r01']['items'] ) ), 200 );
 	}
 	return new WP_REST_Response( array( 'code' => 'unsupported', 'message' => 'Unsupported' ), 405 );
@@ -212,6 +239,59 @@ $new  = is_array( $info ) && isset( $info['id_changes'][10] ) ? (int) $info['id_
 check( 'a delete that fails verification is an error with the verification cause', is_wp_error( $fail ) && 'wpcmcp_write_failed' === code( $fail ) && 'wpcmcp_redirect_verification_failed' === err( $fail, 'cause' ), $fail );
 check( 'the deleted rule is recreated, and id_changes maps its old ID to the new one', $new > 0 && 10 !== $new && '/gone' === ( r01_row( $new )['url'] ?? '' ) && '/g-target' === ( r01_row( $new )['target_url'] ?? '' ), $info );
 check( 'rolled_back is false because rule 20 is still missing, and the audit says failed', false === err( $fail, 'rolled_back' ) && 'failed' === last_audit( 'status' ), $fail );
+
+/* 11b. A delete whose confirming read fails: the rule is recreated and the rollback is complete. */
+r01_reset( array( r01_item( 10, '/gone', '/g-target' ), r01_item( 20, '/keep', '/k' ) ) );
+$GLOBALS['r01']['fail_list_after_delete'] = true;
+$unsure = r01_confirm( 'redirect-delete', array( 'id' => 10 ) );
+$info2  = is_wp_error( $unsure ) ? err( $unsure, 'restore_info' ) : null;
+$new2   = is_array( $info2 ) && isset( $info2['id_changes'][10] ) ? (int) $info2['id_changes'][10] : 0;
+check( 'a delete that cannot confirm is an error, and the rule is recreated', is_wp_error( $unsure ) && 'wpcmcp_redirect_delete_failed' === err( $unsure, 'cause' ) && $new2 > 0 && '/gone' === ( r01_row( $new2 )['url'] ?? '' ), $unsure );
+check( 'the rollback is complete: rolled_back is true and the other rule is still there', true === err( $unsure, 'rolled_back' ) && '/keep' === ( r01_row( 20 )['url'] ?? '' ) && 2 === count( $GLOBALS['r01']['items'] ), $unsure );
+
+/* 11c. A delete request that fails leaves the rule where it was, with no second copy. */
+r01_reset( array( r01_item( 10, '/gone', '/g-target' ) ) );
+$GLOBALS['r01']['fail_delete_once'] = true;
+$no = r01_confirm( 'redirect-delete', array( 'id' => 10 ) );
+check( 'a failed delete request is rolled back with the rule still in place', is_wp_error( $no ) && 'wpcmcp_write_failed' === code( $no ) && 'wpcmcp_redirect_delete_failed' === err( $no, 'cause' ) && true === err( $no, 'rolled_back' ) && null === err( $no, 'restore_info' ), $no );
+check( 'there is exactly one copy of the rule, under its original ID', array( 10 ) === array_column( $GLOBALS['r01']['items'], 'id' ), $GLOBALS['r01']['items'] );
+
+/* 11d. A recreate whose create call fails is reported in restore_info. Nothing is recreated, so the rule stays gone. */
+r01_reset( array( r01_item( 10, '/gone', '/g-target' ), r01_item( 20, '/keep', '/k' ) ) );
+$GLOBALS['r01']['collateral'] = 20;
+$GLOBALS['r01']['fail_create_once'] = true;
+$lost      = r01_confirm( 'redirect-delete', array( 'id' => 10 ) );
+$lost_info = is_wp_error( $lost ) ? err( $lost, 'restore_info' ) : null;
+check( 'a recreate whose create call fails is reported in restore_info, and rolled_back is false', is_wp_error( $lost ) && 'wpcmcp_write_failed' === code( $lost ) && false === err( $lost, 'rolled_back' ) && is_array( $lost_info ) && 'redirection_fail' === ( $lost_info['restore_error']['code'] ?? '' ) && 0 === ( $lost_info['restore_error']['redirect_id'] ?? -1 ), $lost );
+check( 'nothing was recreated, and the other rule is gone too', array() === array_column( $GLOBALS['r01']['items'], 'id' ), $GLOBALS['r01']['items'] );
+
+/* 11e. A recreated rule that Redirection stores differently is left in place under its new ID, and reported with that ID. */
+r01_reset( array( r01_item( 10, '/gone', '/g-target' ), r01_item( 20, '/keep', '/k' ) ) );
+$GLOBALS['r01']['collateral'] = 20;
+$GLOBALS['r01']['tamper_create_once'] = true;
+$mismatch = r01_confirm( 'redirect-delete', array( 'id' => 10 ) );
+$m_info   = is_wp_error( $mismatch ) ? err( $mismatch, 'restore_info' ) : null;
+$m_new    = is_array( $m_info ) ? (int) ( $m_info['restore_error']['redirect_id'] ?? 0 ) : 0;
+check( 'a recreated rule that does not match is reported with its new ID, and rolled_back is false', is_wp_error( $mismatch ) && false === err( $mismatch, 'rolled_back' ) && is_array( $m_info ) && 'wpcmcp_redirect_restore_failed' === ( $m_info['restore_error']['code'] ?? '' ) && $m_new > 0 && $m_new === (int) ( $m_info['id_changes'][10] ?? 0 ), $mismatch );
+check( 'that rule is left in place, not deleted, and the old ID is gone', array( $m_new ) === array_column( $GLOBALS['r01']['items'], 'id' ) && '/tampered' === ( r01_row( $m_new )['target_url'] ?? '' ), $GLOBALS['r01']['items'] );
+
+/* 11f. An update that is stored differently, whose rollback request also fails: the failed rollback is reported. */
+r01_reset( array( r01_item( 10, '/a', '/x', array( 'hits' => 4 ) ) ) );
+$GLOBALS['r01']['tamper_update_once'] = true;
+$GLOBALS['r01']['tamper_then_fail_restore'] = true;
+$stuck      = r01_confirm( 'redirect-update', array( 'id' => 10, 'target' => '/y' ) );
+$stuck_info = is_wp_error( $stuck ) ? err( $stuck, 'restore_info' ) : null;
+check( 'a rollback request that fails is reported in restore_info, and rolled_back is false', is_wp_error( $stuck ) && 'wpcmcp_write_failed' === code( $stuck ) && false === err( $stuck, 'rolled_back' ) && is_array( $stuck_info ) && 'redirection_fail' === ( $stuck_info['restore_error']['code'] ?? '' ), $stuck );
+check( 'the rule is left as Redirection stored it, with its hits', '/hijacked' === ( r01_row( 10 )['target_url'] ?? '' ) && 4 === ( r01_row( 10 )['hits'] ?? -1 ), r01_row( 10 ) );
+
+/* 11g. A restore that cannot read the list says so in restore_info. The final read then decides rolled_back: here the rule never went. */
+r01_reset( array( r01_item( 10, '/gone', '/g-target' ) ) );
+$GLOBALS['r01']['fail_delete_once'] = true;
+$GLOBALS['r01']['fail_list_after_delete'] = true;
+$blind      = r01_confirm( 'redirect-delete', array( 'id' => 10 ) );
+$blind_info = is_wp_error( $blind ) ? err( $blind, 'restore_info' ) : null;
+check( 'a restore whose read fails is reported in restore_info, and the final read finds the rule unchanged', is_wp_error( $blind ) && 'wpcmcp_redirect_delete_failed' === err( $blind, 'cause' ) && true === err( $blind, 'rolled_back' ) && is_array( $blind_info ) && '' !== ( $blind_info['restore_error']['code'] ?? '' ), $blind );
+check( 'the rule is still there under its own ID, once', array( 10 ) === array_column( $GLOBALS['r01']['items'], 'id' ), $GLOBALS['r01']['items'] );
 
 /* 12. Redirection's answers: an unreadable list and a failed update call are errors, and nothing else changes. */
 r01_reset( array( r01_item( 10, '/a', '/x' ) ) );
