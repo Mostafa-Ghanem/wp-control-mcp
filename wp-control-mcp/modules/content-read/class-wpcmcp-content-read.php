@@ -148,9 +148,11 @@ final class WPCMCP_Content_Read {
 				'post_status'         => $status,
 				'posts_per_page'      => $per_page,
 				'paged'               => $page,
-				'orderby'             => 'date',
-				'order'               => 'DESC',
+				// The ID settles equal dates. Without it an item can repeat or go missing between pages.
+				'orderby'             => array( 'date' => 'DESC', 'ID' => 'DESC' ),
 				'ignore_sticky_posts' => true,
+				// WPML and similar plugins would limit the list to the current language. Access is checked per item below.
+				'suppress_filters'    => true,
 			)
 		);
 		$items = array();

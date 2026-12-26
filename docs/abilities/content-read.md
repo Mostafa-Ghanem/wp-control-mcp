@@ -12,7 +12,7 @@ All three are `read` mode, need `edit_posts`, and are reached through the meta e
 | `grenada-wp-control/content-list` | `post_type` (required); `status` (`any` by default, or `publish`, `future`, `draft`, `pending`, `private`, `trash`); `page` (default 1); `per_page` (default 20, at most 100) | `items`: `id`, `title`, `status`, `slug`, `post_type`, `permalink`, `modified_gmt`; `total`, `page`, `per_page` |
 | `grenada-wp-control/content-get` | `post_id` (required) | `post`: the state fields below plus `permalink` and `password_protected`; `state_hash` |
 
-Items are sorted by date, newest first. `content-list` returns summaries; call `content-get` for one item in full.
+Items are sorted by date, newest first, then by ID. The list holds the items of every language: SQL filters from plugins such as WPML are switched off for it. `content-list` returns summaries; call `content-get` for one item in full.
 
 ## Which types and items appear
 
@@ -56,7 +56,7 @@ It deliberately leaves out:
 
 ## Tests
 
-- `bash tests/acceptance/run.sh C01`: 28 checks, on the in-memory WordPress stubs.
+- `bash tests/acceptance/run.sh C01`: 30 checks, on the in-memory WordPress stubs.
 - `bash tests/verify.sh`: `F02-manifest-test.php` checks that the three ability names match `tests/manifest/content-read.txt`.
 
 Stub tests show the logic. They do not show behaviour on a real WordPress site.

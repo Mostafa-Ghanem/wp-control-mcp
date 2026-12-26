@@ -19,6 +19,9 @@ $w['denied'] = array( 'edit_pages' ); check( 'types the user cannot edit are lef
 $r = call( 'content-list', array( 'post_type' => 'post' ) );
 check( 'posts of the type, newest first, any status', array( 4, 2, 1 ) === ( is_wp_error( $r ) ? $r : array_column( $r['items'], 'id' ) ), $r );
 check( 'list paging', 3 === ( $r['total'] ?? 0 ) && 1 === $r['page'] && 20 === $r['per_page'], $r );
+$q = $w['last_query'];
+check( 'plugins such as WPML cannot narrow the list to one language', true === ( $q['suppress_filters'] ?? null ), $q );
+check( 'items with the same date keep one order across pages', array( 'date' => 'DESC', 'ID' => 'DESC' ) === ( $q['orderby'] ?? null ), $q );
 $item = $r['items'][2] ?? array(); ksort( $item );
 check( 'list items are summaries', array( 'id', 'modified_gmt', 'permalink', 'post_type', 'slug', 'status', 'title' ) === array_keys( $item ), $item );
 check( 'status filter', array( 2 ) === array_column( call( 'content-list', array( 'post_type' => 'post', 'status' => 'draft' ) )['items'] ?? array(), 'id' ) );
