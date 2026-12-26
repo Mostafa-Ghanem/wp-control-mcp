@@ -127,6 +127,7 @@ final class WPCMCP_Meta_Tools {
 					'additionalProperties' => false,
 				),
 				'output_schema' => self::execute_output_schema(),
+				'destructive'   => true, // It can run danger tools.
 			),
 		);
 	}
@@ -171,10 +172,14 @@ final class WPCMCP_Meta_Tools {
 		$limit = isset( $input['limit'] ) ? (int) $input['limit'] : 8;
 		$limit = max( 1, min( 20, $limit ) );
 		$tokens = self::query_tokens( $query );
+		if ( '' !== $query && ! $tokens ) {
+			return array( 'total' => 0, 'items' => array() );
+		}
 		$matches = array();
 
-		foreach ( function_exists( 'wp_get_abilities' ) ? wp_get_abilities() : array() as $name => $ability ) {
-			if ( ! is_object( $ability ) || ! self::is_visible_ability( $name, $ability ) ) {
+		foreach ( function_exists( 'wp_get_abilities' ) ? wp_get_abilities() : array() as $ability ) {
+			$name = is_object( $ability ) ? $ability->get_name() : '';
+			if ( ! self::is_visible_ability( $name, $ability ) ) {
 				continue;
 			}
 
@@ -225,8 +230,8 @@ final class WPCMCP_Meta_Tools {
 			$items[] = array(
 				'name'          => $name,
 				'mode'          => self::mode_for( $ability ),
-				'input_schema'  => $ability->get_input_schema(),
-				'output_schema' => $ability->get_output_schema(),
+				'input_schema'  => self::json_schema( $ability->get_input_schema() ),
+				'output_schema' => self::json_schema( $ability->get_output_schema() ),
 			);
 		}
 
@@ -272,7 +277,8 @@ final class WPCMCP_Meta_Tools {
 
 		$results = array();
 		$executed = 0;
-		$stop_on_error = ! array_key_exists( 'stop_on_error', $input ) || true === $input['stop_on_error'];
+		// REST schemas also accept "true" and 1 as booleans. Only a clear false may continue after an error.
+		$stop_on_error = ! isset( $input['stop_on_error'] ) || ! in_array( is_string( $input['stop_on_error'] ) ? strtolower( $input['stop_on_error'] ) : $input['stop_on_error'], array( false, 0, '0', 'false' ), true );
 		$stopped = false;
 		foreach ( $prepared as $call ) {
 			if ( $stopped ) {
@@ -282,9 +288,15 @@ final class WPCMCP_Meta_Tools {
 
 			$executed++;
 			try {
-				$result = $call['ability']->execute( $call['arguments'] );
+				// An ability without an input schema accepts only null.
+				$arguments = array() === $call['arguments'] && ! $call['ability']->get_input_schema() ? null : $call['arguments'];
+				$result    = $call['ability']->execute( $arguments );
 			} catch ( Throwable $e ) {
-				$result = new WP_Error( 'wpcmcp_tool_exception', 'The ability raised an exception.', array( 'status' => 500 ) );
+				$result = self::exception_error();
+			}
+			// WordPress 7.0 and later catch the exception themselves and put its text in the error message.
+			if ( is_wp_error( $result ) && 'ability_callback_exception' === $result->get_error_code() ) {
+				$result = self::exception_error();
 			}
 
 			if ( is_wp_error( $result ) ) {
@@ -359,6 +371,30 @@ final class WPCMCP_Meta_Tools {
 		return array( 'code' => (string) $code, 'message' => (string) $message, 'data' => $data );
 	}
 
+	private static function exception_error() {
+		return new WP_Error( 'wpcmcp_tool_exception', 'The ability raised an exception.', array( 'status' => 500 ) );
+	}
+
+	/* PHP writes an empty array as [], but a JSON Schema and its "properties" must be objects. */
+	private static function json_schema( $schema ) {
+		if ( ! is_array( $schema ) ) {
+			return $schema;
+		}
+		foreach ( $schema as $key => $value ) {
+			if ( ! is_array( $value ) ) {
+				continue;
+			}
+			if ( 'properties' === $key || 'patternProperties' === $key ) {
+				$schema[ $key ] = $value ? array_map( array( __CLASS__, 'json_schema' ), $value ) : new stdClass();
+			} elseif ( 'items' === $key || 'additionalProperties' === $key ) {
+				$schema[ $key ] = self::json_schema( $value );
+			} elseif ( 'anyOf' === $key || 'oneOf' === $key ) {
+				$schema[ $key ] = array_map( array( __CLASS__, 'json_schema' ), $value );
+			}
+		}
+		return $schema ? $schema : new stdClass();
+	}
+
 	private static function audit_denied_call( $name ) {
 		if ( ! class_exists( 'WPCMCP_Audit' ) ) {
 			return;
@@ -413,28 +449,32 @@ final class WPCMCP_Meta_Tools {
 		$keywords = isset( $meta['wpcmcp']['keywords'] ) && is_array( $meta['wpcmcp']['keywords'] ) ? $meta['wpcmcp']['keywords'] : array();
 		$keyword_text = implode( ' ', array_filter( $keywords, 'is_string' ) );
 		$fields = array( $ability->get_name(), $ability->get_label(), $keyword_text, $ability->get_description() );
-		foreach ( $fields as $rank => $text ) {
-			if ( self::contains_tokens( (string) $text, $tokens ) ) {
-				return $rank;
+		$fields = array_map( array( __CLASS__, 'lower' ), $fields );
+		$worst  = 0;
+		// Every word must match somewhere. The weakest match decides the rank.
+		foreach ( $tokens as $token ) {
+			$found = null;
+			foreach ( $fields as $rank => $text ) {
+				if ( false !== strpos( $text, $token ) ) {
+					$found = $rank;
+					break;
+				}
 			}
+			if ( null === $found ) {
+				return null;
+			}
+			$worst = max( $worst, $found );
 		}
-		return null;
+		return $worst;
 	}
 
 	private static function query_tokens( $query ) {
-		$query = strtolower( trim( $query ) );
-		$tokens = preg_split( '/[^a-z0-9]+/', $query, -1, PREG_SPLIT_NO_EMPTY );
+		$tokens = preg_split( '/[^\p{L}\p{M}\p{N}]+/u', self::lower( $query ), -1, PREG_SPLIT_NO_EMPTY );
 		return is_array( $tokens ) ? array_values( array_unique( $tokens ) ) : array();
 	}
 
-	private static function contains_tokens( $text, $tokens ) {
-		$text = strtolower( $text );
-		foreach ( $tokens as $token ) {
-			if ( false === strpos( $text, $token ) ) {
-				return false;
-			}
-		}
-		return true;
+	private static function lower( $text ) {
+		return function_exists( 'mb_strtolower' ) ? mb_strtolower( (string) $text, 'UTF-8' ) : strtolower( (string) $text );
 	}
 
 	private static function as_array( $value ) {

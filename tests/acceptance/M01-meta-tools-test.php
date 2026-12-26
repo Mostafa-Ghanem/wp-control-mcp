@@ -80,4 +80,29 @@ check( 'a danger tool can run alone', array( 'ok' ) === $status( $run( array( ar
 $r = $run( array( array( 'throws-one', array() ), array( 'menu-list', array() ) ), array( 'stop_on_error' => false ) );
 check( 'an exception becomes an error without its message', array( 'error', 'ok' ) === $status( $r ) && 'wpcmcp_tool_exception' === $r['results'][0]['error']['code'] && false === strpos( json_encode( $r ), 'secret detail' ), $r );
 check( 'batch size is limited to 1-20', 'ability_invalid_input' === code( $run( array() ) ) && 'ability_invalid_input' === code( $run( array_fill( 0, 21, array( 'menu-list', array() ) ) ) ) );
+
+/* Found in review against WordPress 7.0+ core and MCP Adapter 0.7.4. */
+// Core 7.0+ catches the exception itself and puts its text in the error message.
+fake( 'throws-core', 'Core throws', 'Throws', 'read', 'cap_a', static function () { return new WP_Error( 'ability_callback_exception', 'Ability callback threw an exception: secret detail', array( 'exception_message' => 'secret detail' ) ); } );
+$r = $run( array( array( 'throws-core', array() ) ) );
+check( 'an exception caught by core does not reach the client either', 'wpcmcp_tool_exception' === ( $r['results'][0]['error']['code'] ?? '' ) && false === strpos( json_encode( $r ), 'secret detail' ), $r );
+// REST schemas accept 1 and "true" as booleans and core does not convert them. Only a clear false may continue.
+$two = array( 'calls' => array( array( 'name' => WPT_PREFIX . 'page-conflict', 'arguments' => array( 'confirm' => true ) ), array( 'name' => WPT_PREFIX . 'menu-list', 'arguments' => array() ) ) );
+foreach ( array( 1, '1', 'true', 'TRUE' ) as $v ) { $ran = array(); $r = WPCMCP_Meta_Tools::tools_execute( $two + array( 'stop_on_error' => $v ) ); check( 'stop_on_error ' . json_encode( $v ) . ' stops the batch', array( 'error', 'skipped' ) === $status( $r ) && array( 'page-conflict' ) === $ran, $r ); }
+foreach ( array( 0, '0', 'false' ) as $v ) { $r = WPCMCP_Meta_Tools::tools_execute( $two + array( 'stop_on_error' => $v ) ); check( 'stop_on_error ' . json_encode( $v ) . ' continues', array( 'error', 'ok' ) === $status( $r ), $r ); }
+check( 'every call in a batch is checked on its own', ( static function () use ( $run, $status ) { $GLOBALS['wps']['denied'] = array( 'cap_b' ); fake( 'needs-b', 'B', 'B', 'write', 'cap_b', static function () { return array(); } ); $r = $run( array( array( 'menu-list', array() ), array( 'needs-b', array() ), array( 'menu-list', array() ) ) ); $GLOBALS['wps']['denied'] = array(); return array( 'ok', 'error', 'skipped' ) === $status( $r ) && array( 'menu-list' ) === $GLOBALS['ran'] && WPT_PREFIX . 'needs-b' === last_audit( 'resource_id' ); } )() );
+$m = wp_get_ability( WPT_PREFIX . 'tools-execute' )->get_meta();
+check( 'tools-execute is announced as destructive, because it can run danger tools', true === $m['annotations']['destructive'] && false === $m['annotations']['readonly'], $m );
+foreach ( array( 'tools-search', 'tools-get-schemas', 'tools-execute' ) as $n ) { $m = wp_get_ability( WPT_PREFIX . $n )->get_meta(); check( "$n is hidden from REST and other MCP servers", false === $m['public'] && false === $m['show_in_rest'] && false === $m['mcp']['public'], $m ); }
+// Search in other scripts, and words that match in different fields.
+check( 'a query without a match in another script does not list everything', array() === $names( call( 'tools-search', array( 'query' => 'قائمة' ) ) ) && array() === $names( call( 'tools-search', array( 'query' => '???' ) ) ) );
+fake( 'arabic-one', 'قائمة الموقع', 'x', 'read', 'cap_a', $ok );
+check( 'an Arabic label is found', array( WPT_PREFIX . 'arabic-one' ) === $names( call( 'tools-search', array( 'query' => 'قائمة' ) ) ) );
+check( 'words may match in different fields', array( WPT_PREFIX . 'menu-update-item' ) === $names( call( 'tools-search', array( 'query' => 'item entry' ) ) ), $names( call( 'tools-search', array( 'query' => 'item entry' ) ) ) );
+// PHP writes an empty array as [], which is not a JSON Schema object.
+$j = json_encode( call( 'tools-get-schemas', array( 'names' => array( WPT_PREFIX . 'menu-list', WPT_PREFIX . 'legacy-write' ) ) ) );
+check( 'empty schema objects are sent as {}', false !== strpos( $j, '"properties":{}' ) && false === strpos( $j, '"properties":[]' ) && false !== strpos( $j, '"output_schema":{}' ), $j );
+// An ability without an input schema only accepts null.
+wp_register_ability( WPT_PREFIX . 'no-schema', array( 'label' => 'N', 'description' => 'N', 'category' => 'x', 'execute_callback' => static function () { return array( 'fine' => true ); }, 'permission_callback' => static function () { return true; }, 'meta' => array( 'annotations' => array( 'readonly' => true ) ) ) );
+check( 'an ability without an input schema can run', array( 'ok' ) === $status( $run( array( array( 'no-schema', array() ) ) ) ) );
 finish();
