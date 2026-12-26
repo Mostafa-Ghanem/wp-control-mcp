@@ -18,7 +18,7 @@ class WPT_FO1_Elementor_Query {
 
 	public function get_submission( $id, $with_meta = false, $with_form_fields = false ) {
 		foreach ( isset( $GLOBALS['fo1_submissions'] ) ? $GLOBALS['fo1_submissions'] : array() as $row ) {
-			if ( (int) $row['id'] === (int) $id ) { return $row; }
+			if ( (int) $row['id'] === (int) $id ) { return array( 'data' => $row ); }
 		}
 		return null;
 	}
@@ -37,25 +37,25 @@ update_post_meta( 41, '_elementor_data', wp_json_encode( array( array( 'id' => '
 $GLOBALS['fo1_submissions'] = array(
 	array(
 		'id'         => 201,
-		'post_id'    => 41,
-		'element_id' => 'form42',
-		'form_name'  => 'Contact Form',
-		'date'       => '2026-12-20 10:00:00',
-		'values'     => array( 'email' => 'visitor@example.test', 'message' => 'Private test message' ),
+		'post'       => array( 'id' => 41 ),
+		'form'       => array( 'name' => 'Contact Form', 'element_id' => 'form42' ),
+		'created_at' => '2026-12-20 10:00:00',
+		'status'     => 'new',
+		'values'     => array( array( 'key' => 'email', 'value' => 'visitor@example.test' ), array( 'key' => 'message', 'value' => 'Private test message' ) ),
 	),
 );
 
 $list = call( 'form-list' );
 check( 'form list contains no email address from the test data', ! is_wp_error( $list ) && false === strpos( wp_json_encode( $list ), 'visitor@example.test' ), $list );
-$entries = call( 'form-entry-list', array( 'provider' => 'elementor-pro', 'form_id' => '41:form42', 'page' => 1, 'per_page' => 50 ) );
+$entries = call( 'form-entry-list', array( 'provider' => 'elementor-pro', 'form_id' => '41_form42', 'page' => 1, 'per_page' => 50 ) );
 check( 'entry list hides submitted field values', ! is_wp_error( $entries ) && false === strpos( wp_json_encode( $entries ), 'visitor@example.test' ) && false === strpos( wp_json_encode( $entries ), 'Private test message' ), $entries );
 
-$entry = call( 'form-entry-get', array( 'provider' => 'elementor-pro', 'form_id' => '41:form42', 'entry_id' => '201' ) );
+$entry = call( 'form-entry-get', array( 'provider' => 'elementor-pro', 'form_id' => '41_form42', 'entry_id' => '201' ) );
 $audit = audits();
 $last  = end( $audit );
 check( 'entry get returns the submitted values', ! is_wp_error( $entry ) && false !== strpos( wp_json_encode( $entry ), 'visitor@example.test' ), $entry );
 check( 'reading an entry writes an audit entry without the values', $last && 'form-entry-get' === $last['ability_name'] && 'success' === $last['status'] && false === strpos( wp_json_encode( $last ), 'visitor@example.test' ) && false === strpos( wp_json_encode( $last ), 'Private test message' ), $last );
 
 $w['denied'] = array( 'manage_options' );
-check( 'service user without manage_options is refused', 'ability_invalid_permissions' === code( call( 'form-entry-get', array( 'provider' => 'elementor-pro', 'form_id' => '41:form42', 'entry_id' => '201' ) ) ) );
+check( 'service user without manage_options is refused', 'ability_invalid_permissions' === code( call( 'form-entry-get', array( 'provider' => 'elementor-pro', 'form_id' => '41_form42', 'entry_id' => '201' ) ) ) );
 finish();
