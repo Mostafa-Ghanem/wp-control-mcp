@@ -196,6 +196,32 @@ function b02_reset() {
 	$GLOBALS['b02_http_calls'] = array();
 	b02_site();
 	$GLOBALS['wps']['options']['wpcmcp_backup_folder'] = B02_FOLDER;
+	b02_db_backup( str_repeat( 'd', 24 ) );
+}
+
+/* A database backup as backup-create leaves it: a folder with one table file and a manifest, a job and an index entry. */
+function b02_db_backup( $id, $status = 'verified', $verified_at = null ) {
+	$job = array( 'id' => $id, 'status' => $status, 'created_at' => gmdate( 'c' ), 'updated_at' => gmdate( 'c' ), 'verified_at' => '', 'storage_type' => 'uploads', 'warnings' => array(), 'tables' => array( array( 'name' => 'wp_options' ) ), 'tables_done' => 1, 'total_rows' => 0, 'total_bytes' => 0, 'consistent_snapshot' => false, 'manifest_sha256' => '', 'error' => '' );
+	if ( 'verified' === $status ) {
+		$gz = gzencode( "-- WPCMCP_ROWS:0\n" );
+		$file = 't-' . str_repeat( 'b', 16 ) . '.sql.gz';
+		b02_write( b02_dir( $id ) . '/' . $file, $gz );
+		$raw = json_encode( array( 'id' => $id, 'table_prefix' => 'wp_', 'tables' => array( 'wp_options' => array( 'file' => $file, 'sha256' => hash( 'sha256', $gz ), 'rows' => 0, 'bytes' => strlen( $gz ) ) ) ) );
+		b02_write( b02_dir( $id ) . '/manifest.json', $raw );
+		$job['manifest_sha256'] = hash( 'sha256', $raw );
+		$job['verified_at']     = null === $verified_at ? gmdate( 'c' ) : $verified_at;
+	}
+	$GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . $id ] = $job;
+	$GLOBALS['wps']['options']['wpcmcp_backup_index'][]      = $id;
+	return $id;
+}
+
+function b02_db_job( $id ) {
+	return get_option( 'wpcmcp_backup_job_' . $id, null );
+}
+
+function b02_manifest( $id ) {
+	return json_decode( (string) @file_get_contents( b02_dir( $id ) . '/manifest.json' ), true );
 }
 
 function b02_filters_clear() {
@@ -212,17 +238,12 @@ function b02_prune( $input ) {
 	return call( 'backup-prune', $input );
 }
 
-function b02_last_id() {
-	$index = get_option( 'wpcmcp_files_index', array() );
-	return (string) end( $index );
-}
-
 function b02_job( $id ) {
 	return get_option( 'wpcmcp_files_job_' . $id, null );
 }
 
 function b02_dir( $id ) {
-	return B02_UPLOADS . '/' . B02_FOLDER . '/files-' . $id;
+	return B02_UPLOADS . '/' . B02_FOLDER . '/' . $id;
 }
 
 /* Names of every entry in every archive of a backup, sorted. An unreadable archive gives a marker that fails the checks. */
@@ -347,6 +368,7 @@ function b02_same_set( $a, $b ) {
 
 b02_reset();
 load_module( 'backup-files' );
+need( 'modules/backup/class-wpcmcp-backup.php' );
 check( 'both abilities are registered', wp_has_ability( WPT_PREFIX . 'backup-files-create' ) && wp_has_ability( WPT_PREFIX . 'backup-prune' ) );
 manifest_check( 'backup-files' );
 
@@ -391,18 +413,11 @@ b02_filters_clear();
 /* ---------- Test case 3: keep 2 of 5, the newest verified backup survives ---------- */
 
 b02_reset();
+unset( $GLOBALS['wps']['options']['wpcmcp_backup_index'] );
 $ids = array();
 for ( $n = 1; $n <= 5; $n++ ) {
-	$GLOBALS['b02_force_fail'] = $n >= 4;
-	add_filter( 'wpcmcp_backup_files_force_write_error', static function ( $value ) {
-		return $GLOBALS['b02_force_fail'] ? true : $value;
-	} );
-	b02_create( array( 'confirm' => true, 'parts' => array( 'config' ) ) );
-	$ids[ $n ] = b02_last_id();
-	b02_filters_clear();
+	$ids[ $n ] = b02_db_backup( str_repeat( (string) $n, 24 ), $n >= 4 ? 'failed' : 'verified' );
 }
-check( 'retention: five backups were started, oldest first', 5 === count( array_unique( $ids ) ) );
-check( 'retention: backups 1 to 3 are verified and 4 to 5 failed', 'verified' === ( b02_job( $ids[1] )['status'] ?? '' ) && 'verified' === ( b02_job( $ids[2] )['status'] ?? '' ) && 'verified' === ( b02_job( $ids[3] )['status'] ?? '' ) && 'failed' === ( b02_job( $ids[4] )['status'] ?? '' ) && 'failed' === ( b02_job( $ids[5] )['status'] ?? '' ), array( b02_job( $ids[4] ), b02_job( $ids[5] ) ) );
 $dry = b02_prune( array( 'keep' => 2, 'dry_run' => true ) );
 check( 'retention: dry run deletes the two oldest and keeps the newest verified one', is_array( $dry ) && b02_same_set( $dry['deleted'], array( $ids[1], $ids[2] ) ) && ( $dry['protected_verified'] ?? '' ) === $ids[3] && b02_same_set( $dry['kept'], array( $ids[3], $ids[4], $ids[5] ) ), $dry );
 check( 'retention: dry run deletes nothing', is_dir( b02_dir( $ids[1] ) ) && is_dir( b02_dir( $ids[2] ) ) );
@@ -412,9 +427,9 @@ $stale = b02_prune( array( 'keep' => 2, 'confirm' => true, 'expected_state_hash'
 check( 'retention: a stale state hash is refused and deletes nothing', 'wpcmcp_edit_conflict' === code( $stale ) && is_dir( b02_dir( $ids[2] ) ), $stale );
 $done = b02_prune( array( 'keep' => 2, 'confirm' => true, 'expected_state_hash' => is_array( $dry ) ? $dry['state_hash'] : '' ) );
 check( 'retention: the confirmed prune runs', is_array( $done ) && true === $done['applied'], $done );
-check( 'retention: backups 1 and 2 are deleted, with their records', ! is_dir( b02_dir( $ids[1] ) ) && ! is_dir( b02_dir( $ids[2] ) ) && null === b02_job( $ids[1] ) && null === b02_job( $ids[2] ) );
-check( 'retention: the newest verified backup survives and still verifies', is_dir( b02_dir( $ids[3] ) ) && true === WPCMCP_Backup_Files::verify( $ids[3] ) );
-$index = get_option( 'wpcmcp_files_index', array() );
+check( 'retention: backups 1 and 2 are deleted, with their records', ! is_dir( b02_dir( $ids[1] ) ) && ! is_dir( b02_dir( $ids[2] ) ) && null === b02_db_job( $ids[1] ) && null === b02_db_job( $ids[2] ) );
+check( 'retention: the newest verified backup survives and still verifies', is_dir( b02_dir( $ids[3] ) ) && true === WPCMCP_Backup::verify( $ids[3] ) );
+$index = get_option( 'wpcmcp_backup_index', array() );
 check( 'retention: the index keeps the survivors and drops the deleted ones', in_array( $ids[3], $index, true ) && in_array( $ids[4], $index, true ) && in_array( $ids[5], $index, true ) && ! in_array( $ids[1], $index, true ) && ! in_array( $ids[2], $index, true ), $index );
 
 /* ---------- Test case 4: no zip extension, so the PclZip path is used ---------- */
@@ -473,12 +488,12 @@ $no_confirm = b02_create( array( 'parts' => array( 'plugins' ) ) );
 check( 'confirm: a write without confirm is refused', 'wpcmcp_confirmation_required' === code( $no_confirm ), $no_confirm );
 $d = b02_create( array( 'dry_run' => true, 'parts' => array( 'plugins', 'uploads' ) ) );
 check( 'dry run: reports the work and writes nothing', is_array( $d ) && true === $d['dry_run'] && 'dry_run' === $d['status'] && $d['files_total'] > 0 && $d['bytes_total'] > 0, $d );
-check( 'dry run: no index, no job folder', array() === get_option( 'wpcmcp_files_index', array() ) && array() === glob( B02_UPLOADS . '/' . B02_FOLDER . '/files-*' ) );
+check( 'dry run: no job, no archive', null === b02_job( str_repeat( 'd', 24 ) ) && array() === glob( B02_UPLOADS . '/' . B02_FOLDER . '/*/*.zip' ) );
 
 b02_reset();
 unset( $GLOBALS['wps']['options']['wpcmcp_backup_folder'] );
 $r = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins' ) ) );
-check( 'folder: refused when no database backup has created the protected folder', 'wpcmcp_files_backup_folder_missing' === code( $r ) && array() === glob( B02_UPLOADS . '/' . B02_FOLDER . '/files-*' ), $r );
+check( 'folder: refused when no database backup has created the protected folder', 'wpcmcp_files_backup_folder_missing' === code( $r ) && array() === glob( B02_UPLOADS . '/' . B02_FOLDER . '/*/*.zip' ), $r );
 
 /* ---------- HTTP check of the folder, as backup-create does ---------- */
 
@@ -490,7 +505,7 @@ $GLOBALS['b02_http'] = static function ( $url ) {
 };
 $r = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins' ) ) );
 check( 'http: a probe file that comes back is refused', 'wpcmcp_files_http_exposed' === code( $r ), $r );
-check( 'http: the files in the backup folder are deleted, as backup-create does', ! is_file( B02_UPLOADS . '/' . B02_FOLDER . '/t-old.sql.gz' ) && array() === glob( B02_UPLOADS . '/' . B02_FOLDER . '/files-*' ) );
+check( 'http: the files in the backup folder are deleted, as backup-create does', ! is_file( B02_UPLOADS . '/' . B02_FOLDER . '/t-old.sql.gz' ) && array() === glob( B02_UPLOADS . '/' . B02_FOLDER . '/*/*.zip' ) );
 
 b02_reset();
 $GLOBALS['b02_http'] = static function () { return new WP_Error( 'http_request_failed', 'no connection' ); };
@@ -517,6 +532,7 @@ $second = b02_create( array( 'confirm' => true, 'id' => is_array( $first ) ? $fi
 check( 'resume: the next call finishes the backup', is_array( $second ) && 'verified' === $second['status'], $second );
 check( 'resume: cron is no longer asked to continue it', is_array( $first ) && ! b02_cron_has( 'wpcmcp_backup_files_continue', $first['id'] ) );
 $resumed = is_array( $first ) ? b02_names( $first['id'] ) : array();
+$ref_id  = b02_db_backup( str_repeat( 'e', 24 ) );
 $ref     = b02_create( array( 'confirm' => true, 'parts' => $parts ) );
 $whole   = is_array( $ref ) ? b02_names( $ref['id'] ) : array();
 check( 'resume: the same entries as a backup that was not interrupted', $resumed === $whole && count( $resumed ) > 0, array( $resumed, $whole ) );
@@ -529,12 +545,134 @@ b02_reset();
 $r = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins', 'config' ) ) );
 check( 'verify: a finished backup verifies', is_array( $r ) && true === WPCMCP_Backup_Files::verify( $r['id'] ), $r );
 $manifest = is_array( $r ) && is_file( b02_dir( $r['id'] ) . '/manifest.json' ) ? json_decode( (string) file_get_contents( b02_dir( $r['id'] ) . '/manifest.json' ), true ) : null;
-check( 'verify: the manifest lists the archives, the skipped items and the completeness', is_array( $manifest ) && isset( $manifest['archives'], $manifest['skipped'], $manifest['complete'], $manifest['engine'] ) && is_array( $manifest['archives'] ) && count( $manifest['archives'] ) >= 1, $manifest );
+check( 'verify: the manifest lists the archives, the skipped items and the completeness', is_array( $manifest ) && isset( $manifest['files']['archives'], $manifest['files']['skipped'], $manifest['files']['complete'], $manifest['files']['engine'] ) && count( $manifest['files']['archives'] ) >= 1, $manifest );
 if ( is_array( $r ) ) {
 	$zips = glob( b02_dir( $r['id'] ) . '/*.zip' );
 	file_put_contents( $zips[0], 'x', FILE_APPEND );
 	check( 'verify: an archive that changed after it was written is refused', is_wp_error( WPCMCP_Backup_Files::verify( $r['id'] ) ), WPCMCP_Backup_Files::verify( $r['id'] ) );
 }
+
+/* ---------- Review: one backup, one manifest ---------- */
+
+b02_reset();
+$db = str_repeat( 'd', 24 );
+$r  = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins', 'config' ) ) );
+check( 'same manifest: the files are added to the newest verified database backup', is_array( $r ) && $db === $r['id'] && 'verified' === $r['status'], $r );
+$m = b02_manifest( $db );
+check( 'same manifest: it holds the tables and the files', isset( $m['tables']['wp_options'], $m['files']['archives'][0]['sha256'] ), $m );
+check( 'same manifest: the database backup still verifies', true === WPCMCP_Backup::verify( $db ) && $db === ( WPCMCP_Backup::latest_verified( 900 )['id'] ?? '' ), WPCMCP_Backup::verify( $db ) );
+check( 'same manifest: a second set of files is refused', 'wpcmcp_files_already_added' === code( b02_create( array( 'confirm' => true ) ) ) && true === WPCMCP_Backup_Files::verify( $db ) );
+check( 'same manifest: an unknown backup is refused', 'wpcmcp_files_not_found' === code( b02_create( array( 'confirm' => true, 'id' => str_repeat( '9', 24 ) ) ) ) );
+if ( '\\' !== DIRECTORY_SEPARATOR ) {
+	foreach ( glob( b02_dir( $db ) . '/*.zip' ) as $zip ) {
+		check( 'archive: other accounts cannot read it', 0600 === ( fileperms( $zip ) & 0777 ) );
+	}
+}
+
+b02_reset();
+$before = file_get_contents( b02_dir( $db ) . '/manifest.json' );
+add_filter( 'wpcmcp_backup_files_force_write_error', static function () { return true; } );
+$r = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins' ) ) );
+b02_filters_clear();
+check( 'failure: the database backup is untouched and still verifies', 'wpcmcp_files_write_failed' === code( $r ) && $before === file_get_contents( b02_dir( $db ) . '/manifest.json' ) && true === WPCMCP_Backup::verify( $db ), $r );
+check( 'failure: nothing of the file backup is left', array( 'manifest.json', 't-' . str_repeat( 'b', 16 ) . '.sql.gz' ) === array_values( array_diff( scandir( b02_dir( $db ) ), array( '.', '..' ) ) ), scandir( b02_dir( $db ) ) );
+$r = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins' ) ) );
+check( 'failure: the files can be added again', is_array( $r ) && 'verified' === $r['status'], $r );
+
+// Killed after the manifest was replaced and before the database job got its new hash.
+$fjob = b02_job( $db );
+$fjob['status'] = 'running';
+$GLOBALS['wps']['options'][ 'wpcmcp_files_job_' . $db ] = $fjob;
+$djob = b02_db_job( $db );
+$djob['manifest_sha256'] = hash( 'sha256', $before );
+$GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . $db ] = $djob;
+WPCMCP_Backup_Files::cron_continue( $db );
+check( 'killed in the last step: cron repairs the backup', 'verified' === b02_job( $db )['status'] && true === WPCMCP_Backup::verify( $db ) && true === WPCMCP_Backup_Files::verify( $db ), b02_job( $db ) );
+
+/* ---------- Review: nothing is left out in silence ---------- */
+
+b02_reset();
+b02_write( WP_PLUGIN_DIR . '/demo/src/Cache/Store.php', '<?php // code' );
+b02_write( B02_UPLOADS . '/2026/photo..jpg', 'dots' );
+b02_write( B02_UPLOADS . '/wpcmcp-backups-' . str_repeat( 'a', 32 ) . '/t-older.sql.gz', 'older dump' );
+$r     = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins', 'uploads' ) ) );
+$names = b02_names( $db );
+check( 'cache: a source folder named Cache in a plugin is archived', in_array( 'plugins/demo/src/Cache/Store.php', $names, true ), $names );
+check( 'names: a file name with two dots is archived', in_array( 'uploads/2026/photo..jpg', $names, true ) && true === $r['complete'], $names );
+check( 'backup folder: one that is no longer in use is skipped too', ! b02_any( $names, 't-older' ), $names );
+
+// The site is reached through a link, as on hosts where /home is one.
+b02_reset();
+rename( B02_BASE . '/site', B02_BASE . '/real-site' );
+check( 'linked parent: test setup', b02_link( B02_BASE . '/site', B02_BASE . '/real-site' ) );
+$r     = b02_create( array( 'confirm' => true ) );
+$names = b02_names( $db );
+check( 'linked parent: every part is archived', in_array( 'plugins/demo/demo.php', $names, true ) && in_array( 'config/wp-config.php', $names, true ) && in_array( 'uploads/2026/01/pic.jpg', $names, true ), array( $names, $r ) );
+
+b02_reset();
+b02_rrmdir( WP_PLUGIN_DIR );
+b02_write( B02_OUTSIDE . '/plugins/secret.txt', 'outside' );
+b02_link( WP_PLUGIN_DIR, B02_OUTSIDE . '/plugins' );
+unlink( ABSPATH . 'wp-config.php' );
+$r = b02_create( array( 'confirm' => true, 'parts' => array( 'plugins', 'config' ) ) );
+check( 'linked part: a part that leaves the site is listed, and the backup is not complete', is_array( $r ) && false === $r['complete'] && b02_listed( $r['skipped'], 'plugins', array( 'outside_site' ) ) && ! b02_any( b02_names( $db ), 'secret' ), $r );
+check( 'missing part: wp-config.php that is not there is listed', is_array( $r ) && b02_listed( $r['skipped'], 'config', array( 'missing' ) ), $r );
+
+/* ---------- Review: a step that is always killed does not repeat for ever ---------- */
+
+foreach ( array( 1 => 'plugins/demo/demo.php', 3 => '' ) as $attempts => $want_file ) {
+	b02_reset();
+	$GLOBALS['b02_yields'] = 0;
+	add_filter( 'wpcmcp_backup_files_should_yield', static function () { return true; } );
+	b02_create( array( 'confirm' => true, 'parts' => array( 'themes', 'plugins' ) ) );
+	$fjob = b02_job( $db );
+	$fjob['attempts'] = $attempts;
+	$GLOBALS['wps']['options'][ 'wpcmcp_files_job_' . $db ] = $fjob;
+	WPCMCP_Backup_Files::cron_continue( $db );
+	$unit = json_decode( (string) @file_get_contents( b02_dir( $db ) . '/unit-0002.json' ), true );
+	b02_filters_clear();
+	if ( 1 === $attempts ) {
+		check( 'killed once: the next archive has one file', is_array( $unit ) && 1 === count( $unit['entries'] ), $unit );
+	} else {
+		check( 'killed three times: the file is listed and passed over', is_array( $unit ) && array() === $unit['entries'] && b02_listed( $unit['skipped'], 'plugins/demo/demo.php', array( 'timed_out' ) ), $unit );
+		$r = b02_create( array( 'confirm' => true, 'id' => $db ) );
+		check( 'killed three times: the rest is archived and the backup is not complete', is_array( $r ) && 'verified' === $r['status'] && false === $r['complete'] && in_array( 'plugins/demo/readme.txt', b02_names( $db ), true ), $r );
+	}
+}
+b02_reset();
+add_filter( 'wpcmcp_backup_files_should_yield', static function () { return true; } );
+b02_create( array( 'confirm' => true, 'parts' => array( 'themes', 'plugins' ) ) );
+b02_filters_clear();
+$fjob = b02_job( $db );
+$fjob['starts'] = 10;
+$GLOBALS['wps']['options'][ 'wpcmcp_files_job_' . $db ] = $fjob;
+WPCMCP_Backup_Files::cron_continue( $db );
+check( 'no progress in ten steps: the file backup fails and the database backup stays', 'failed' === b02_job( $db )['status'] && true === WPCMCP_Backup::verify( $db ), b02_job( $db ) );
+
+/* ---------- Review: retention ---------- */
+
+b02_reset();
+b02_create( array( 'confirm' => true, 'parts' => array( 'plugins' ) ) );
+$newer = array( b02_db_backup( str_repeat( '1', 24 ) ), b02_db_backup( str_repeat( '2', 24 ) ), b02_db_backup( str_repeat( '3', 24 ) ) );
+$plan  = b02_prune( array( 'keep' => 1, 'dry_run' => true ) );
+check( 'retention: the newest backup with files is kept as well', is_array( $plan ) && b02_same_set( $plan['kept'], array( $db, $newer[2] ) ) && b02_same_set( $plan['deleted'], array( $newer[0], $newer[1] ) ), $plan );
+// The files of the newest one are gone, so it is not the newest verified backup any more.
+b02_rrmdir( b02_dir( $newer[2] ) );
+$plan = b02_prune( array( 'keep' => 1, 'dry_run' => true ) );
+check( 'retention: a backup whose files are gone does not count as the newest verified one', is_array( $plan ) && in_array( $newer[1], $plan['kept'], true ) && $newer[1] === $plan['protected_verified'], $plan );
+$busy = fopen( B02_UPLOADS . '/' . B02_FOLDER . '/backup.lock', 'c' );
+flock( $busy, LOCK_EX );
+$r = b02_prune( array( 'keep' => 1, 'confirm' => true, 'expected_state_hash' => $plan['state_hash'] ) );
+fclose( $busy );
+check( 'retention: nothing is deleted while a backup step runs', is_wp_error( $r ) && is_dir( b02_dir( $newer[0] ) ), $r );
+// A link in a backup folder is removed, not followed.
+b02_write( B02_OUTSIDE . '/keep.txt', 'keep' );
+b02_link( b02_dir( $newer[0] ) . '/link', B02_OUTSIDE );
+$r = b02_prune( array( 'keep' => 1, 'confirm' => true, 'expected_state_hash' => $plan['state_hash'] ) );
+check( 'retention: deleting does not follow a link', is_array( $r ) && ! is_dir( b02_dir( $newer[0] ) ) && is_file( B02_OUTSIDE . '/keep.txt' ), $r );
+$GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . $db ]['storage_type'] = 'external';
+$plan = b02_prune( array( 'keep' => 1, 'dry_run' => true ) );
+check( 'retention: a backup in another storage folder is left alone', is_array( $plan ) && ! in_array( $db, $plan['deleted'], true ) && ! in_array( $db, $plan['kept'], true ), $plan );
 
 /* ---------- Static rules for the module file, which verify.sh does not scan because it is exempt ---------- */
 
