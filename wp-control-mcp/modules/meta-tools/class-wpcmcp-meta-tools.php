@@ -225,11 +225,19 @@ final class WPCMCP_Meta_Tools {
 				continue;
 			}
 			$ability = $tool['ability'];
+			$input_schema = $ability->get_input_schema();
+			if ( ! empty( $tool['external'] ) ) {
+				$input_schema = WPCMCP_External_Bridge::extend_input_schema( $ability, $tool['profile'] );
+				if ( is_wp_error( $input_schema ) ) {
+					$not_found[] = $name;
+					continue;
+				}
+			}
 
 			$items[] = array(
 				'name'          => $name,
 				'mode'          => $tool['mode'],
-				'input_schema'  => self::json_schema( $ability->get_input_schema() ),
+				'input_schema'  => self::json_schema( $input_schema ),
 				'output_schema' => self::json_schema( $ability->get_output_schema() ),
 			);
 		}
@@ -255,7 +263,10 @@ final class WPCMCP_Meta_Tools {
 				if ( 'meta' === $tool['mode'] ) {
 					$preflight_errors[ $index ] = self::error_value( 'wpcmcp_tool_not_found', 'The requested tool was not found.', null );
 				} elseif ( $batch_has_danger && 'danger' === $tool['mode'] ) {
-					$preflight_errors[ $index ] = self::error_value( 'wpcmcp_danger_call_must_be_alone', 'A danger tool must be called by itself.', null );
+					$error_data = ! empty( $tool['external'] ) && array_key_exists( 'reversible', $tool['profile'] )
+						? array( 'reversible' => (bool) $tool['profile']['reversible'] )
+						: null;
+					$preflight_errors[ $index ] = self::error_value( 'wpcmcp_danger_call_must_be_alone', 'A danger tool must be called by itself.', $error_data );
 				}
 			}
 			$prepared[ $index ] = array(
@@ -307,13 +318,20 @@ final class WPCMCP_Meta_Tools {
 
 			if ( is_wp_error( $result ) ) {
 				$code = (string) $result->get_error_code();
+				$error_data = $result->get_error_data();
+				if ( ! empty( $call['tool']['external'] ) && array_key_exists( 'reversible', $call['tool']['profile'] ) ) {
+					if ( ! is_array( $error_data ) ) {
+						$error_data = null === $error_data ? array() : array( 'details' => $error_data );
+					}
+					$error_data['reversible'] = (bool) $call['tool']['profile']['reversible'];
+				}
 				if ( 'ability_invalid_permissions' === $code ) {
 					self::audit_denied_call( $call['name'] );
 				}
 				$results[] = array(
 					'name'   => $call['name'],
 					'status' => 'error',
-					'error'  => self::error_value( $code, $result->get_error_message(), $result->get_error_data() ),
+					'error'  => self::error_value( $code, $result->get_error_message(), $error_data ),
 				);
 				if ( $stop_on_error ) {
 					$stopped = true;
@@ -450,6 +468,9 @@ final class WPCMCP_Meta_Tools {
 
 	private static function is_visible_tool( $tool ) {
 		if ( ! is_array( $tool ) || ! isset( $tool['ability'], $tool['mode'] ) || ! is_object( $tool['ability'] ) || 'meta' === $tool['mode'] ) {
+			return false;
+		}
+		if ( ! empty( $tool['external'] ) && is_wp_error( WPCMCP_External_Bridge::extend_input_schema( $tool['ability'], $tool['profile'] ) ) ) {
 			return false;
 		}
 		// Some permissions depend on an object ID, so there is no answer before the call. Execution still checks them.
