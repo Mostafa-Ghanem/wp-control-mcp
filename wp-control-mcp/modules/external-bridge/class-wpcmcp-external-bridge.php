@@ -62,42 +62,188 @@ final class WPCMCP_External_Bridge {
 			return self::error( 'wpcmcp_tool_not_found', 'The requested tool was not found.', 404 );
 		}
 		if ( in_array( $mode, array( 'write', 'danger' ), true ) && true !== $confirm ) {
-			return self::error( 'wpcmcp_confirmation_required', 'Set call-level confirm to true to apply this write.', 400 );
+			return self::mark_reversible( self::error( 'wpcmcp_confirmation_required', 'Set call-level confirm to true to apply this write.', 400 ), $profile );
 		}
+
+		$base_schema = is_callable( array( $ability, 'get_input_schema' ) ) ? $ability->get_input_schema() : array();
+		$input_schema = self::extend_input_schema( $ability, $profile );
+		if ( is_wp_error( $input_schema ) ) {
+			return self::mark_reversible( $input_schema, $profile );
+		}
+		$arguments = is_array( $arguments ) ? $arguments : ( is_object( $arguments ) ? get_object_vars( $arguments ) : array() );
+		$profile_fields = self::profile_fields( $base_schema, $input_schema );
+		if ( isset( $profile['dry_run_field'] ) && ! array_key_exists( $profile['dry_run_field'], $profile_fields ) ) {
+			return self::mark_reversible( self::error( 'wpcmcp_profile_schema_invalid', 'The preview field is not in the extended input schema.', 500 ), $profile );
+		}
+		$native_arguments = $arguments;
+		foreach ( $profile_fields as $field => $unused ) {
+			unset( $native_arguments[ $field ] );
+		}
+		$defaults = isset( $profile['defaults'] ) && is_array( $profile['defaults'] ) ? $profile['defaults'] : array();
+		foreach ( $defaults as $field => $value ) {
+			if ( ! array_key_exists( $field, $native_arguments ) ) {
+				$native_arguments[ $field ] = $value;
+			}
+		}
+		$input_error = self::validate_profile_input( $arguments, $base_schema, $input_schema );
+		if ( is_wp_error( $input_error ) ) {
+			return self::mark_reversible( $input_error, $profile );
+		}
+		$ability_arguments = ! $base_schema && array() === $native_arguments ? null : $native_arguments;
+
 		if ( 'read' === $mode ) {
-			return $ability->execute( $arguments );
+			$result = self::execute_ability( $ability, $ability_arguments );
+			if ( ! empty( $profile['audit'] ) ) {
+				$status = is_wp_error( $result ) ? ( 'ability_invalid_permissions' === $result->get_error_code() ? 'denied' : 'failed' ) : 'success';
+				self::audit( $name, null, is_wp_error( $result ) ? null : $result, $status, is_wp_error( $result ) ? $result->get_error_code() : '' );
+			}
+			return $result;
 		}
 
 		$state   = isset( $profile['state'] ) && is_callable( $profile['state'] ) ? $profile['state'] : null;
 		$restore = isset( $profile['restore'] ) && is_callable( $profile['restore'] ) ? $profile['restore'] : null;
 
 		// Before the state is read or a checkpoint is made. Otherwise a refused user could trigger the restore callback.
-		$prepared = self::prepare( $ability, $arguments );
+		$prepared = self::prepare( $ability, $ability_arguments );
 		if ( is_wp_error( $prepared ) ) {
-			return $prepared; // The meta-tools audit a refused permission as "denied".
+			return self::mark_reversible( $prepared, $profile ); // The meta-tools audit a refused permission as "denied".
 		}
+
+		if ( isset( $profile['pre_execute'] ) && is_callable( $profile['pre_execute'] ) ) {
+			try {
+				$validation = call_user_func( $profile['pre_execute'], $arguments, $prepared );
+			} catch ( Throwable $e ) {
+				$validation = self::error( 'wpcmcp_profile_validation_failed', 'The external ability could not validate this action.', 500 );
+			}
+			if ( is_wp_error( $validation ) ) {
+				self::audit( $name, null, null, 'failed', $validation->get_error_code() );
+				return self::mark_reversible( $validation, $profile );
+			}
+			if ( true !== $validation ) {
+				self::audit( $name, null, null, 'failed', 'wpcmcp_profile_validation_failed' );
+				return self::mark_reversible( self::error( 'wpcmcp_profile_validation_failed', 'The external ability could not validate this action.', 500 ), $profile );
+			}
+		}
+
+		$dry_run_field = isset( $profile['dry_run_field'] ) && is_string( $profile['dry_run_field'] ) ? $profile['dry_run_field'] : '';
+		if ( '' !== $dry_run_field && true === ( $arguments[ $dry_run_field ] ?? false ) && isset( $profile['preview'] ) && is_callable( $profile['preview'] ) ) {
+			try {
+				$preview = call_user_func( $profile['preview'], $arguments, $prepared );
+			} catch ( Throwable $e ) {
+				$preview = self::error( 'wpcmcp_profile_preview_failed', 'The external ability preview could not be created.', 500 );
+			}
+			if ( is_wp_error( $preview ) ) {
+				self::audit( $name, null, null, 'failed', $preview->get_error_code() );
+				return self::mark_reversible( $preview, $profile );
+			}
+			self::audit( $name, null, $preview, 'dry_run' );
+			return array(
+				'result'     => $preview,
+				'reversible' => array_key_exists( 'reversible', $profile ) ? (bool) $profile['reversible'] : false,
+				'dry_run'    => true,
+			);
+		}
+
 		self::audit( $name, null, null, 'started' );
 
 		if ( $state && $restore ) {
 			if ( ! class_exists( 'WPCMCP_Guard' ) ) {
 				self::audit( $name, null, null, 'failed', 'wpcmcp_guard_unavailable' );
-				return self::error( 'wpcmcp_guard_unavailable', 'The guarded write service is unavailable.', 500 );
+				return self::mark_reversible( self::error( 'wpcmcp_guard_unavailable', 'The guarded write service is unavailable.', 500 ), $profile );
 			}
-			$result = self::execute_guarded( $ability, $name, $arguments, $prepared, $state, $restore );
+			$result = self::execute_guarded( $ability, $name, $ability_arguments, $prepared, $state, $restore );
 			if ( is_wp_error( $result ) && 'wpcmcp_write_failed' !== $result->get_error_code() ) {
 				self::audit( $name, null, null, 'failed', $result->get_error_code() );
 			}
-			return $result;
+			if ( is_array( $result ) && array_key_exists( 'reversible', $profile ) ) {
+				$result['reversible'] = (bool) $profile['reversible'];
+			}
+			return self::mark_reversible( $result, $profile );
 		}
 
-		$result = self::execute_ability( $ability, $arguments );
+		$result = self::execute_ability( $ability, $ability_arguments );
 		if ( is_wp_error( $result ) ) {
 			self::audit( $name, null, null, 'failed', $result->get_error_code() );
-			return $result;
+			return self::mark_reversible( $result, $profile );
 		}
 
 		self::audit( $name, null, $result, 'success' );
-		return array( 'result' => $result, 'reversible' => false );
+		return array(
+			'result'     => $result,
+			'reversible' => array_key_exists( 'reversible', $profile ) ? (bool) $profile['reversible'] : false,
+		);
+	}
+
+	private static function mark_reversible( $result, $profile ) {
+		if ( ! is_wp_error( $result ) || ! is_array( $profile ) || ! array_key_exists( 'reversible', $profile ) ) {
+			return $result;
+		}
+		$data = $result->get_error_data();
+		if ( ! is_array( $data ) ) {
+			$data = null === $data ? array() : array( 'details' => $data );
+		}
+		$data['reversible'] = (bool) $profile['reversible'];
+		return new WP_Error( $result->get_error_code(), $result->get_error_message(), $data );
+	}
+
+	/**
+	 * Return a profile-extended schema without changing the ability schema.
+	 * A profile may add fields and type-safe defaults; it cannot remove or change upstream inputs.
+	 */
+	public static function extend_input_schema( $ability, $profile ) {
+		$schema = is_object( $ability ) && is_callable( array( $ability, 'get_input_schema' ) ) ? $ability->get_input_schema() : array();
+		if ( ! is_array( $schema ) ) {
+			return self::error( 'wpcmcp_profile_schema_invalid', 'The external ability input schema is invalid.', 500 );
+		}
+		$base_properties = isset( $schema['properties'] ) && is_array( $schema['properties'] ) ? $schema['properties'] : array();
+		$defaults = isset( $profile['defaults'] ) && is_array( $profile['defaults'] ) ? $profile['defaults'] : array();
+		foreach ( $defaults as $field => $value ) {
+			if ( ! is_string( $field ) || ! isset( $base_properties[ $field ] ) || ! is_array( $base_properties[ $field ] ) ) {
+				return self::error( 'wpcmcp_profile_schema_invalid', 'A profile default is not an upstream input field.', 500 );
+			}
+			$types = isset( $base_properties[ $field ]['type'] ) ? (array) $base_properties[ $field ]['type'] : array();
+			if ( $types && ! self::profile_value_matches_type( $value, $types ) ) {
+				return self::error( 'wpcmcp_profile_schema_invalid', 'A profile default does not match the upstream input type.', 500 );
+			}
+		}
+		if ( ! isset( $profile['input_schema'] ) ) {
+			return $schema;
+		}
+		if ( ! is_callable( $profile['input_schema'] ) ) {
+			return self::error( 'wpcmcp_profile_schema_invalid', 'The external ability input schema is invalid.', 500 );
+		}
+
+		try {
+			$extended = call_user_func( $profile['input_schema'], $schema );
+		} catch ( Throwable $e ) {
+			$extended = null;
+		}
+		if ( ! is_array( $extended ) || ! isset( $extended['properties'] ) || ! is_array( $extended['properties'] ) || ( isset( $schema['type'] ) && ( ! isset( $extended['type'] ) || $schema['type'] !== $extended['type'] ) ) ) {
+			return self::error( 'wpcmcp_profile_schema_invalid', 'The external ability input schema is invalid.', 500 );
+		}
+
+		foreach ( $base_properties as $field => $definition ) {
+			$extended_definition = array_key_exists( $field, $extended['properties'] ) ? $extended['properties'][ $field ] : null;
+			if ( $definition === $extended_definition ) {
+				continue;
+			}
+			$without_default = is_array( $extended_definition ) ? $extended_definition : array();
+			$default = array_key_exists( 'default', $without_default ) ? $without_default['default'] : null;
+			unset( $without_default['default'] );
+			$types = is_array( $definition ) && isset( $definition['type'] ) ? (array) $definition['type'] : array();
+			if ( ! is_array( $definition ) || ! is_array( $extended_definition ) || array_key_exists( 'default', $definition ) || $definition !== $without_default || ! $types || ! self::profile_value_matches_type( $default, $types ) ) {
+				return self::error( 'wpcmcp_profile_schema_invalid', 'The profile cannot remove or change an upstream input field.', 500 );
+			}
+		}
+		$base_required = isset( $schema['required'] ) && is_array( $schema['required'] ) ? $schema['required'] : array();
+		$extended_required = isset( $extended['required'] ) && is_array( $extended['required'] ) ? $extended['required'] : array();
+		if ( array_diff( $base_required, $extended_required ) ) {
+			return self::error( 'wpcmcp_profile_schema_invalid', 'The profile cannot remove an upstream required field.', 500 );
+		}
+		if ( isset( $schema['additionalProperties'] ) && false === $schema['additionalProperties'] && ( ! isset( $extended['additionalProperties'] ) || false !== $extended['additionalProperties'] ) ) {
+			return self::error( 'wpcmcp_profile_schema_invalid', 'The profile cannot allow unknown upstream input fields.', 500 );
+		}
+		return $extended;
 	}
 
 	public static function add_settings_page() {
@@ -315,8 +461,105 @@ final class WPCMCP_External_Bridge {
 		return self::$profile_cache[ $provider ];
 	}
 
+	private static function profile_fields( $base_schema, $extended_schema ) {
+		$base = isset( $base_schema['properties'] ) && is_array( $base_schema['properties'] ) ? $base_schema['properties'] : array();
+		$extended = isset( $extended_schema['properties'] ) && is_array( $extended_schema['properties'] ) ? $extended_schema['properties'] : array();
+		return array_diff_key( $extended, $base );
+	}
+
+	private static function validate_profile_input( $arguments, $base_schema, $extended_schema ) {
+		$fields = self::profile_fields( $base_schema, $extended_schema );
+		$base_required = isset( $base_schema['required'] ) && is_array( $base_schema['required'] ) ? $base_schema['required'] : array();
+		$required = isset( $extended_schema['required'] ) && is_array( $extended_schema['required'] ) ? array_diff( $extended_schema['required'], $base_required ) : array();
+		foreach ( $required as $field ) {
+			if ( ! array_key_exists( $field, $arguments ) ) {
+				return self::error( 'wpcmcp_profile_input_invalid', 'A required confirmation field is missing.', 400 );
+			}
+		}
+		foreach ( $fields as $field => $definition ) {
+			if ( ! array_key_exists( $field, $arguments ) ) {
+				continue;
+			}
+			$value = $arguments[ $field ];
+			$types = isset( $definition['type'] ) ? (array) $definition['type'] : array();
+			if ( $types && ! self::profile_value_matches_type( $value, $types ) ) {
+				return self::error( 'wpcmcp_profile_input_invalid', 'A confirmation field has the wrong type.', 400 );
+			}
+			if ( isset( $definition['enum'] ) && is_array( $definition['enum'] ) && ! in_array( $value, $definition['enum'], true ) ) {
+				return self::error( 'wpcmcp_profile_input_invalid', 'A confirmation field has an unsupported value.', 400 );
+			}
+			if ( is_string( $value ) && ( ( isset( $definition['minLength'] ) && strlen( $value ) < (int) $definition['minLength'] ) || ( isset( $definition['maxLength'] ) && strlen( $value ) > (int) $definition['maxLength'] ) ) ) {
+				return self::error( 'wpcmcp_profile_input_invalid', 'A confirmation field has the wrong length.', 400 );
+			}
+			if ( is_numeric( $value ) && ( ( isset( $definition['minimum'] ) && $value < $definition['minimum'] ) || ( isset( $definition['maximum'] ) && $value > $definition['maximum'] ) ) ) {
+				return self::error( 'wpcmcp_profile_input_invalid', 'A confirmation field is out of range.', 400 );
+			}
+		}
+		return true;
+	}
+
+	private static function profile_value_matches_type( $value, $types ) {
+		foreach ( $types as $type ) {
+			switch ( $type ) {
+				case 'object':
+					if ( is_object( $value ) || ( is_array( $value ) && ( array() === $value || array_keys( $value ) !== range( 0, count( $value ) - 1 ) ) ) ) {
+						return true;
+					}
+					break;
+				case 'array':
+					if ( is_array( $value ) && ( array() === $value || array_keys( $value ) === range( 0, count( $value ) - 1 ) ) ) {
+						return true;
+					}
+					break;
+				case 'string':
+					if ( is_string( $value ) ) {
+						return true;
+					}
+					break;
+				case 'integer':
+					if ( is_int( $value ) ) {
+						return true;
+					}
+					break;
+				case 'number':
+					if ( is_int( $value ) || is_float( $value ) ) {
+						return true;
+					}
+					break;
+				case 'boolean':
+					if ( is_bool( $value ) ) {
+						return true;
+					}
+					break;
+				case 'null':
+					if ( null === $value ) {
+						return true;
+					}
+					break;
+			}
+		}
+		return false;
+	}
+
 	private static function valid_profile( $profile ) {
 		if ( ! is_array( $profile ) || ! isset( $profile['mode'] ) || ! in_array( $profile['mode'], array( 'read', 'write', 'danger' ), true ) ) {
+			return false;
+		}
+		foreach ( array( 'input_schema', 'pre_execute', 'preview' ) as $hook ) {
+			if ( isset( $profile[ $hook ] ) && ! is_callable( $profile[ $hook ] ) ) {
+				return false;
+			}
+		}
+		if ( isset( $profile['reversible'] ) && ! is_bool( $profile['reversible'] ) ) {
+			return false;
+		}
+		if ( isset( $profile['defaults'] ) && ! is_array( $profile['defaults'] ) ) {
+			return false;
+		}
+		if ( isset( $profile['audit'] ) && ! is_bool( $profile['audit'] ) ) {
+			return false;
+		}
+		if ( isset( $profile['dry_run_field'] ) && ( ! is_string( $profile['dry_run_field'] ) || '' === $profile['dry_run_field'] || ! isset( $profile['preview'] ) || ! is_callable( $profile['preview'] ) ) ) {
 			return false;
 		}
 		// Both or neither: half a pair, or a callback that does not exist, must not turn into a write without a rollback.
