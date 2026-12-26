@@ -1,0 +1,2 @@
+wpml-translation-create
+wpml-translation-link
