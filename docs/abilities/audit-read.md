@@ -56,7 +56,7 @@ Where each type keeps its metadata. A field the writer does not store is null.
 | `wpcmcp_seo_ckpt` | `class-wpcmcp-seo-abilities.php` | `_wpcmcp_snapshot` | `page` | payload `page_id` | null |
 | `wpcmcp_redir_cp` | `class-wpcmcp-redirect-support.php` | `_wpcmcp_snapshot` | `redirect` | null | payload `ability_name` |
 
-Never returned, for any type: the saved state, code, Elementor elements, SEO values, redirect URLs, or the stored code body (`post_content` of `wpcmcp_code_cp`, which is base64). Only the keys in the table are read from a payload.
+Never returned, for any type: the saved state, code, Elementor elements, SEO values, redirect URLs, or the stored code body (`post_content` of `wpcmcp_code_cp`, which is base64). From a payload, only the keys in the table are copied out. The keys that its writer always sets are checked for presence, which decides `corrupt`.
 
 Only private checkpoint posts are listed. That is the status the writers use.
 
