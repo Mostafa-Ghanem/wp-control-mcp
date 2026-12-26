@@ -33,6 +33,11 @@ final class WPCMCP_User_Enum_Guard {
 		return $state['enabled'];
 	}
 
+	/** Only anonymous requests are ever restricted. */
+	private static function applies() {
+		return self::is_enabled() && ! is_user_logged_in();
+	}
+
 	public static function hooks_active() {
 		return false !== has_filter( 'rest_request_before_callbacks', array( __CLASS__, 'block_anonymous_rest_users' ) )
 			&& false !== has_filter( 'wp_sitemaps_add_provider', array( __CLASS__, 'remove_users_sitemap' ) )
@@ -44,18 +49,19 @@ final class WPCMCP_User_Enum_Guard {
 	 * request passes through to core's own permission checks (block editor included).
 	 */
 	public static function block_anonymous_rest_users( $response, $handler, $request ) {
-		if ( is_wp_error( $response ) || ! self::is_enabled() || is_user_logged_in() ) { return $response; }
+		if ( is_wp_error( $response ) || ! self::applies() ) { return $response; }
 		if ( ! preg_match( '#^/wp/v2/users(?:[/\s]|$)#i', (string) $request->get_route() ) ) { return $response; }
 		return new WP_Error( 'wpcmcp_user_enumeration_restricted', __( 'Authentication is required to access users.', 'wp-control-mcp' ), array( 'status' => 401 ) );
 	}
 
+	/** Core adds providers on init, after WordPress has identified the current user. */
 	public static function remove_users_sitemap( $provider, $name ) {
-		return 'users' === $name && self::is_enabled() ? false : $provider;
+		return 'users' === $name && self::applies() ? false : $provider;
 	}
 
 	public static function send_users_sitemap_404() {
 		global $wp_query;
-		if ( 'users' !== get_query_var( 'sitemap' ) || ! self::is_enabled() ) { return; }
+		if ( 'users' !== get_query_var( 'sitemap' ) || ! self::applies() ) { return; }
 		$wp_query->set_404();
 		status_header( 404 );
 		nocache_headers();

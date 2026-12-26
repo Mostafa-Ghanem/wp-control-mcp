@@ -70,7 +70,7 @@ Requires `manage_options` and an active Redirection plugin. Redirection's REST A
 1. Call with `dry_run=true` to read the current state and `modified_gmt`.
 2. Call with `confirm=true` and `expected_modified_gmt` to enable. Pass `enabled=false` as well to undo.
 
-While enabled, anonymous requests to `/wp/v2/users` and everything below it return 401, and the core users sitemap returns 404. Logged-in requests are untouched, so the block editor keeps working. Anonymous `_embed` requests no longer include post author details. Each change is checkpointed, verified, rolled back on failure, and audited.
+While enabled, anonymous requests to `/wp/v2/users` and everything below it return 401, and anonymous requests for the core users sitemap return 404. Logged-in requests to both are untouched, so the block editor keeps working. Anonymous `_embed` requests no longer include post author details. Each change is checkpointed, verified, rolled back on failure, and audited.
 
 Not covered: author archives (`/?author=N`), oEmbed author names, and the author sitemaps of Yoast or Rank Math. Protection stops if this plugin is deactivated.
 

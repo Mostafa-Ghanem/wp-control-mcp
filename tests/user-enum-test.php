@@ -144,6 +144,9 @@ check( 'other sitemap URLs unaffected', array( 200, false ) === sitemap_status( 
 $t['user'] = 7;
 foreach ( array( '/wp/v2/users', '/wp/v2/users/me', '/wp/v2/users/7' ) as $route ) { check( "logged in allowed: $route", null === rest( $route ) ); }
 
+check( 'logged in: users sitemap provider kept', 'P' === apply_filters( 'wp_sitemaps_add_provider', 'P', 'users' ) );
+check( 'logged in: users sitemap URL not 404', array( 200, false ) === sitemap_status( 'users' ) );
+
 // No-op, then a disable in the same second.
 $count = count( $t['posts'] );
 $noop  = run( array( 'confirm' => true, 'expected_modified_gmt' => $on['modified_gmt'] ) );
