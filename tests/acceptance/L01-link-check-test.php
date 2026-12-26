@@ -203,10 +203,26 @@ check( '405 falls back to a GET limited to 4 KB', 1 === count( $get_requests ) &
 wpcmcp_link_reset_fixture();
 $known_post = 'https://example.test/existing-post';
 $known_file = 'https://example.test/wp-stubs.php';
+$password_post = 'https://example.test/private-post';
 $GLOBALS['wpcmcp_link_post_ids'][ $known_post ] = 99;
-$scan_id = wpcmcp_link_scan( array( 8 => '<a href="' . $known_post . '">post</a><img src="' . $known_file . '" />' ) );
+wps_post( 99, array( 'post_type' => 'page', 'post_status' => 'publish' ) );
+wps_post( 98, array( 'post_type' => 'page', 'post_status' => 'publish', 'post_password' => 'secret' ) );
+$GLOBALS['wpcmcp_link_post_ids'][ $password_post ] = 98;
+$scan_id = wpcmcp_link_scan( array( 8 => '<a href="' . $known_post . '">post</a><a href="' . $password_post . '">password</a><img src="' . $known_file . '" />' ) );
 wpcmcp_link_run_to_end( $scan_id );
 check( 'internal post and file links are checked locally first', 0 === count( $GLOBALS['wpcmcp_link_requests'] ), $GLOBALS['wpcmcp_link_requests'] );
+$results = wpcmcp_link_results( $scan_id );
+check( 'password protected content is not checked behind its gate', 'unknown' === ( wpcmcp_link_item( $results, $password_post )['status'] ?? '' ), $results );
+
+/* Each cron step checks at most 20 URLs and applies the five-second timeout to each request. */
+wpcmcp_link_reset_fixture();
+$content = '';
+for ( $i = 0; $i < 21; $i++ ) { $content .= '<a href="https://8.8.8.8/cap-' . $i . '">item</a>'; }
+$scan_id = wpcmcp_link_scan( array( 9 => $content ) );
+WPCMCP_Link_Check::run_step( $scan_id );
+check( 'one cron step checks at most 20 URLs', 20 === count( $GLOBALS['wpcmcp_link_requests'] ), $GLOBALS['wpcmcp_link_requests'] );
+$timeouts = array_filter( $GLOBALS['wpcmcp_link_requests'], static function ( $request ) { return 5 !== ( $request['args']['timeout'] ?? 0 ) || 0 !== ( $request['args']['redirection'] ?? -1 ); } );
+check( 'each request has a five-second timeout and manual redirect handling', 0 === count( $timeouts ), $timeouts );
 
 /* Elementor URL settings are read via WPCMCP_Elementor_Support, and sources are deduplicated by post. */
 wpcmcp_link_reset_fixture();
@@ -215,6 +231,7 @@ $GLOBALS['wpcmcp_link_responses'][ 'HEAD ' . $elementor_url ] = array( 'response
 for ( $id = 100; $id < 150; $id++ ) {
 	wps_post( $id, array( 'post_type' => 'post', 'post_status' => 'publish', 'post_content' => '<a href="' . $elementor_url . '">shared</a>', 'post_title' => 'Post ' . $id ) );
 }
+update_post_meta( 100, '_elementor_data', wp_json_encode( array( 'settings' => array( 'image' => array( 'url' => $elementor_url ) ) ) ) );
 WPCMCP_Elementor_Support::$data[100] = array( array( 'settings' => array( 'image' => array( 'url' => $elementor_url ) ) ) );
 $scan = call( 'link-scan-start' );
 check( 'shared URL scan starts', ! is_wp_error( $scan ) && isset( $scan['scan_id'] ), $scan );
