@@ -18,12 +18,15 @@ final class WPCMCP_Plugin {
 		add_action( 'init', array( 'WPCMCP_Elementor_Checkpoint', 'register_post_type' ), 6 );
 		add_action( 'init', array( 'WPCMCP_Code_Checkpoint', 'register_post_type' ), 7 );
 		add_action( 'init', array( 'WPCMCP_Content_Checkpoint', 'register_post_type' ), 8 );
+		add_action( 'init', array( 'WPCMCP_State_Checkpoint', 'register_post_type' ), 9 );
 		add_action( 'init', array( 'WPCMCP_Redirect_Support', 'register_post_type' ), 8 );
 		add_action( 'wp_abilities_api_categories_init', array( 'WPCMCP_Abilities', 'register_category' ) );
 		add_action( 'wp_abilities_api_init', array( 'WPCMCP_Abilities', 'register_abilities' ) );
+		add_action( 'wp_abilities_api_init', array( 'WPCMCP_Module_Registry', 'register_abilities' ), 20 );
 		add_action( 'mcp_adapter_init', array( $this, 'register_mcp_server' ) );
 		add_action( 'admin_notices', array( $this, 'dependency_notices' ) );
 		WPCMCP_User_Enum_Guard::boot();
+		WPCMCP_Module_Registry::boot();
 	}
 
 	public function register_mcp_server( $adapter ) {
@@ -55,5 +58,8 @@ final class WPCMCP_Plugin {
 		if ( version_compare( get_bloginfo( 'version' ), '6.9', '<' ) ) { echo '<div class="notice notice-error"><p>' . esc_html__( 'Grenada WP Control requires WordPress 6.9 or newer.', 'wp-control-mcp' ) . '</p></div>'; }
 		if ( ! function_exists( 'wp_register_ability' ) ) { echo '<div class="notice notice-error"><p>' . esc_html__( 'The WordPress Abilities API is unavailable.', 'wp-control-mcp' ) . '</p></div>'; }
 		if ( ! class_exists( '\\WP\\MCP\\Core\\McpAdapter' ) ) { echo '<div class="notice notice-warning"><p>' . esc_html__( 'Install and activate the official WordPress MCP Adapter to expose Grenada WP Control over MCP.', 'wp-control-mcp' ) . '</p></div>'; }
+		foreach ( WPCMCP_Module_Registry::errors() as $slug => $error ) {
+			echo '<div class="notice notice-error"><p>' . esc_html__( 'Grenada WP Control skipped module:', 'wp-control-mcp' ) . ' ' . esc_html( $slug . ' - ' . $error->get_error_message() ) . '</p></div>';
+		}
 	}
 }

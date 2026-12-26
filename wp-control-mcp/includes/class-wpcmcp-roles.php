@@ -26,6 +26,11 @@ final class WPCMCP_Roles {
 			self::CAP_VIEW_DIAGNOSTICS => true,
 			self::CAP_MANAGE_SECURITY => true,
 		);
+		if ( class_exists( 'WPCMCP_Module_Registry' ) ) {
+			foreach ( WPCMCP_Module_Registry::service_caps() as $capability ) {
+				$caps[ $capability ] = true;
+			}
+		}
 		$role = get_role( self::ROLE );
 		if ( ! $role ) {
 			add_role( self::ROLE, __( 'Grenada MCP Service', 'wp-control-mcp' ), $caps );

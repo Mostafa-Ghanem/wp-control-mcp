@@ -110,15 +110,21 @@ class Phase7MediaTrashTests(unittest.TestCase):
         self.assertIn("array('WPCMCP_Media_Abilities','update_alt')", self.abilities)
         self.assertIn("array('WPCMCP_Page_Lifecycle_Abilities','restore_page')", self.abilities)
 
-    def test_existing_static_verifier_covers_new_files_and_ability_count(self) -> None:
+    def test_existing_static_verifier_covers_new_files_and_manifests(self) -> None:
         verifier = (ROOT / "tests" / "verify.sh").read_text(encoding="utf-8")
+        legacy_verifier = (ROOT / "tests" / "verify.d" / "00-legacy.sh").read_text(encoding="utf-8")
         for file_name in (
             "class-wpcmcp-content-checkpoint.php",
             "class-wpcmcp-media-abilities.php",
             "class-wpcmcp-page-lifecycle-abilities.php",
         ):
-            self.assertIn(file_name, verifier)
-        self.assertIn('test "$ability_count" = "43"', verifier)
+            self.assertTrue((INCLUDES / file_name).is_file())
+        self.assertIn('find "$PLUGIN" -type f -name \'*.php\' -print0', legacy_verifier)
+        self.assertIn('tests/acceptance/*-test.php', verifier)
+        self.assertTrue((ROOT / "tests" / "acceptance" / "F02-manifest-test.php").is_file())
+        self.assertNotIn('test "$ability_count" = "43"', legacy_verifier)
+        self.assertNotIn('grep -q "elementor/get-page-structure" "$PLUGIN/includes/class-wpcmcp-elementor-support.php"', legacy_verifier)
+        self.assertNotIn('wp_get_ability', legacy_verifier)
 
     def test_readme_documents_core_behavior_and_scope(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

@@ -4,15 +4,20 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - 'phase6/**'
+      - 'phase*/**'
+      - 'task/**'
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['7.4', '8.4']
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.2'
+          php-version: ${{ matrix.php-version }}
       - name: PHP syntax and static verification
         run: bash tests/verify.sh
