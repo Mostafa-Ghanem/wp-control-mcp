@@ -15,6 +15,7 @@ final class WPCMCP_Abilities {
 			'grenada-wp-control/theme-list','grenada-wp-control/theme-get-active','grenada-wp-control/plugin-update-managed-file','grenada-wp-control/theme-create-child-theme','grenada-wp-control/theme-get-managed-file','grenada-wp-control/theme-update-managed-file','grenada-wp-control/theme-check-template-errors',
 			'grenada-wp-control/performance-run-audit','grenada-wp-control/performance-check-autoloaded-options','grenada-wp-control/performance-check-cron','grenada-wp-control/performance-check-object-cache',
 			'grenada-wp-control/debug-get-wp-debug-status','grenada-wp-control/security-run-audit','grenada-wp-control/security-check-debug-exposure','grenada-wp-control/security-check-file-permissions',
+			...WPCMCP_SEO_Abilities::tool_names(),
 		);
 	}
 
