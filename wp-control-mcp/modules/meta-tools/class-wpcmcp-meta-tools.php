@@ -1,0 +1,446 @@
+<?php
+
+defined( 'ABSPATH' ) || exit;
+
+final class WPCMCP_Meta_Tools {
+	const PREFIX = 'grenada-wp-control/';
+	const TOOL_NAMES = array(
+		'grenada-wp-control/tools-search',
+		'grenada-wp-control/tools-get-schemas',
+		'grenada-wp-control/tools-execute',
+	);
+
+	public static function abilities() {
+		return array(
+			array(
+				'name'          => 'tools-search',
+				'label'         => 'Search Grenada WP Control Tools',
+				'description'   => 'Start here. Find the Grenada WP Control abilities available to the current user. Then call tools-get-schemas with the returned names, followed by tools-execute. An empty query lists every available ability by name.',
+				'mode'          => 'meta',
+				'capability'    => 'edit_pages',
+				'callback'      => array( __CLASS__, 'tools_search' ),
+				'input_schema'  => array(
+					'type'                 => 'object',
+					'properties'           => array(
+						'query' => array( 'type' => 'string', 'default' => '', 'description' => 'Words to find in a tool name, label, keywords, or description. Leave empty to list all available tools.' ),
+						'limit' => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 20, 'default' => 8, 'description' => 'Maximum number of items to return.' ),
+					),
+					'required'             => array(),
+					'additionalProperties' => false,
+				),
+				'output_schema' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'total' => array( 'type' => 'integer' ),
+						'items' => array(
+							'type'  => 'array',
+							'items' => array(
+								'type'                 => 'object',
+								'properties'           => array(
+									'name'             => array( 'type' => 'string' ),
+									'label'            => array( 'type' => 'string' ),
+									'description'      => array( 'type' => 'string' ),
+									'mode'             => array( 'type' => 'string', 'enum' => array( 'read', 'write', 'danger' ) ),
+									'requires_confirm' => array( 'type' => 'boolean' ),
+								),
+								'required'             => array( 'name', 'label', 'description', 'mode', 'requires_confirm' ),
+								'additionalProperties' => false,
+							),
+						),
+					),
+					'required'             => array( 'total', 'items' ),
+					'additionalProperties' => false,
+				),
+			),
+			array(
+				'name'          => 'tools-get-schemas',
+				'label'         => 'Get Grenada WP Control Tool Schemas',
+				'description'   => 'After tools-search, call this with one or more returned names to get their full input and output schemas. Then call tools-execute with schema-compliant arguments. Names the current user cannot access are returned in not_found.',
+				'mode'          => 'meta',
+				'capability'    => 'edit_pages',
+				'callback'      => array( __CLASS__, 'tools_get_schemas' ),
+				'input_schema'  => array(
+					'type'                 => 'object',
+					'properties'           => array(
+						'names' => array(
+							'type'        => 'array',
+							'minItems'    => 1,
+							'maxItems'    => 20,
+							'description' => 'Full ability names returned by tools-search.',
+							'items'       => array( 'type' => 'string', 'minLength' => 1 ),
+						),
+					),
+					'required'             => array( 'names' ),
+					'additionalProperties' => false,
+				),
+				'output_schema' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'items' => array(
+							'type'  => 'array',
+							'items' => array(
+								'type'                 => 'object',
+								'properties'           => array(
+									'name'          => array( 'type' => 'string' ),
+									'mode'          => array( 'type' => 'string', 'enum' => array( 'read', 'write', 'danger' ) ),
+									'input_schema'  => array( 'type' => 'object' ),
+									'output_schema' => array( 'type' => 'object' ),
+								),
+								'required'             => array( 'name', 'mode', 'input_schema', 'output_schema' ),
+								'additionalProperties' => false,
+							),
+						),
+						'not_found' => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+					),
+					'required'             => array( 'items', 'not_found' ),
+					'additionalProperties' => false,
+				),
+			),
+			array(
+				'name'          => 'tools-execute',
+				'label'         => 'Execute Grenada WP Control Tools',
+				'description'   => 'Use this after tools-search and tools-get-schemas. Calls run one after another; a batch is not a transaction, so successful earlier writes are not rolled back if a later call fails. Each ability enforces its own permissions and confirmation rules. A danger tool must be the only call in its batch.',
+				'mode'          => 'meta',
+				'capability'    => 'edit_pages',
+				'callback'      => array( __CLASS__, 'tools_execute' ),
+				'input_schema'  => array(
+					'type'                 => 'object',
+					'properties'           => array(
+						'calls' => array(
+							'type'        => 'array',
+							'minItems'    => 1,
+							'maxItems'    => 20,
+							'description' => 'Ordered ability calls. Each call has the full name and its own schema-compliant arguments.',
+							'items'       => array(
+								'type'                 => 'object',
+								'properties'           => array(
+									'name'      => array( 'type' => 'string', 'minLength' => 1 ),
+									'arguments' => array( 'type' => 'object', 'description' => 'Arguments for this ability. Confirmation, when needed, belongs here.' ),
+								),
+								'required'             => array( 'name', 'arguments' ),
+								'additionalProperties' => false,
+							),
+						),
+						'stop_on_error' => array( 'type' => 'boolean', 'default' => true, 'description' => 'Skip remaining calls after the first execution error.' ),
+					),
+					'required'             => array( 'calls' ),
+					'additionalProperties' => false,
+				),
+				'output_schema' => self::execute_output_schema(),
+			),
+		);
+	}
+
+	public static function boot() {
+		add_action( 'mcp_adapter_init', array( __CLASS__, 'register_mcp_server' ) );
+	}
+
+	public static function register_mcp_server( $adapter ) {
+		if ( ! class_exists( '\\WP\\MCP\\Core\\McpAdapter' ) || ! class_exists( '\\WP\\MCP\\Transport\\HttpTransport' ) ) {
+			return;
+		}
+
+		$adapter->create_server(
+			'grenada-wp-control-meta',
+			'wp-control-mcp',
+			'meta',
+			'Grenada WP Control Meta Tools',
+			'Find available Grenada WP Control abilities, inspect their schemas, and execute them in order. A batch is not a transaction.',
+			WPCMCP_VERSION,
+			array( \WP\MCP\Transport\HttpTransport::class ),
+			\WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler::class,
+			\WP\MCP\Infrastructure\Observability\NullMcpObservabilityHandler::class,
+			self::TOOL_NAMES,
+			array(),
+			array(),
+			static function () {
+				if ( ! is_user_logged_in() ) {
+					return new WP_Error( 'wpcmcp_not_authenticated', __( 'WordPress authentication is required.', 'wp-control-mcp' ), array( 'status' => 401 ) );
+				}
+				if ( ! current_user_can( 'edit_pages' ) ) {
+					return new WP_Error( 'wpcmcp_insufficient_permissions', __( 'The MCP service user must be allowed to edit pages.', 'wp-control-mcp' ), array( 'status' => 403 ) );
+				}
+				return true;
+			}
+		);
+	}
+
+	public static function tools_search( $input = array() ) {
+		$input = self::as_array( $input );
+		$query = isset( $input['query'] ) && is_string( $input['query'] ) ? trim( $input['query'] ) : '';
+		$limit = isset( $input['limit'] ) ? (int) $input['limit'] : 8;
+		$limit = max( 1, min( 20, $limit ) );
+		$tokens = self::query_tokens( $query );
+		$matches = array();
+
+		foreach ( function_exists( 'wp_get_abilities' ) ? wp_get_abilities() : array() as $name => $ability ) {
+			if ( ! is_object( $ability ) || ! self::is_visible_ability( $name, $ability ) ) {
+				continue;
+			}
+
+			$rank = self::match_rank( $ability, $tokens );
+			if ( null === $rank ) {
+				continue;
+			}
+			$matches[] = array(
+				'rank' => $rank,
+				'item' => array(
+					'name'             => $name,
+					'label'            => $ability->get_label(),
+					'description'      => $ability->get_description(),
+					'mode'             => self::mode_for( $ability ),
+					'requires_confirm' => self::requires_confirm( $ability ),
+				),
+			);
+		}
+
+		usort( $matches, static function ( $left, $right ) {
+			if ( $left['rank'] !== $right['rank'] ) {
+				return $left['rank'] <=> $right['rank'];
+			}
+			return strcmp( $left['item']['name'], $right['item']['name'] );
+		} );
+
+		$items = array_map( static function ( $match ) { return $match['item']; }, $matches );
+		return array( 'total' => count( $items ), 'items' => array_slice( $items, 0, $limit ) );
+	}
+
+	public static function tools_get_schemas( $input = array() ) {
+		$input = self::as_array( $input );
+		$items = array();
+		$not_found = array();
+
+		foreach ( isset( $input['names'] ) && is_array( $input['names'] ) ? $input['names'] : array() as $name ) {
+			if ( ! is_string( $name ) || ! self::is_first_party_name( $name ) || ! function_exists( 'wp_has_ability' ) || ! wp_has_ability( $name ) ) {
+				$not_found[] = $name;
+				continue;
+			}
+
+			$ability = wp_get_ability( $name );
+			if ( ! is_object( $ability ) || ! self::is_visible_ability( $name, $ability ) ) {
+				$not_found[] = $name;
+				continue;
+			}
+
+			$items[] = array(
+				'name'          => $name,
+				'mode'          => self::mode_for( $ability ),
+				'input_schema'  => $ability->get_input_schema(),
+				'output_schema' => $ability->get_output_schema(),
+			);
+		}
+
+		return array( 'items' => $items, 'not_found' => $not_found );
+	}
+
+	public static function tools_execute( $input = array() ) {
+		$input = self::as_array( $input );
+		$calls = isset( $input['calls'] ) && is_array( $input['calls'] ) ? $input['calls'] : array();
+		$prepared = array();
+		$preflight_errors = array();
+		$batch_has_danger = count( $calls ) > 1;
+
+		// Resolve every name and batch restriction before calling any ability.
+		foreach ( $calls as $index => $call ) {
+			$call = self::as_array( $call );
+			$name = isset( $call['name'] ) && is_string( $call['name'] ) ? $call['name'] : '';
+			$ability = null;
+			if ( ! self::is_first_party_name( $name ) || ! function_exists( 'wp_has_ability' ) || ! wp_has_ability( $name ) ) {
+				$preflight_errors[ $index ] = self::error_value( 'wpcmcp_tool_not_found', 'The requested tool was not found.', null );
+			} else {
+				$ability = wp_get_ability( $name );
+				if ( ! is_object( $ability ) || 'meta' === self::mode_for( $ability ) ) {
+					$preflight_errors[ $index ] = self::error_value( 'wpcmcp_tool_not_found', 'The requested tool was not found.', null );
+				} elseif ( $batch_has_danger && 'danger' === self::mode_for( $ability ) ) {
+					$preflight_errors[ $index ] = self::error_value( 'wpcmcp_danger_call_must_be_alone', 'A danger tool must be called by itself.', null );
+				}
+			}
+			$prepared[ $index ] = array( 'name' => $name, 'arguments' => isset( $call['arguments'] ) ? self::as_array( $call['arguments'] ) : array(), 'ability' => $ability );
+		}
+
+		if ( $preflight_errors ) {
+			$results = array();
+			foreach ( $prepared as $index => $call ) {
+				if ( isset( $preflight_errors[ $index ] ) ) {
+					$results[] = array( 'name' => $call['name'], 'status' => 'error', 'error' => $preflight_errors[ $index ] );
+				} else {
+					$results[] = array( 'name' => $call['name'], 'status' => 'skipped' );
+				}
+			}
+			return self::execution_summary( $results, 0 );
+		}
+
+		$results = array();
+		$executed = 0;
+		$stop_on_error = ! array_key_exists( 'stop_on_error', $input ) || true === $input['stop_on_error'];
+		$stopped = false;
+		foreach ( $prepared as $call ) {
+			if ( $stopped ) {
+				$results[] = array( 'name' => $call['name'], 'status' => 'skipped' );
+				continue;
+			}
+
+			$executed++;
+			try {
+				$result = $call['ability']->execute( $call['arguments'] );
+			} catch ( Throwable $e ) {
+				$result = new WP_Error( 'wpcmcp_tool_exception', 'The ability raised an exception.', array( 'status' => 500 ) );
+			}
+
+			if ( is_wp_error( $result ) ) {
+				$code = (string) $result->get_error_code();
+				if ( 'ability_invalid_permissions' === $code ) {
+					self::audit_denied_call( $call['name'] );
+				}
+				$results[] = array(
+					'name'   => $call['name'],
+					'status' => 'error',
+					'error'  => self::error_value( $code, $result->get_error_message(), $result->get_error_data() ),
+				);
+				if ( $stop_on_error ) {
+					$stopped = true;
+				}
+				continue;
+			}
+
+			$results[] = array( 'name' => $call['name'], 'status' => 'ok', 'data' => $result );
+		}
+
+		return self::execution_summary( $results, $executed );
+	}
+
+	private static function execute_output_schema() {
+		$json_value = array( 'type' => array( 'object', 'array', 'string', 'number', 'integer', 'boolean', 'null' ) );
+		return array(
+			'type'       => 'object',
+			'properties' => array(
+				'results' => array(
+					'type'  => 'array',
+					'items' => array(
+						'type'                 => 'object',
+						'properties'           => array(
+							'name'   => array( 'type' => 'string' ),
+							'status' => array( 'type' => 'string', 'enum' => array( 'ok', 'error', 'skipped' ) ),
+							'data'   => $json_value,
+							'error'  => array(
+								'type'                 => 'object',
+								'properties'           => array( 'code' => array( 'type' => 'string' ), 'message' => array( 'type' => 'string' ), 'data' => $json_value ),
+								'required'             => array( 'code', 'message', 'data' ),
+								'additionalProperties' => false,
+							),
+						),
+						'required'             => array( 'name', 'status' ),
+						'additionalProperties' => false,
+					),
+				),
+				'executed' => array( 'type' => 'integer' ),
+				'failed'   => array( 'type' => 'integer' ),
+				'skipped'  => array( 'type' => 'integer' ),
+			),
+			'required'             => array( 'results', 'executed', 'failed', 'skipped' ),
+			'additionalProperties' => false,
+		);
+	}
+
+	private static function execution_summary( $results, $executed ) {
+		$failed = 0;
+		$skipped = 0;
+		foreach ( $results as $result ) {
+			if ( 'error' === $result['status'] ) {
+				$failed++;
+			} elseif ( 'skipped' === $result['status'] ) {
+				$skipped++;
+			}
+		}
+		return array( 'results' => $results, 'executed' => $executed, 'failed' => $failed, 'skipped' => $skipped );
+	}
+
+	private static function error_value( $code, $message, $data ) {
+		return array( 'code' => (string) $code, 'message' => (string) $message, 'data' => $data );
+	}
+
+	private static function audit_denied_call( $name ) {
+		if ( ! class_exists( 'WPCMCP_Audit' ) ) {
+			return;
+		}
+		try {
+			WPCMCP_Audit::log( $name, 'execute', 'ability', $name, null, null, 'denied', 'ability_invalid_permissions' );
+		} catch ( Throwable $e ) {
+			// Do not expose internal audit failures to the MCP client.
+		}
+	}
+
+	private static function is_visible_ability( $name, $ability ) {
+		if ( ! self::is_first_party_name( $name ) || 'meta' === self::mode_for( $ability ) ) {
+			return false;
+		}
+		try {
+			return true === $ability->check_permissions();
+		} catch ( Throwable $e ) {
+			return false;
+		}
+	}
+
+	private static function is_first_party_name( $name ) {
+		return is_string( $name ) && 0 === strpos( $name, self::PREFIX ) && ! in_array( $name, self::TOOL_NAMES, true );
+	}
+
+	private static function mode_for( $ability ) {
+		$meta = is_object( $ability ) && is_callable( array( $ability, 'get_meta' ) ) ? $ability->get_meta() : array();
+		if ( is_array( $meta ) && isset( $meta['wpcmcp']['mode'] ) && in_array( $meta['wpcmcp']['mode'], array( 'read', 'write', 'danger', 'meta' ), true ) ) {
+			return $meta['wpcmcp']['mode'];
+		}
+		$readonly = is_array( $meta ) && isset( $meta['annotations']['readonly'] ) && true === $meta['annotations']['readonly'];
+		return $readonly ? 'read' : 'write';
+	}
+
+	private static function requires_confirm( $ability ) {
+		$schema = is_callable( array( $ability, 'get_input_schema' ) ) ? $ability->get_input_schema() : array();
+		$properties = is_array( $schema ) && isset( $schema['properties'] ) && is_array( $schema['properties'] ) ? $schema['properties'] : array();
+		foreach ( $properties as $name => $property ) {
+			if ( is_string( $name ) && preg_match( '/\\Aconfirm(?:_|\\z)/', $name ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static function match_rank( $ability, $tokens ) {
+		if ( ! $tokens ) {
+			return 0;
+		}
+		$meta = $ability->get_meta();
+		$keywords = isset( $meta['wpcmcp']['keywords'] ) && is_array( $meta['wpcmcp']['keywords'] ) ? $meta['wpcmcp']['keywords'] : array();
+		$keyword_text = implode( ' ', array_filter( $keywords, 'is_string' ) );
+		$fields = array( $ability->get_name(), $ability->get_label(), $keyword_text, $ability->get_description() );
+		foreach ( $fields as $rank => $text ) {
+			if ( self::contains_tokens( (string) $text, $tokens ) ) {
+				return $rank;
+			}
+		}
+		return null;
+	}
+
+	private static function query_tokens( $query ) {
+		$query = strtolower( trim( $query ) );
+		$tokens = preg_split( '/[^a-z0-9]+/', $query, -1, PREG_SPLIT_NO_EMPTY );
+		return is_array( $tokens ) ? array_values( array_unique( $tokens ) ) : array();
+	}
+
+	private static function contains_tokens( $text, $tokens ) {
+		$text = strtolower( $text );
+		foreach ( $tokens as $token ) {
+			if ( false === strpos( $text, $token ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static function as_array( $value ) {
+		if ( is_array( $value ) ) {
+			return $value;
+		}
+		return is_object( $value ) ? get_object_vars( $value ) : array();
+	}
+}
