@@ -47,3 +47,11 @@ Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file an
 ## Phase 7 — SEO meta
 
 `seo-get-meta` and `seo-update-meta` read and write a page's SEO title, meta description and canonical URL in Rank Math or Yoast SEO (exactly one must be active). Updates require `confirm=true`, plus `expected_modified_gmt` and `expected_seo_hash` from `seo-get-meta`; an empty string removes the override. The service user needs `rank_math_onpage_general` (title, description) and `rank_math_onpage_advanced` (canonical) on Rank Math, or `wpseo_edit_advanced_metadata` for the Yoast canonical while Yoast restricts advanced settings. Test: `php tests/test-seo-abilities.php`.
+
+## Phase 7 — Media alt text and page lifecycle
+
+- `grenada-wp-control/media-list-missing-alt` lists image attachments whose alt text is missing or empty, with bounded pagination.
+- `grenada-wp-control/media-update-alt` updates one image attachment. It requires `confirm=true`, a fresh `expected_modified_gmt`, image edit permission, a content checkpoint, write verification, and an audit entry.
+- `grenada-wp-control/wordpress-trash-page` and `grenada-wp-control/wordpress-restore-page` require `confirm=true`, a fresh `expected_modified_gmt`, page delete permission, a checkpoint, verification, and an audit entry. Both refuse when `EMPTY_TRASH_DAYS` is zero or unavailable.
+- WordPress documents `alt_text` on media records and supports normal collection pagination, but it does not define a missing-alt query parameter. The list ability filters attachment metadata itself using the WordPress API. [Media REST API](https://developer.wordpress.org/rest-api/reference/media/)
+- WordPress documents that `wp_trash_post()` permanently deletes a page when Trash is disabled. For pages, `wp_untrash_post()` restores to draft by default since WordPress 5.6, unless a site filter changes that status. [wp_trash_post()](https://developer.wordpress.org/reference/functions/wp_trash_post/) · [wp_untrash_post()](https://developer.wordpress.org/reference/functions/wp_untrash_post/)
