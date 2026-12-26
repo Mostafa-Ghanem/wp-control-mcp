@@ -47,7 +47,10 @@ function apply_filters( $h, $value, ...$args ) {
 	foreach ( $entries as $e ) { $value = call_user_func( $e[1], $value, ...$args ); }
 	return $value;
 }
+function wp_slash( $v ) { return is_string( $v ) ? addslashes( $v ) : $v; }
 function wp_insert_post( $p ) {
+	/* Core removes the slashes from what it is given. */
+	if ( isset( $p['post_content'] ) ) { $p['post_content'] = stripslashes( $p['post_content'] ); }
 	if ( $GLOBALS['t']['fail_insert'] && 'wpcmcp_code_cp' === $p['post_type'] ) { return new WP_Error( 'insert_failed', 'x' ); }
 	$id = count( $GLOBALS['t']['posts'] ) + 1; $GLOBALS['t']['posts'][ $id ] = (object) ( $p + array( 'ID' => $id ) ); return $id;
 }

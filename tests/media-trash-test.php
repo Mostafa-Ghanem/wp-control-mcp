@@ -45,6 +45,8 @@ function get_post_meta( $id, $k ) { return $GLOBALS['meta'][ $id ][ $k ] ?? ''; 
 function update_post_meta( $id, $k, $v ) { if ( $GLOBALS['drop_meta'] === $k ) { return false; } $GLOBALS['meta'][ $id ][ $k ] = is_string( $v ) ? stripslashes( $v ) : (string) $v; return true; }
 function delete_post_meta( $id, $k ) { unset( $GLOBALS['meta'][ $id ][ $k ] ); return true; }
 function wp_insert_post( $p ) {
+	/* Core removes the slashes from what it is given. */
+	if ( isset( $p['post_content'] ) ) { $p['post_content'] = stripslashes( $p['post_content'] ); }
 	if ( $GLOBALS['fail_checkpoint'] && 'wpcmcp_content_cp' === $p['post_type'] ) { return new WP_Error( 'insert_failed', 'x' ); }
 	$id = ++$GLOBALS['next']; $GLOBALS['posts'][ $id ] = (object) ( $p + array( 'ID' => $id ) ); return $id;
 }
