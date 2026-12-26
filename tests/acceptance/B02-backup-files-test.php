@@ -413,7 +413,7 @@ b02_filters_clear();
 /* ---------- Test case 3: keep 2 of 5, the newest verified backup survives ---------- */
 
 b02_reset();
-unset( $GLOBALS['wps']['options']['wpcmcp_backup_index'] );
+unset( $GLOBALS['wps']['options']['wpcmcp_backup_index'], $GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . str_repeat( 'd', 24 ) ] );
 $ids = array();
 for ( $n = 1; $n <= 5; $n++ ) {
 	$ids[ $n ] = b02_db_backup( str_repeat( (string) $n, 24 ), $n >= 4 ? 'failed' : 'verified' );
@@ -589,6 +589,22 @@ $GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . $db ] = $djob;
 WPCMCP_Backup_Files::cron_continue( $db );
 check( 'killed in the last step: cron repairs the backup', 'verified' === b02_job( $db )['status'] && true === WPCMCP_Backup::verify( $db ) && true === WPCMCP_Backup_Files::verify( $db ), b02_job( $db ) );
 
+// Killed there twice: the second time after the newer hash was saved and before the newer manifest was written.
+$fjob           = b02_job( $db );
+$fjob['status'] = 'running';
+$GLOBALS['wps']['options'][ 'wpcmcp_files_job_' . $db ] = $fjob;
+$GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . $db ] = $djob;
+add_filter( 'wpcmcp_backup_files_force_manifest_kill', static function () { throw new RuntimeException( 'killed' ); } );
+try {
+	WPCMCP_Backup_Files::cron_continue( $db );
+	check( 'killed twice: test setup', false );
+} catch ( RuntimeException $e ) {
+	check( 'killed twice: the database backup still verifies', true === WPCMCP_Backup::verify( $db ), WPCMCP_Backup::verify( $db ) );
+}
+remove_all_filters( 'wpcmcp_backup_files_force_manifest_kill' );
+WPCMCP_Backup_Files::cron_continue( $db );
+check( 'killed twice: cron finishes the backup', 'verified' === b02_job( $db )['status'] && true === WPCMCP_Backup_Files::verify( $db ), b02_job( $db ) );
+
 /* ---------- Review: nothing is left out in silence ---------- */
 
 b02_reset();
@@ -620,9 +636,9 @@ check( 'missing part: wp-config.php that is not there is listed', is_array( $r )
 
 /* ---------- Review: a step that is always killed does not repeat for ever ---------- */
 
-foreach ( array( 1 => 'plugins/demo/demo.php', 3 => '' ) as $attempts => $want_file ) {
+foreach ( array( 1, 3 ) as $attempts ) {
 	b02_reset();
-	$GLOBALS['b02_yields'] = 0;
+	b02_write( WP_CONTENT_DIR . '/themes/theme1/a.css', 'first' );
 	add_filter( 'wpcmcp_backup_files_should_yield', static function () { return true; } );
 	b02_create( array( 'confirm' => true, 'parts' => array( 'themes', 'plugins' ) ) );
 	$fjob = b02_job( $db );
@@ -632,11 +648,11 @@ foreach ( array( 1 => 'plugins/demo/demo.php', 3 => '' ) as $attempts => $want_f
 	$unit = json_decode( (string) @file_get_contents( b02_dir( $db ) . '/unit-0002.json' ), true );
 	b02_filters_clear();
 	if ( 1 === $attempts ) {
-		check( 'killed once: the next archive has one file', is_array( $unit ) && 1 === count( $unit['entries'] ), $unit );
+		check( 'killed once: the next archive has one file', is_array( $unit ) && array( 'themes/theme1/a.css' ) === array_column( $unit['entries'], 'name' ), $unit );
 	} else {
-		check( 'killed three times: the file is listed and passed over', is_array( $unit ) && array() === $unit['entries'] && b02_listed( $unit['skipped'], 'plugins/demo/demo.php', array( 'timed_out' ) ), $unit );
+		check( 'killed three times: the file is listed and passed over', is_array( $unit ) && array() === $unit['entries'] && b02_listed( $unit['skipped'], 'themes/theme1/a.css', array( 'timed_out' ) ), $unit );
 		$r = b02_create( array( 'confirm' => true, 'id' => $db ) );
-		check( 'killed three times: the rest is archived and the backup is not complete', is_array( $r ) && 'verified' === $r['status'] && false === $r['complete'] && in_array( 'plugins/demo/readme.txt', b02_names( $db ), true ), $r );
+		check( 'killed three times: the rest is archived and the backup is not complete', is_array( $r ) && 'verified' === $r['status'] && false === $r['complete'] && in_array( 'themes/theme1/style.css', b02_names( $db ), true ), $r );
 	}
 }
 b02_reset();
@@ -656,6 +672,12 @@ b02_create( array( 'confirm' => true, 'parts' => array( 'plugins' ) ) );
 $newer = array( b02_db_backup( str_repeat( '1', 24 ) ), b02_db_backup( str_repeat( '2', 24 ) ), b02_db_backup( str_repeat( '3', 24 ) ) );
 $plan  = b02_prune( array( 'keep' => 1, 'dry_run' => true ) );
 check( 'retention: the newest backup with files is kept as well', is_array( $plan ) && b02_same_set( $plan['kept'], array( $db, $newer[2] ) ) && b02_same_set( $plan['deleted'], array( $newer[0], $newer[1] ) ), $plan );
+// backup-create lists only its newest 50 backups. The files of the others are still on the disk.
+$index = $GLOBALS['wps']['options']['wpcmcp_backup_index'];
+$GLOBALS['wps']['options']['wpcmcp_backup_index'] = array_values( array_diff( $index, array( $newer[0] ) ) );
+$unlisted = b02_prune( array( 'keep' => 1, 'dry_run' => true ) );
+check( 'retention: a backup that dropped out of the list is deleted too', is_array( $unlisted ) && in_array( $newer[0], $unlisted['deleted'], true ), $unlisted );
+$GLOBALS['wps']['options']['wpcmcp_backup_index'] = $index;
 // The files of the newest one are gone, so it is not the newest verified backup any more.
 b02_rrmdir( b02_dir( $newer[2] ) );
 $plan = b02_prune( array( 'keep' => 1, 'dry_run' => true ) );

@@ -3,17 +3,18 @@
 defined( 'ABSPATH' ) || exit;
 
 /*
- * File backup and retention. Archives plugins, themes, mu-plugins, uploads and wp-config.php into the protected backup
- * folder that backup-create (module "backup") made. Each job runs in steps of at most 15 seconds, one archive per unit.
+ * File backup and retention. Adds plugins, themes, mu-plugins, uploads and wp-config.php to a verified database backup of
+ * backup-create (module "backup"): the archives go into its folder, and their list into its manifest.json. Each job runs in steps of at most 15 seconds, one archive per unit.
  * This module never restores, never returns file contents, and never follows a link.
  */
 final class WPCMCP_Backup_Files {
 	const CAPABILITY     = 'wpcmcp_manage_backups';
 	const CRON_HOOK      = 'wpcmcp_backup_files_continue';
-	const OPT_INDEX      = 'wpcmcp_files_index';
 	const OPT_JOB_PREFIX = 'wpcmcp_files_job_';
-	/* The option where backup-create (module "backup") keeps the name of its protected folder in uploads. */
+	/* Options of module "backup": its protected folder in uploads, its list of backups, and one job per backup. */
 	const OPT_FOLDER     = 'wpcmcp_backup_folder';
+	const OPT_DB_INDEX   = 'wpcmcp_backup_index';
+	const OPT_DB_JOB     = 'wpcmcp_backup_job_';
 	const FORMAT_VERSION = '1.0';
 	const MAX_STEP_SEC   = 15;
 	/* Larger files are reported and never archived, so no file is cut short. */
@@ -24,9 +25,16 @@ final class WPCMCP_Backup_Files {
 	const MAX_REPORTED   = 200;
 	const MAX_DEPTH      = 64;
 	const PARTS          = array( 'plugins', 'themes', 'mu-plugins', 'uploads', 'config' );
+	/* Skipped in uploads only. In a plugin or theme, a folder with this name often holds code. */
 	const CACHE_DIRS     = array( 'cache', 'caches' );
-	/* Reasons that make a backup incomplete. The others (symlinks, cache folders, the backup folder) are skipped on purpose. */
-	const FAILURE_REASONS = array( 'too_large', 'unreadable', 'unsafe_name', 'changed_while_reading', 'vanished' );
+	/* A step that is killed is tried again with one file per archive, and after this many times the file is passed over. */
+	const MAX_ATTEMPTS   = 3;
+	/* Steps in a row that end without a new archive. */
+	const MAX_IDLE_STEPS = 10;
+	/* Every file this module writes in the folder of a backup, also half-written ones. */
+	const OWN_FILES      = '/\A(?:(?:plugins|themes|mu-plugins|uploads|config)-\d{4,}\.zip|unit-\d{4,}\.json)(?:\.|\z)/';
+	/* Reasons that make a backup incomplete. The others (links inside a part, cache folders, the backup folder) are skipped on purpose. */
+	const FAILURE_REASONS = array( 'too_large', 'unreadable', 'unsafe_name', 'changed_while_reading', 'vanished', 'too_deep', 'timed_out', 'outside_site', 'missing' );
 
 	public static function boot() {
 		add_action( self::CRON_HOOK, array( __CLASS__, 'cron_continue' ), 10, 1 );
@@ -37,7 +45,7 @@ final class WPCMCP_Backup_Files {
 			array(
 				'name'          => 'backup-files-create',
 				'label'         => 'Create File Backup',
-				'description'   => 'Archive plugins, themes, mu-plugins, uploads and wp-config.php into the protected backup folder, in steps of up to 15 seconds. Requires confirm=true and wpcmcp_manage_backups. Pass id to continue a running backup. Links, cache folders and the backup folder are skipped and listed. Never accepts a path and never returns file contents.',
+				'description'   => 'Add plugins, themes, mu-plugins, uploads and wp-config.php to a verified database backup, in steps of up to 15 seconds. Call backup-create first. Requires confirm=true and wpcmcp_manage_backups. Call it again with the returned id while the status is running. Links, cache folders and the backup folder are skipped and listed. Never accepts a path and never returns file contents.',
 				'mode'          => 'write',
 				'capability'    => self::CAPABILITY,
 				'callback'      => array( __CLASS__, 'create' ),
@@ -49,7 +57,7 @@ final class WPCMCP_Backup_Files {
 					'properties'           => array(
 						'confirm'     => array( 'type' => 'boolean', 'description' => 'Set to true to start or continue the backup.' ),
 						'dry_run'     => array( 'type' => 'boolean', 'description' => 'Count the files and bytes that would be archived, and check free space. Writes nothing.' ),
-						'id'          => array( 'type' => 'string', 'maxLength' => 32, 'description' => 'A running file backup to continue.' ),
+						'id'          => array( 'type' => 'string', 'maxLength' => 32, 'description' => 'The backup to add files to, or whose file backup to continue. Default: the newest verified database backup.' ),
 						'parts'       => array(
 							'type'        => 'array',
 							'items'       => array( 'type' => 'string', 'enum' => self::PARTS ),
@@ -98,8 +106,8 @@ final class WPCMCP_Backup_Files {
 			),
 			array(
 				'name'          => 'backup-prune',
-				'label'         => 'Prune File Backups',
-				'description'   => 'Delete old file backups from backup-files-create. Keeps the newest "keep" finished backups and always the newest verified one. Never deletes a running backup, and never touches database backups. Requires confirm=true and expected_state_hash from dry_run.',
+				'label'         => 'Prune Backups',
+				'description'   => 'Delete old backups: the database dump and the files that were added to it. Keeps the newest "keep" finished backups, always the newest verified one, and always the newest one that has files. Never deletes a running backup. Requires confirm=true and expected_state_hash from dry_run.',
 				'mode'          => 'write',
 				'capability'    => self::CAPABILITY,
 				'callback'      => array( __CLASS__, 'prune' ),
@@ -160,7 +168,12 @@ final class WPCMCP_Backup_Files {
 		}
 
 		if ( isset( $input['id'] ) && '' !== $input['id'] ) {
-			return self::resume( $input, $dry, $max_seconds );
+			if ( $dry ) {
+				return new WP_Error( 'wpcmcp_files_dry_run_with_id', 'A dry run counts the site as it is now. Leave out id.', array( 'status' => 400 ) );
+			}
+			if ( '' === self::validate_id( $input['id'] ) ) {
+				return new WP_Error( 'wpcmcp_files_invalid_id', 'The backup ID is invalid.', array( 'status' => 400 ) );
+			}
 		}
 
 		$parts = self::requested_parts( $input );
@@ -188,7 +201,30 @@ final class WPCMCP_Backup_Files {
 			return $exposure;
 		}
 
-		$id  = bin2hex( random_bytes( 12 ) );
+		$id = isset( $input['id'] ) && '' !== $input['id'] ? self::validate_id( $input['id'] ) : self::newest_verified_id();
+		if ( '' === $id ) {
+			return new WP_Error( 'wpcmcp_files_no_database_backup', 'There is no verified database backup to add files to. Run backup-create first.', array( 'status' => 409 ) );
+		}
+		$running = self::load_job( $id );
+		if ( $running && in_array( $running['status'], array( 'queued', 'running' ), true ) ) {
+			return self::resume( $running, $input, $parts, $max_seconds );
+		}
+		$db_job = self::load_db_job( $id );
+		if ( ! $db_job ) {
+			return new WP_Error( 'wpcmcp_files_not_found', 'The backup was not found.', array( 'status' => 404 ) );
+		}
+		$dir = self::job_dir( $root['dir'], $id );
+		if ( 'verified' !== $db_job['status'] || ! self::job_dir_is_safe( $dir, $root['dir'] ) || is_wp_error( self::read_manifest( $dir, $id ) ) ) {
+			return new WP_Error( 'wpcmcp_files_database_backup_invalid', 'Files can only be added to a verified database backup.', array( 'status' => 409 ) );
+		}
+		if ( $running && 'verified' === $running['status'] ) {
+			return new WP_Error( 'wpcmcp_files_already_added', 'This backup already has its files. Run backup-create for a new backup.', array( 'status' => 409 ) );
+		}
+		$warnings = $root['warnings'];
+		if ( time() - (int) strtotime( (string) $db_job['verified_at'] ) > 86400 ) {
+			$warnings[] = 'The database backup is more than a day older than these files.';
+		}
+
 		$now = gmdate( 'c' );
 		$job = array(
 			'id'               => $id,
@@ -198,11 +234,13 @@ final class WPCMCP_Backup_Files {
 			'verified_at'      => '',
 			'engine'           => $engine,
 			'storage_type'     => $root['type'],
-			'warnings'         => $root['warnings'],
+			'warnings'         => $warnings,
 			'parts'            => $parts,
 			'part_index'       => 0,
 			'cursor'           => array(),
 			'units'            => 0,
+			'attempts'         => 0,
+			'starts'           => 0,
 			'files_total'      => 0,
 			'bytes_total'      => 0,
 			'skipped_total'    => 0,
@@ -214,11 +252,6 @@ final class WPCMCP_Backup_Files {
 			'manifest_sha256'  => '',
 			'error'            => '',
 		);
-		$dir = self::job_dir( $root['dir'], $id );
-		if ( ! wp_mkdir_p( $dir ) || ! self::job_dir_is_safe( $dir, $root['dir'] ) ) {
-			return self::fail_job( $job, 'wpcmcp_files_write_failed', 'Could not create the backup folder.', '' );
-		}
-		@chmod( $dir, 0700 );
 		self::save_job( $job );
 		$audit_id = self::audit( 'backup-files-create', 'create', $id, array(), array( 'status' => 'queued', 'parts' => $parts ), 'success', '' );
 
@@ -229,34 +262,21 @@ final class WPCMCP_Backup_Files {
 		return self::format_job( self::load_job( $id ), $audit_id );
 	}
 
+	private static function newest_verified_id() {
+		$newest = class_exists( 'WPCMCP_Backup' ) ? WPCMCP_Backup::latest_verified( 0 ) : null;
+		return is_array( $newest ) ? self::validate_id( $newest['id'] ) : '';
+	}
+
 	/* A running backup is continued. Its parts are the ones it was started with. */
-	private static function resume( $input, $dry, $max_seconds ) {
-		if ( $dry ) {
-			return new WP_Error( 'wpcmcp_files_dry_run_with_id', 'A dry run does not continue a backup. Leave out id.', array( 'status' => 400 ) );
-		}
-		$id = self::validate_id( $input['id'] );
-		if ( '' === $id ) {
-			return new WP_Error( 'wpcmcp_files_invalid_id', 'The backup ID is invalid.', array( 'status' => 400 ) );
-		}
-		$job = self::load_job( $id );
-		if ( ! $job ) {
-			return new WP_Error( 'wpcmcp_files_not_found', 'The file backup was not found.', array( 'status' => 404 ) );
-		}
-		if ( ! in_array( $job['status'], array( 'queued', 'running' ), true ) ) {
-			return new WP_Error( 'wpcmcp_files_not_resumable', 'Only a file backup that is still running can be continued.', array( 'status' => 409 ) );
-		}
-		if ( isset( $input['parts'] ) && array_values( (array) $input['parts'] ) !== $job['parts'] ) {
+	private static function resume( $job, $input, $parts, $max_seconds ) {
+		if ( isset( $input['parts'] ) && $parts !== $job['parts'] ) {
 			return new WP_Error( 'wpcmcp_files_parts_changed', 'A running backup keeps the parts it was started with. Leave out parts.', array( 'status' => 400 ) );
 		}
-		$root = self::resolve_root( false );
-		if ( is_wp_error( $root ) ) {
-			return $root;
-		}
-		$step = self::run_step( $id, $max_seconds );
+		$step = self::run_step( $job['id'], $max_seconds );
 		if ( is_wp_error( $step ) ) {
 			return $step;
 		}
-		return self::format_job( self::load_job( $id ), '' );
+		return self::format_job( self::load_job( $job['id'] ), '' );
 	}
 
 	/* Accepts the parts in any order and returns them in the order of PARTS. */
@@ -282,6 +302,7 @@ final class WPCMCP_Backup_Files {
 		$skipped = 0;
 		$large   = 0;
 		$partial = false;
+		$failed  = 0;
 		$warnings = $root['warnings'];
 		foreach ( $parts as $part ) {
 			$listed = self::list_part( $part, $root['dir'] );
@@ -290,6 +311,7 @@ final class WPCMCP_Backup_Files {
 					$size = self::real_size( $entry['real'] );
 					if ( false === $size ) {
 						++$skipped;
+						++$failed;
 					} elseif ( self::checked_size( $size, $entry['real'] ) > self::MAX_FILE_BYTES ) {
 						++$large;
 					} else {
@@ -298,6 +320,7 @@ final class WPCMCP_Backup_Files {
 					}
 				} elseif ( 'skip' === $entry['type'] ) {
 					++$skipped;
+					$failed += in_array( $entry['reason'], self::FAILURE_REASONS, true ) ? 1 : 0;
 				}
 			}
 			$warnings = array_merge( $warnings, $listed['warnings'] );
@@ -328,7 +351,7 @@ final class WPCMCP_Backup_Files {
 			'skipped_total'    => $skipped,
 			'changed_total'    => 0,
 			'too_large_total'  => $large,
-			'complete'         => false === $partial && 0 === $large,
+			'complete'         => false === $partial && 0 === $large && 0 === $failed,
 			'estimated_bytes'  => $bytes,
 			'required_bytes'   => $required,
 			'free_bytes'       => null === $free ? null : (int) $free,
@@ -362,7 +385,7 @@ final class WPCMCP_Backup_Files {
 			array(
 				'ability'       => 'backup-prune',
 				'operation'     => 'delete',
-				'resource_type' => 'backup_files',
+				'resource_type' => 'backup',
 				'resource_id'   => 'retention',
 				'input'         => $input,
 				'read'          => static function () use ( $keep ) {
@@ -398,57 +421,96 @@ final class WPCMCP_Backup_Files {
 	}
 
 	private static function prune_plan( $keep ) {
+		$root = self::resolve_root( false );
+		if ( is_wp_error( $root ) ) {
+			return $root;
+		}
 		$finished = array();
-		foreach ( array_reverse( self::load_index() ) as $id ) {
-			$job = self::load_job( $id );
-			if ( $job && in_array( $job['status'], array( 'verified', 'failed' ), true ) ) {
-				$finished[] = array( 'id' => $id, 'status' => $job['status'] );
+		foreach ( array_reverse( self::all_backup_ids( $root['dir'] ) ) as $id ) {
+			$job = self::load_db_job( $id );
+			// A backup in another storage folder is left alone: its record is the only trace of its files.
+			if ( $job && self::is_finished( $id ) && $root['type'] === $job['storage_type'] ) {
+				$finished[] = $id;
 			}
 		}
-		$kept = array();
-		foreach ( $finished as $position => $item ) {
-			if ( $position < $keep ) {
-				$kept[] = $item['id'];
-			}
+		$kept = array_slice( $finished, 0, $keep );
+
+		$protected = self::newest_verified_id();
+		if ( in_array( $protected, $kept, true ) || ! in_array( $protected, $finished, true ) ) {
+			$protected = '';
+		} else {
+			$kept[] = $protected;
 		}
-		$protected = '';
-		foreach ( $finished as $item ) {
-			if ( 'verified' === $item['status'] ) {
-				if ( ! in_array( $item['id'], $kept, true ) ) {
-					$protected = $item['id'];
-					$kept[]    = $item['id'];
-				}
+		// Database backups are made more often. They must not push out the only copy of the files.
+		foreach ( $finished as $id ) {
+			$files = self::load_job( $id );
+			if ( $files && 'verified' === $files['status'] && is_file( self::job_dir( $root['dir'], $id ) . DIRECTORY_SEPARATOR . 'manifest.json' ) ) {
+				$kept = array_values( array_unique( array_merge( $kept, array( $id ) ) ) );
 				break;
 			}
 		}
 		$deleted = array();
-		foreach ( $finished as $item ) {
-			if ( ! in_array( $item['id'], $kept, true ) ) {
-				$deleted[] = $item['id'];
+		foreach ( $finished as $id ) {
+			if ( ! in_array( $id, $kept, true ) ) {
+				$deleted[] = $id;
 			}
 		}
 		return array( 'keep' => $keep, 'kept' => $kept, 'deleted' => $deleted, 'protected_verified' => $protected );
+	}
+
+	/* Oldest first. backup-create lists only its newest 50, so older folders that still have a job are added in front. */
+	private static function all_backup_ids( $root_dir ) {
+		$index = array_values( array_filter( self::load_db_index(), array( __CLASS__, 'validate_id' ) ) );
+		$older = array();
+		$names = '' !== $root_dir && is_dir( $root_dir ) ? @scandir( $root_dir ) : array();
+		foreach ( is_array( $names ) ? $names : array() as $name ) {
+			$job = '' !== self::validate_id( $name ) && ! in_array( $name, $index, true ) ? self::load_db_job( $name ) : null;
+			if ( $job ) {
+				$older[ $name ] = (string) $job['created_at'];
+			}
+		}
+		asort( $older );
+		return array_merge( array_map( 'strval', array_keys( $older ) ), $index );
+	}
+
+	/* Neither the database dump nor the file backup is still at work. */
+	private static function is_finished( $id ) {
+		$db_job = self::load_db_job( $id );
+		$files  = self::load_job( $id );
+		return $db_job && in_array( $db_job['status'], array( 'verified', 'failed' ), true ) && ( ! $files || in_array( $files['status'], array( 'verified', 'failed' ), true ) );
 	}
 
 	private static function prune_apply( $before ) {
 		if ( ! is_array( $before ) || ! isset( $before['deleted'], $before['kept'], $before['protected_verified'] ) ) {
 			return new WP_Error( 'wpcmcp_files_plan_invalid', 'The retention plan is invalid.', array( 'status' => 500 ) );
 		}
-		$root = self::resolve_root( false );
+		if ( array() === $before['deleted'] ) {
+			return true;
+		}
+		$root = self::resolve_root( true );
 		if ( is_wp_error( $root ) ) {
 			return $root;
 		}
-		foreach ( $before['deleted'] as $id ) {
-			// Checked again here: the plan decides, and this must never delete what the plan keeps.
-			if ( in_array( $id, $before['kept'], true ) || $id === $before['protected_verified'] ) {
-				continue;
+		$lock = self::acquire_lock( $root['dir'] );
+		if ( ! $lock ) {
+			return new WP_Error( 'wpcmcp_files_busy', 'A backup step is running. Try again when it is finished.', array( 'status' => 409 ) );
+		}
+		try {
+			foreach ( $before['deleted'] as $id ) {
+				// Checked again here: the plan decides, and this must never delete what the plan keeps.
+				if ( in_array( $id, $before['kept'], true ) || $id === $before['protected_verified'] || ! self::is_finished( $id ) ) {
+					return new WP_Error( 'wpcmcp_files_plan_invalid', 'The backups changed after the plan was made.', array( 'status' => 409 ) );
+				}
+				$dir = self::job_dir( $root['dir'], $id );
+				if ( is_dir( $dir ) && ! self::delete_folder( $dir, $root['dir'] ) ) {
+					return new WP_Error( 'wpcmcp_files_delete_failed', 'A backup folder could not be deleted. Its record was kept, so the next prune tries again.', array( 'status' => 500 ) );
+				}
+				delete_option( self::OPT_JOB_PREFIX . $id );
+				delete_option( self::OPT_DB_JOB . $id );
+				update_option( self::OPT_DB_INDEX, array_values( array_diff( self::load_db_index(), array( $id ) ) ), false );
 			}
-			$dir = self::job_dir( $root['dir'], $id );
-			if ( is_dir( $dir ) && ! self::delete_folder( $dir, $root['dir'] ) ) {
-				return new WP_Error( 'wpcmcp_files_delete_failed', 'A file backup folder could not be deleted. Its record was kept, so the next prune tries again.', array( 'status' => 500 ) );
-			}
-			delete_option( self::OPT_JOB_PREFIX . $id );
-			self::remove_from_index( $id );
+		} finally {
+			self::release_lock( $lock );
 		}
 		return true;
 	}
@@ -459,12 +521,12 @@ final class WPCMCP_Backup_Files {
 			if ( ! is_wp_error( $root ) && is_dir( self::job_dir( $root['dir'], $id ) ) ) {
 				return new WP_Error( 'wpcmcp_files_delete_incomplete', 'A deleted backup folder is still there.', array( 'status' => 500 ) );
 			}
-			if ( null !== self::load_job( $id ) ) {
+			if ( null !== self::load_job( $id ) || null !== self::load_db_job( $id ) ) {
 				return new WP_Error( 'wpcmcp_files_delete_incomplete', 'A deleted backup record is still there.', array( 'status' => 500 ) );
 			}
 		}
 		foreach ( $before['kept'] as $id ) {
-			if ( null === self::load_job( $id ) ) {
+			if ( null === self::load_db_job( $id ) ) {
 				return new WP_Error( 'wpcmcp_files_kept_missing', 'A backup that should be kept is gone.', array( 'status' => 500 ) );
 			}
 		}
@@ -486,7 +548,7 @@ final class WPCMCP_Backup_Files {
 			return new WP_Error( 'wpcmcp_files_invalid_part', 'Unknown part.', array( 'status' => 400 ) );
 		}
 		$relative = (string) $relative;
-		if ( '' === $relative || '/' === substr( $relative, 0, 1 ) || false !== strpos( $relative, '..' ) || false !== strpos( $relative, '\\' ) || false !== strpos( $relative, "\0" ) ) {
+		if ( '' === $relative || '/' === substr( $relative, 0, 1 ) || false !== strpos( $relative, '\\' ) || false !== strpos( $relative, "\0" ) ) {
 			return new WP_Error( 'wpcmcp_files_unsafe_path', 'The path is not a safe relative path.', array( 'status' => 400 ) );
 		}
 		foreach ( explode( '/', $relative ) as $component ) {
@@ -498,8 +560,8 @@ final class WPCMCP_Backup_Files {
 	}
 
 	/**
-	 * Checks a file backup against its manifest: the manifest hash in the job record, each archive's size and SHA-256, and
-	 * the zip structure at both ends of each archive.
+	 * Checks the files of a backup against its manifest: the manifest hash in the job record, the size and SHA-256 of each
+	 * archive and of each list of entries, and the zip structure. The tables are checked by WPCMCP_Backup::verify().
 	 *
 	 * @param string $id Backup ID.
 	 * @return true|WP_Error
@@ -521,7 +583,7 @@ final class WPCMCP_Backup_Files {
 		if ( ! self::job_dir_is_safe( $dir, $root['dir'] ) ) {
 			return new WP_Error( 'wpcmcp_files_backup_dir_unsafe', 'The file backup folder is not a safe directory.', array( 'status' => 500 ) );
 		}
-		return self::verify_dir( $dir, (string) $job['manifest_sha256'] );
+		return self::verify_dir( $dir, $id );
 	}
 
 	/* ---------- Steps ---------- */
@@ -542,12 +604,8 @@ final class WPCMCP_Backup_Files {
 		}
 		// Planned before the work, so a step that is killed is continued by cron.
 		self::schedule( $id, 60 );
-		$lock = @fopen( $dir . DIRECTORY_SEPARATOR . 'files.lock', 'c' );
+		$lock = self::acquire_lock( $root['dir'] );
 		if ( ! $lock ) {
-			return self::fail_job( $job, 'wpcmcp_files_write_failed', 'Could not write in the backup folder.', '' );
-		}
-		if ( ! flock( $lock, LOCK_EX | LOCK_NB ) ) {
-			fclose( $lock );
 			return $job;
 		}
 		try {
@@ -561,9 +619,23 @@ final class WPCMCP_Backup_Files {
 			}
 			return self::advance( $job, $root, $dir, $max_seconds );
 		} finally {
-			flock( $lock, LOCK_UN );
-			fclose( $lock );
+			self::release_lock( $lock );
 		}
+	}
+
+	/* The lock of module "backup": one process at a time works on backups, of any kind. False when it is taken. */
+	private static function acquire_lock( $root_dir ) {
+		$lock = @fopen( $root_dir . DIRECTORY_SEPARATOR . 'backup.lock', 'c' );
+		if ( $lock && ! flock( $lock, LOCK_EX | LOCK_NB ) ) {
+			fclose( $lock );
+			return false;
+		}
+		return $lock;
+	}
+
+	private static function release_lock( $lock ) {
+		flock( $lock, LOCK_UN );
+		fclose( $lock );
 	}
 
 	/* One planned continuation per backup. 0 seconds removes it. */
@@ -579,6 +651,10 @@ final class WPCMCP_Backup_Files {
 		$job['updated_at']   = gmdate( 'c' );
 		$job['step_skipped'] = array();
 		$job['step_changed'] = array();
+		$job['starts']       = (int) $job['starts'] + 1;
+		if ( $job['starts'] > self::MAX_IDLE_STEPS ) {
+			return self::fail_job( $job, 'wpcmcp_files_no_progress', 'The server stopped every step before an archive was finished.', $dir );
+		}
 		self::save_job( $job );
 
 		$started = microtime( true );
@@ -589,18 +665,24 @@ final class WPCMCP_Backup_Files {
 			if ( ! empty( $listed['warnings'] ) ) {
 				$job['warnings'] = array_values( array_unique( array_merge( (array) $job['warnings'], $listed['warnings'] ) ) );
 			}
-			$todo = self::entries_after( $listed['entries'], (array) $job['cursor'] );
+			$todo = self::entries_after( $listed['entries'], array_map( 'hex2bin', (array) $job['cursor'] ) );
 			$next = 0;
 			$n    = count( $todo );
 			while ( $next < $n ) {
-				$unit = self::take_unit( $todo, $next );
+				$attempts        = (int) $job['attempts'];
+				$job['attempts'] = $attempts + 1;
+				self::save_job( $job ); // Still there when the step is killed in the middle of this archive.
+				$unit = self::take_unit( $todo, $next, $attempts );
 				$next = $unit['next'];
 				$res  = self::write_unit( $job, $root, $dir, $part, $listed['base'], $unit );
 				if ( is_wp_error( $res ) ) {
 					return self::fail_job( $job, $res->get_error_code(), $res->get_error_message(), $dir );
 				}
 				$job             = $res;
-				$job['cursor']   = null === $unit['last'] ? (array) $job['cursor'] : $unit['last']['parts'];
+				$job['attempts'] = 0;
+				$job['starts']   = 0;
+				// Hex: a name can hold bytes that an option cannot.
+				$job['cursor']   = null === $unit['last'] ? (array) $job['cursor'] : array_map( 'bin2hex', $unit['last']['parts'] );
 				$job['updated_at'] = gmdate( 'c' );
 				self::save_job( $job );
 
@@ -627,7 +709,7 @@ final class WPCMCP_Backup_Files {
 	 * The next files of up to UNIT_FILES files or UNIT_BYTES bytes, from the entries after the cursor. Each file is looked at
 	 * before it is read: its size and time are kept, to see later whether it changed while it was read.
 	 */
-	private static function take_unit( $todo, $start ) {
+	private static function take_unit( $todo, $start, $attempts ) {
 		$files   = array();
 		$skipped = array();
 		$bytes   = 0;
@@ -654,6 +736,10 @@ final class WPCMCP_Backup_Files {
 				$skipped[] = array( 'path' => $entry['name'], 'reason' => 'too_large', 'parts' => $entry['parts'] );
 				continue;
 			}
+			if ( $attempts >= self::MAX_ATTEMPTS ) {
+				$skipped[] = array( 'path' => $entry['name'], 'reason' => 'timed_out', 'parts' => $entry['parts'] );
+				break;
+			}
 			$files[] = array(
 				'name'  => $entry['name'],
 				'real'  => $entry['real'],
@@ -662,7 +748,7 @@ final class WPCMCP_Backup_Files {
 				'parts' => $entry['parts'],
 			);
 			$bytes += $size;
-			if ( count( $files ) >= self::UNIT_FILES || $bytes >= self::UNIT_BYTES ) {
+			if ( $attempts > 0 || count( $files ) >= self::UNIT_FILES || $bytes >= self::UNIT_BYTES ) {
 				break;
 			}
 		}
@@ -725,6 +811,15 @@ final class WPCMCP_Backup_Files {
 					$changed[] = array( 'path' => $f['name'], 'reason' => 'changed_while_reading', 'parts' => $f['parts'] );
 				}
 			}
+			$stored = self::archived_sizes( $job['engine'], $path );
+			foreach ( null === $stored ? array() : $files as $f ) {
+				if ( ! isset( $stored[ $f['name'] ] ) ) {
+					return new WP_Error( 'wpcmcp_files_archive_corrupt', 'A file is missing in the archive that was written.', array( 'status' => 500 ) );
+				}
+				if ( $stored[ $f['name'] ] !== $f['size'] && ! in_array( $f['name'], array_column( $changed, 'path' ), true ) ) {
+					$changed[] = array( 'path' => $f['name'], 'reason' => 'changed_while_reading', 'parts' => $f['parts'] );
+				}
+			}
 			$sha  = (string) @hash_file( 'sha256', $path );
 			$size = (int) @filesize( $path );
 			if ( '' === $sha || $size < 1 ) {
@@ -768,6 +863,25 @@ final class WPCMCP_Backup_Files {
 		return $job;
 	}
 
+	/* Name => size of what is really in the archive. Null for PclZip, which reports a missing file itself. */
+	private static function archived_sizes( $engine, $path ) {
+		if ( 'zip' !== $engine ) {
+			return null;
+		}
+		$zip   = new ZipArchive();
+		$sizes = array();
+		if ( true === $zip->open( $path, ZipArchive::CHECKCONS ) ) {
+			for ( $i = 0; $i < $zip->numFiles; $i++ ) {
+				$stat = $zip->statIndex( $i );
+				if ( is_array( $stat ) ) {
+					$sizes[ $stat['name'] ] = (int) $stat['size'];
+				}
+			}
+			$zip->close();
+		}
+		return $sizes;
+	}
+
 	private static function write_archive( $engine, $path, $files, $base, $part ) {
 		if ( apply_filters( 'wpcmcp_backup_files_force_write_error', false, $path ) ) {
 			return new WP_Error( 'wpcmcp_files_write_failed', 'Could not write the archive.', array( 'status' => 500 ) );
@@ -776,10 +890,8 @@ final class WPCMCP_Backup_Files {
 		if ( is_file( $tmp ) ) {
 			@unlink( $tmp );
 		}
-		$reals = array();
-		foreach ( $files as $f ) {
-			$reals[] = $f['real'];
-		}
+		$reals = array_column( $files, 'real' );
+		$names = array_column( $files, 'name' );
 		// Tests use this to change a file after it was measured and before it is read.
 		apply_filters( 'wpcmcp_backup_files_before_read', null, $reals );
 		foreach ( $files as $f ) {
@@ -805,7 +917,7 @@ final class WPCMCP_Backup_Files {
 				}
 			}
 			// ZipArchive reads the files when it is closed, so a file that vanishes before this point makes close() fail.
-			if ( ! $zip->close() ) {
+			if ( ! @$zip->close() ) {
 				@unlink( $tmp );
 				return new WP_Error( 'wpcmcp_files_archive_failed', 'The zip archive could not be written.', array( 'status' => 500 ) );
 			}
@@ -820,7 +932,7 @@ final class WPCMCP_Backup_Files {
 				return new WP_Error( 'wpcmcp_files_archive_failed', 'The PclZip archive could not be written.', array( 'status' => 500 ) );
 			}
 			foreach ( $list as $header ) {
-				if ( ! is_array( $header ) || ! isset( $header['status'] ) || 'ok' !== $header['status'] ) {
+				if ( ! is_array( $header ) || ! isset( $header['status'] ) || 'ok' !== $header['status'] || ( isset( $header['stored_filename'] ) && ! in_array( $header['stored_filename'], $names, true ) ) ) {
 					@unlink( $tmp );
 					return new WP_Error( 'wpcmcp_files_archive_failed', 'A file could not be added to the PclZip archive.', array( 'status' => 500 ) );
 				}
@@ -829,19 +941,21 @@ final class WPCMCP_Backup_Files {
 		if ( ! is_file( $tmp ) ) {
 			return new WP_Error( 'wpcmcp_files_archive_failed', 'The archive was not written.', array( 'status' => 500 ) );
 		}
-		if ( is_file( $path ) ) {
-			@unlink( $path );
-		}
-		if ( ! @rename( $tmp, $path ) ) {
+		// Other accounts on a shared server must not read it.
+		if ( ! @chmod( $tmp, 0600 ) || ! @rename( $tmp, $path ) ) {
 			@unlink( $tmp );
 			return new WP_Error( 'wpcmcp_files_write_failed', 'Could not finish the archive.', array( 'status' => 500 ) );
 		}
 		return true;
 	}
 
-	/* Every unit has its own record. The manifest is made from the records, written, and read back. */
+	/*
+	 * Every unit has its own record with the list of its entries. The manifest names the record and its hash, so it stays
+	 * small: backup-create and the code tools read it often. It is written last, and read back.
+	 */
 	private static function finish_job( $job, $dir ) {
 		$archives = array();
+		$records  = array();
 		$skipped  = array();
 		$changed  = array();
 		$failed   = 0;
@@ -850,13 +964,14 @@ final class WPCMCP_Backup_Files {
 			if ( is_wp_error( $record ) ) {
 				return self::fail_job( $job, $record->get_error_code(), $record->get_error_message(), $dir );
 			}
+			$records[] = array( 'file' => $record['file'], 'sha256' => $record['sha256'] );
 			if ( '' !== $record['archive'] ) {
 				$archives[] = array(
 					'file'    => $record['archive'],
 					'part'    => $record['part'],
 					'sha256'  => $record['archive_sha256'],
 					'bytes'   => (int) $record['archive_bytes'],
-					'entries' => $record['entries'],
+					'entries' => count( $record['entries'] ),
 				);
 			}
 			foreach ( $record['skipped'] as $item ) {
@@ -868,17 +983,18 @@ final class WPCMCP_Backup_Files {
 				++$failed;
 			}
 		}
-		$now      = gmdate( 'c' );
-		$manifest = array(
+		$manifest = self::read_manifest( $dir, (string) $job['id'] );
+		if ( is_wp_error( $manifest ) ) {
+			return self::fail_job( $job, $manifest->get_error_code(), $manifest->get_error_message(), $dir );
+		}
+		$manifest['files'] = array(
 			'version'         => self::FORMAT_VERSION,
-			'id'              => (string) $job['id'],
 			'created_at'      => (string) $job['created_at'],
-			'completed_at'    => $now,
-			'wp_version'      => function_exists( 'get_bloginfo' ) ? (string) get_bloginfo( 'version' ) : '',
-			'php_version'     => PHP_VERSION,
+			'completed_at'    => gmdate( 'c' ),
 			'engine'          => (string) $job['engine'],
 			'parts'           => array_values( $job['parts'] ),
 			'archives'        => $archives,
+			'records'         => $records,
 			'skipped'         => $skipped,
 			'changed'         => $changed,
 			'files_total'     => (int) $job['files_total'],
@@ -887,17 +1003,9 @@ final class WPCMCP_Backup_Files {
 			'warnings'        => array_values( (array) $job['warnings'] ),
 			'secrets'         => 'config/wp-config.php holds the database password and the salts. Treat this folder as a secret.',
 		);
-		$json = wp_json_encode( $manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
-		if ( ! is_string( $json ) ) {
-			return self::fail_job( $job, 'wpcmcp_files_manifest_failed', 'Could not encode the manifest.', $dir );
-		}
-		if ( ! self::atomic_write( $dir . DIRECTORY_SEPARATOR . 'manifest.json', $json ) ) {
-			return self::fail_job( $job, 'wpcmcp_files_write_failed', 'Could not write the manifest.', $dir );
-		}
-		$job['manifest_sha256'] = hash( 'sha256', $json );
-		$job['complete']        = 0 === $failed;
-		self::save_job( $job );
-		$checked = self::verify_dir( $dir, $job['manifest_sha256'] );
+		$job['complete'] = 0 === $failed;
+		$stored          = self::store_manifest( $job, $dir, $manifest );
+		$checked         = is_wp_error( $stored ) ? $stored : self::verify_dir( $dir, (string) $job['id'] );
 		if ( is_wp_error( $checked ) ) {
 			return self::fail_job( $job, $checked->get_error_code(), $checked->get_error_message(), $dir );
 		}
@@ -906,16 +1014,47 @@ final class WPCMCP_Backup_Files {
 		$job['status']      = 'verified';
 		$job['verified_at'] = $now;
 		$job['updated_at']  = $now;
+		self::delete_own_files( $dir, true );
 		self::save_job( $job );
 		self::schedule( $job['id'], 0 );
 		self::audit( 'backup-files-create', 'verify', $job['id'], array(), array( 'status' => 'verified', 'files_total' => (int) $job['files_total'], 'bytes_total' => (int) $job['bytes_total'], 'complete' => $job['complete'], 'manifest_sha' => $job['manifest_sha256'] ), 'success', '' );
 		return self::load_job( $job['id'] );
 	}
 
+	/*
+	 * Replaces the manifest of the backup and the hash that module "backup" checks it against. The new hash is in the file
+	 * job first, so a process that is killed between the two leaves a manifest that read_manifest() still accepts.
+	 */
+	private static function store_manifest( &$job, $dir, $manifest ) {
+		$json   = wp_json_encode( $manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		$db_job = self::load_db_job( (string) $job['id'] );
+		if ( ! is_string( $json ) || ! $db_job ) {
+			return new WP_Error( 'wpcmcp_files_manifest_failed', 'Could not encode the manifest.', array( 'status' => 500 ) );
+		}
+		// The caller has read and checked the present manifest. Its hash may be only in the file job, which gets the next one now.
+		$db_job['manifest_sha256'] = (string) @hash_file( 'sha256', $dir . DIRECTORY_SEPARATOR . 'manifest.json' );
+		update_option( self::OPT_DB_JOB . $job['id'], $db_job, false );
+		$job['manifest_sha256'] = hash( 'sha256', $json );
+		self::save_job( $job );
+		// Tests use this to stop between the two writes.
+		apply_filters( 'wpcmcp_backup_files_force_manifest_kill', null );
+		if ( ! self::atomic_write( $dir . DIRECTORY_SEPARATOR . 'manifest.json', $json ) ) {
+			return new WP_Error( 'wpcmcp_files_write_failed', 'Could not write the manifest.', array( 'status' => 500 ) );
+		}
+		$db_job['manifest_sha256'] = $job['manifest_sha256'];
+		update_option( self::OPT_DB_JOB . $job['id'], $db_job, false );
+		return true;
+	}
+
+	/* Removes what this module added. The database backup stays as it was. */
 	private static function fail_job( $job, $code, $message, $dir ) {
 		if ( '' !== $dir && is_dir( $dir ) ) {
-			$root = dirname( $dir );
-			self::delete_folder( $dir, $root );
+			$manifest = self::read_manifest( $dir, (string) $job['id'] );
+			if ( is_array( $manifest ) && isset( $manifest['files'] ) ) {
+				unset( $manifest['files'] );
+				self::store_manifest( $job, $dir, $manifest );
+			}
+			self::delete_own_files( $dir, false );
 		}
 		$job['status']     = 'failed';
 		$job['error']      = sanitize_key( (string) $code );
@@ -926,22 +1065,55 @@ final class WPCMCP_Backup_Files {
 		return new WP_Error( $code, $message, array( 'status' => 500 ) );
 	}
 
+	/* The files of this module in the folder of a backup, or only the half-written ones that a killed step left. */
+	private static function delete_own_files( $dir, $only_partial ) {
+		$names = @scandir( $dir );
+		foreach ( is_array( $names ) ? $names : array() as $name ) {
+			$partial = 1 === preg_match( '/\.tmp(\.|\z)/', $name );
+			if ( ( $partial && 0 === strpos( $name, 'manifest.json.' ) ) || ( preg_match( self::OWN_FILES, $name ) && ( $partial || ! $only_partial ) ) ) {
+				@unlink( $dir . DIRECTORY_SEPARATOR . $name );
+			}
+		}
+	}
+
 	/* ---------- Verification ---------- */
 
-	private static function verify_dir( $dir, $expected_sha ) {
-		$raw = is_file( $dir . DIRECTORY_SEPARATOR . 'manifest.json' ) ? @file_get_contents( $dir . DIRECTORY_SEPARATOR . 'manifest.json' ) : false;
+	/* The manifest of a backup, after checking it against the hash in the database job or in the file job (see store_manifest). */
+	private static function read_manifest( $dir, $id ) {
+		$path = $dir . DIRECTORY_SEPARATOR . 'manifest.json';
+		$raw  = is_file( $path ) && ! is_link( $path ) ? @file_get_contents( $path ) : false;
 		if ( false === $raw ) {
 			return new WP_Error( 'wpcmcp_files_manifest_missing', 'The backup manifest is missing.', array( 'status' => 500 ) );
 		}
-		if ( '' === $expected_sha || ! hash_equals( $expected_sha, hash( 'sha256', $raw ) ) ) {
-			return new WP_Error( 'wpcmcp_files_manifest_corrupt', 'The backup manifest does not match the job record.', array( 'status' => 500 ) );
+		$sha = hash( 'sha256', $raw );
+		foreach ( array( self::load_db_job( $id ), self::load_job( $id ) ) as $job ) {
+			if ( $job && ! empty( $job['manifest_sha256'] ) && hash_equals( (string) $job['manifest_sha256'], $sha ) ) {
+				$manifest = json_decode( $raw, true );
+				if ( is_array( $manifest ) && ! empty( $manifest['tables'] ) ) {
+					return $manifest;
+				}
+			}
 		}
-		$manifest = json_decode( $raw, true );
-		if ( ! is_array( $manifest ) || ! isset( $manifest['archives'] ) || ! is_array( $manifest['archives'] ) ) {
-			return new WP_Error( 'wpcmcp_files_manifest_corrupt', 'The backup manifest is invalid.', array( 'status' => 500 ) );
+		return new WP_Error( 'wpcmcp_files_manifest_corrupt', 'The backup manifest does not match the job record.', array( 'status' => 500 ) );
+	}
+
+	private static function verify_dir( $dir, $id ) {
+		$manifest = self::read_manifest( $dir, $id );
+		if ( is_wp_error( $manifest ) ) {
+			return $manifest;
+		}
+		$manifest = isset( $manifest['files'] ) ? $manifest['files'] : null;
+		if ( ! is_array( $manifest ) || ! isset( $manifest['archives'], $manifest['records'] ) || ! is_array( $manifest['archives'] ) || ! is_array( $manifest['records'] ) ) {
+			return new WP_Error( 'wpcmcp_files_manifest_corrupt', 'The backup manifest does not list any files.', array( 'status' => 500 ) );
+		}
+		foreach ( $manifest['records'] as $record ) {
+			$path = is_array( $record ) && isset( $record['file'], $record['sha256'] ) && preg_match( '/\Aunit-\d{4,}\.json\z/', (string) $record['file'] ) ? $dir . DIRECTORY_SEPARATOR . $record['file'] : '';
+			if ( '' === $path || is_link( $path ) || ! hash_equals( (string) $record['sha256'], (string) @hash_file( 'sha256', $path ) ) ) {
+				return new WP_Error( 'wpcmcp_files_record_corrupt', 'A list of archived files is missing or was changed.', array( 'status' => 500 ) );
+			}
 		}
 		foreach ( $manifest['archives'] as $archive ) {
-			if ( ! is_array( $archive ) || ! isset( $archive['file'], $archive['sha256'], $archive['bytes'] ) || ! preg_match( '/\A[a-z-]+-\d{4}\.zip\z/', (string) $archive['file'] ) ) {
+			if ( ! is_array( $archive ) || ! isset( $archive['file'], $archive['sha256'], $archive['bytes'], $archive['entries'] ) || ! preg_match( '/\A[a-z-]+-\d{4,}\.zip\z/', (string) $archive['file'] ) ) {
 				return new WP_Error( 'wpcmcp_files_manifest_corrupt', 'An archive entry in the manifest is invalid.', array( 'status' => 500 ) );
 			}
 			$path = $dir . DIRECTORY_SEPARATOR . $archive['file'];
@@ -952,15 +1124,15 @@ final class WPCMCP_Backup_Files {
 			if ( (int) @filesize( $path ) !== (int) $archive['bytes'] || ! hash_equals( (string) $archive['sha256'], (string) @hash_file( 'sha256', $path ) ) ) {
 				return new WP_Error( 'wpcmcp_files_hash_mismatch', 'An archive of the backup failed integrity verification.', array( 'status' => 500 ) );
 			}
-			if ( ! self::zip_structure_ok( $path ) ) {
+			if ( ! self::zip_structure_ok( $path, (int) $archive['entries'] ) ) {
 				return new WP_Error( 'wpcmcp_files_archive_corrupt', 'An archive of the backup is not a complete zip file.', array( 'status' => 500 ) );
 			}
 		}
 		return true;
 	}
 
-	/* A zip file starts with a local header and ends with an end-of-central-directory record within the last 64 KB. */
-	private static function zip_structure_ok( $path ) {
+	/* A zip file starts with a local header and ends with an end-of-central-directory record within the last 64 KB, which counts the entries. */
+	private static function zip_structure_ok( $path, $entries ) {
 		$handle = @fopen( $path, 'rb' );
 		if ( ! $handle ) {
 			return false;
@@ -970,7 +1142,9 @@ final class WPCMCP_Backup_Files {
 		fseek( $handle, max( 0, $size - 65557 ) );
 		$tail = (string) fread( $handle, 65557 );
 		fclose( $handle );
-		return "PK\x03\x04" === $head && false !== strrpos( $tail, "PK\x05\x06" );
+		$end   = strrpos( $tail, "PK\x05\x06" );
+		$count = false === $end || strlen( $tail ) < $end + 22 ? null : unpack( 'v', substr( $tail, $end + 10, 2 ) );
+		return "PK\x03\x04" === $head && $count && $count[1] === $entries;
 	}
 
 	private static function read_unit_record( $dir, $n ) {
@@ -981,6 +1155,8 @@ final class WPCMCP_Backup_Files {
 			return new WP_Error( 'wpcmcp_files_unit_missing', 'A record of the backup is missing or invalid.', array( 'status' => 500 ) );
 		}
 		return array(
+			'file'           => basename( $path ),
+			'sha256'         => hash( 'sha256', $raw ),
 			'part'           => (string) ( $data['part'] ?? '' ),
 			'archive'        => (string) ( $data['archive'] ?? '' ),
 			'archive_sha256' => (string) ( $data['archive_sha256'] ?? '' ),
@@ -1000,36 +1176,25 @@ final class WPCMCP_Backup_Files {
 	 */
 	private static function list_part( $part, $root_dir ) {
 		$warnings = array();
+		$base     = 'config' === $part ? self::config_file() : self::norm( self::part_folder( $part ) );
+		if ( '' === $base || ! file_exists( $base ) ) {
+			if ( 'mu-plugins' === $part ) {
+				return array( 'base' => '', 'entries' => array(), 'warnings' => array( 'This site has no mu-plugins folder.' ) );
+			}
+			return array( 'base' => '', 'entries' => array( self::skip_entry( $part, array( $part ), 'missing' ) ), 'warnings' => array( 'config' === $part ? 'wp-config.php was not found.' : 'The ' . $part . ' folder was not found.' ) );
+		}
+		// The way to the site may contain links, and the part itself may be one, as long as it stays in the site.
+		$base_real = self::norm( (string) realpath( $base ) );
+		if ( '' === $base_real || ! self::part_in_site( $base, $base_real ) ) {
+			return array( 'base' => '', 'entries' => array( self::skip_entry( $part, array( $part ), '' === $base_real ? 'unreadable' : 'outside_site' ) ), 'warnings' => array( 'The ' . $part . ' part is a link to a place outside the site, so it was not archived.' ) );
+		}
 		if ( 'config' === $part ) {
-			$file = self::config_file();
-			if ( '' === $file ) {
-				return array( 'base' => '', 'entries' => array(), 'warnings' => array( 'wp-config.php was not found, so no config file was archived.' ) );
-			}
-			$name = basename( $file );
-			if ( is_link( $file ) ) {
-				return array( 'base' => '', 'entries' => array( self::skip_entry( 'config/' . $name, array( $name ), 'symlink' ) ), 'warnings' => array() );
-			}
-			$real = self::norm( (string) realpath( $file ) );
-			if ( '' === $real || ! is_file( $real ) ) {
-				return array( 'base' => '', 'entries' => array( self::skip_entry( 'config/' . $name, array( $name ), 'unreadable' ) ), 'warnings' => array() );
-			}
-			if ( self::cmp_path( $real ) !== self::cmp_path( $file ) ) {
-				return array( 'base' => '', 'entries' => array( self::skip_entry( 'config/' . $name, array( $name ), 'symlink' ) ), 'warnings' => array() );
-			}
+			$name = basename( $base_real );
 			return array(
-				'base'     => self::norm( dirname( $real ) ),
-				'entries'  => array( array( 'type' => 'file', 'name' => 'config/' . $name, 'parts' => array( $name ), 'real' => $real ) ),
+				'base'     => self::norm( dirname( $base_real ) ),
+				'entries'  => array( array( 'type' => 'file', 'name' => 'config/' . $name, 'parts' => array( $name ), 'real' => $base_real ) ),
 				'warnings' => array(),
 			);
-		}
-
-		$base = self::part_folder( $part );
-		if ( '' === $base || ! is_dir( $base ) ) {
-			return array( 'base' => '', 'entries' => array(), 'warnings' => array( 'The ' . $part . ' folder was not found, so it was empty.' ) );
-		}
-		$base_real = self::norm( (string) realpath( $base ) );
-		if ( '' === $base_real || self::cmp_path( $base_real ) !== self::cmp_path( $base ) ) {
-			return array( 'base' => '', 'entries' => array( self::skip_entry( $part, array( $part ), 'symlink' ) ), 'warnings' => array() );
 		}
 		$root_real = '' !== $root_dir && is_dir( $root_dir ) ? self::norm( (string) realpath( $root_dir ) ) : '';
 		$entries   = array();
@@ -1038,9 +1203,23 @@ final class WPCMCP_Backup_Files {
 		return array( 'base' => $base_real, 'entries' => $entries, 'warnings' => $warnings );
 	}
 
+	/* A part that is no link itself is where WordPress says it is. A link must end inside the WordPress or content folder. */
+	private static function part_in_site( $path, $real ) {
+		if ( self::cmp_path( realpath( dirname( $path ) ) . '/' . basename( $path ) ) === self::cmp_path( $real ) ) {
+			return true;
+		}
+		foreach ( array( ABSPATH, WP_CONTENT_DIR ) as $site ) {
+			if ( self::path_within( $real, self::norm( (string) realpath( $site ) ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private static function walk( $dir, $base, $parts, $part, $root_real, &$visited, &$out, $depth ) {
 		$names = @scandir( $dir );
 		if ( ! is_array( $names ) ) {
+			$out[] = self::skip_entry( implode( '/', array_merge( array( $part ), $parts ) ), array_merge( $parts, array( '' ) ), 'unreadable' );
 			return;
 		}
 		sort( $names, SORT_STRING );
@@ -1053,7 +1232,8 @@ final class WPCMCP_Backup_Files {
 			$entry       = self::entry_name( $part, $rel );
 			$logical     = $dir . '/' . $name;
 			if ( is_wp_error( $entry ) || ! preg_match( '//u', $name ) ) {
-				$out[] = self::skip_entry( $part . '/' . $rel, $child_parts, 'unsafe_name' );
+				// Bytes that are not UTF-8 are shown as a replacement character, or the record could not be written.
+				$out[] = self::skip_entry( json_decode( json_encode( $part . '/' . $rel, JSON_INVALID_UTF8_SUBSTITUTE ) ), $child_parts, 'unsafe_name' );
 				continue;
 			}
 			if ( is_link( $logical ) ) {
@@ -1075,11 +1255,11 @@ final class WPCMCP_Backup_Files {
 				continue;
 			}
 			if ( is_dir( $real ) ) {
-				if ( '' !== $root_real && self::path_within( $real, $root_real ) ) {
+				if ( ( '' !== $root_real && self::path_within( $real, $root_real ) ) || preg_match( '/\Awpcmcp-backups-[a-f0-9]{32}\z/', $name ) ) {
 					$out[] = self::skip_entry( $entry, $child_parts, 'backup_folder' );
 					continue;
 				}
-				if ( in_array( strtolower( $name ), self::CACHE_DIRS, true ) ) {
+				if ( 'uploads' === $part && in_array( strtolower( $name ), self::CACHE_DIRS, true ) ) {
 					$out[] = self::skip_entry( $entry, $child_parts, 'cache' );
 					continue;
 				}
@@ -1272,6 +1452,11 @@ final class WPCMCP_Backup_Files {
 		if ( class_exists( 'PclZip' ) ) {
 			return true;
 		}
+		// PclZip puts parts of large files in the current folder, which is in the web root, unless this names another one.
+		$root = self::resolve_root( false );
+		if ( ! defined( 'PCLZIP_TEMPORARY_DIR' ) && ! is_wp_error( $root ) && '' !== $root['dir'] && is_dir( $root['dir'] ) ) {
+			define( 'PCLZIP_TEMPORARY_DIR', self::norm( $root['dir'] ) . '/' );
+		}
 		$file = ( defined( 'ABSPATH' ) ? ABSPATH : '' ) . 'wp-admin/includes/class-pclzip.php';
 		if ( is_file( $file ) ) {
 			require_once $file;
@@ -1280,7 +1465,7 @@ final class WPCMCP_Backup_Files {
 	}
 
 	private static function job_dir( $root_dir, $id ) {
-		return $root_dir . DIRECTORY_SEPARATOR . 'files-' . $id;
+		return $root_dir . DIRECTORY_SEPARATOR . $id;
 	}
 
 	/* Reject a link or junction in the per-job folder before writing to or deleting it. */
@@ -1293,7 +1478,7 @@ final class WPCMCP_Backup_Files {
 
 	/* Deletes a backup folder, but only one whose name and place are the ones this module makes. */
 	private static function delete_folder( $dir, $root_dir ) {
-		if ( ! preg_match( '/\Afiles-[a-f0-9]{16,32}\z/', basename( $dir ) ) || '' === $root_dir || ! self::path_within( self::norm( $dir ), self::norm( $root_dir ) ) ) {
+		if ( ! preg_match( '/\A[a-f0-9]{16,32}\z/', basename( $dir ) ) || '' === $root_dir || ! self::path_within( self::norm( $dir ), self::norm( $root_dir ) ) ) {
 			return false;
 		}
 		$real_root = realpath( $root_dir );
@@ -1321,7 +1506,9 @@ final class WPCMCP_Backup_Files {
 				continue;
 			}
 			$path = $dir . DIRECTORY_SEPARATOR . $entry;
-			if ( is_dir( $path ) && ! is_link( $path ) ) {
+			// A junction on Windows is a folder and no link for PHP. Its real path tells, and rmdir() removes only the junction.
+			$is_own = self::cmp_path( (string) realpath( $path ) ) === self::cmp_path( realpath( $dir ) . '/' . $entry );
+			if ( is_dir( $path ) && ! is_link( $path ) && $is_own ) {
 				self::delete_contents( $path );
 				@rmdir( $path );
 			} elseif ( ! @unlink( $path ) ) {
@@ -1337,11 +1524,8 @@ final class WPCMCP_Backup_Files {
 			@unlink( $tmp );
 			return false;
 		}
-		@chmod( $tmp, 0600 );
-		if ( is_file( $path ) ) {
-			@unlink( $path );
-		}
-		if ( ! @rename( $tmp, $path ) ) {
+		// rename() replaces the old file in one step. The manifest must never be missing.
+		if ( ! @chmod( $tmp, 0600 ) || ! @rename( $tmp, $path ) ) {
 			@unlink( $tmp );
 			return false;
 		}
@@ -1374,28 +1558,35 @@ final class WPCMCP_Backup_Files {
 
 	/* ---------- Jobs and index ---------- */
 
+	/* The two lists are saved as ASCII JSON: a file name can hold characters that the options table cannot. */
 	private static function save_job( $job ) {
-		$id = (string) $job['id'];
-		update_option( self::OPT_JOB_PREFIX . $id, $job, false );
-		$index = self::load_index();
-		if ( ! in_array( $id, $index, true ) ) {
-			$index[] = $id;
-			update_option( self::OPT_INDEX, $index, false );
+		foreach ( array( 'step_skipped', 'step_changed' ) as $key ) {
+			$job[ $key ] = (string) wp_json_encode( $job[ $key ] );
 		}
+		update_option( self::OPT_JOB_PREFIX . $job['id'], $job, false );
 	}
 
 	private static function load_job( $id ) {
 		$job = get_option( self::OPT_JOB_PREFIX . $id, null );
-		return is_array( $job ) && isset( $job['id'] ) ? $job : null;
+		if ( ! is_array( $job ) || ! isset( $job['id'] ) ) {
+			return null;
+		}
+		foreach ( array( 'step_skipped', 'step_changed' ) as $key ) {
+			$list        = isset( $job[ $key ] ) && is_string( $job[ $key ] ) ? json_decode( $job[ $key ], true ) : null;
+			$job[ $key ] = is_array( $list ) ? $list : array();
+		}
+		return $job;
 	}
 
-	private static function load_index() {
-		$index = get_option( self::OPT_INDEX, array() );
+	/* The job of module "backup" for the same backup. */
+	private static function load_db_job( $id ) {
+		$job = get_option( self::OPT_DB_JOB . $id, null );
+		return is_array( $job ) && isset( $job['id'], $job['status'] ) ? $job : null;
+	}
+
+	private static function load_db_index() {
+		$index = get_option( self::OPT_DB_INDEX, array() );
 		return is_array( $index ) ? array_values( $index ) : array();
-	}
-
-	private static function remove_from_index( $id ) {
-		update_option( self::OPT_INDEX, array_values( array_diff( self::load_index(), array( $id ) ) ), false );
 	}
 
 	private static function validate_id( $id ) {
