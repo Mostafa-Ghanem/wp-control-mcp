@@ -1335,10 +1335,10 @@ final class WPCMCP_Backup_Files {
 		return '';
 	}
 
-	/* wp-config.php as WordPress finds it: beside ABSPATH, or one level up when ABSPATH has no wp-settings.php. */
+	/* wp-config.php as WordPress finds it: in ABSPATH, or one level up when that folder is not another WordPress (wp-load.php has the same rule). */
 	private static function config_file() {
 		$candidates = array( ABSPATH . 'wp-config.php' );
-		if ( ! file_exists( ABSPATH . 'wp-settings.php' ) ) {
+		if ( ! file_exists( dirname( ABSPATH ) . '/wp-settings.php' ) ) {
 			$candidates[] = dirname( ABSPATH ) . '/wp-config.php';
 		}
 		foreach ( $candidates as $candidate ) {
