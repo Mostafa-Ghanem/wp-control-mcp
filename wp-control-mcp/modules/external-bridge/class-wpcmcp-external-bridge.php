@@ -93,11 +93,14 @@ final class WPCMCP_External_Bridge {
 
 		if ( 'read' === $mode ) {
 			$result = self::execute_ability( $ability, $ability_arguments );
-			if ( ! empty( $profile['audit'] ) ) {
-				$status = is_wp_error( $result ) ? ( 'ability_invalid_permissions' === $result->get_error_code() ? 'denied' : 'failed' ) : 'success';
-				self::audit( $name, null, is_wp_error( $result ) ? null : $result, $status, is_wp_error( $result ) ? $result->get_error_code() : '' );
+			if ( empty( $profile['audit'] ) || ( is_wp_error( $result ) && 'ability_invalid_permissions' === $result->get_error_code() ) ) {
+				return $result; // The meta-tools audit a refused permission as "denied".
 			}
-			return $result;
+			if ( is_wp_error( $result ) ) {
+				self::audit( $name, null, null, 'failed', $result->get_error_code() );
+				return $result;
+			}
+			return self::audit_stored( self::audit( $name, null, $result, 'success' ) ) ? $result : self::error( 'wpcmcp_audit_failed', 'The audit entry could not be written, so the data is not returned.', 500 );
 		}
 
 		$state   = isset( $profile['state'] ) && is_callable( $profile['state'] ) ? $profile['state'] : null;
@@ -164,7 +167,7 @@ final class WPCMCP_External_Bridge {
 		$result = self::execute_ability( $ability, $ability_arguments );
 		if ( is_wp_error( $result ) ) {
 			self::audit( $name, null, null, 'failed', $result->get_error_code() );
-			return self::mark_reversible( $result, $profile );
+			return self::mark_reversible( self::mark_unknown( $result, $profile ), $profile );
 		}
 
 		self::audit( $name, null, $result, 'success' );
@@ -172,6 +175,26 @@ final class WPCMCP_External_Bridge {
 			'result'     => $result,
 			'reversible' => array_key_exists( 'reversible', $profile ) ? (bool) $profile['reversible'] : false,
 		);
+	}
+
+	/** Say so when the profile cannot tell from the error whether the action took effect. */
+	private static function mark_unknown( $result, $profile ) {
+		if ( ! isset( $profile['unknown_outcome'] ) ) {
+			return $result;
+		}
+		try {
+			$unknown = false !== call_user_func( $profile['unknown_outcome'], $result );
+		} catch ( Throwable $e ) {
+			$unknown = true;
+		}
+		if ( ! $unknown ) {
+			return $result;
+		}
+		$data = $result->get_error_data();
+		$data = is_array( $data ) ? $data : array( 'status' => 500 );
+		$data['outcome'] = 'unknown';
+		$data['retry']   = false;
+		return new WP_Error( $result->get_error_code(), $result->get_error_message() . ' ' . __( 'The outcome is unknown: the action may have taken effect. Do not retry; check the current state first.', 'wp-control-mcp' ), $data );
 	}
 
 	private static function mark_reversible( $result, $profile ) {
@@ -392,20 +415,46 @@ final class WPCMCP_External_Bridge {
 
 	private static function execute_ability( $ability, $arguments ) {
 		try {
-			return $ability->execute( $arguments );
+			$result = $ability->execute( $arguments );
 		} catch ( Throwable $e ) {
 			return self::error( 'wpcmcp_tool_exception', 'The external ability raised an exception.', 500 );
 		}
+		// WordPress 7.0 and later catch the exception themselves and put its text in the error message.
+		return is_wp_error( $result ) && 'ability_callback_exception' === $result->get_error_code() ? self::error( 'wpcmcp_tool_exception', 'The external ability raised an exception.', 500 ) : $result;
 	}
 
 	private static function audit( $name, $before, $after, $status, $error = '' ) {
 		if ( class_exists( 'WPCMCP_Audit' ) ) {
 			try {
-				WPCMCP_Audit::log( $name, 'execute', 'external', $name, $before, $after, $status, $error );
+				return WPCMCP_Audit::log( $name, 'execute', 'external', $name, $before, $after, $status, $error );
 			} catch ( Throwable $e ) {
 				// A failed audit write must not expose internal errors to the MCP caller.
 			}
 		}
+		return '';
+	}
+
+	/** WPCMCP_Audit::log() returns an ID even when the insert failed, so look for the entry itself. */
+	private static function audit_stored( $request_id ) {
+		if ( ! is_string( $request_id ) || '' === $request_id ) {
+			return false;
+		}
+		$posts = get_posts( array(
+			'post_type'              => WPCMCP_Audit::POST_TYPE,
+			'post_status'            => 'private',
+			'posts_per_page'         => 20, // Other requests may have logged in the meantime.
+			'orderby'                => 'ID',
+			'order'                  => 'DESC',
+			'cache_results'          => false,
+			'update_post_meta_cache' => false,
+			'update_post_term_cache' => false,
+		) );
+		foreach ( is_array( $posts ) ? $posts : array() as $post ) {
+			if ( false !== strpos( (string) $post->post_content, $request_id ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static function enabled_providers() {
@@ -545,7 +594,7 @@ final class WPCMCP_External_Bridge {
 		if ( ! is_array( $profile ) || ! isset( $profile['mode'] ) || ! in_array( $profile['mode'], array( 'read', 'write', 'danger' ), true ) ) {
 			return false;
 		}
-		foreach ( array( 'input_schema', 'pre_execute', 'preview' ) as $hook ) {
+		foreach ( array( 'input_schema', 'pre_execute', 'preview', 'unknown_outcome' ) as $hook ) {
 			if ( isset( $profile[ $hook ] ) && ! is_callable( $profile[ $hook ] ) ) {
 				return false;
 			}

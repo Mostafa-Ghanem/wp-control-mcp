@@ -52,7 +52,45 @@ return ( static function () {
 		}
 		return $schema;
 	};
-	$refund_pre_execute = static function ( $input, $prepared ) use ( $order_for_input, $confirmation_error ) {
+	/*
+	 * Claim a refund for ten minutes: true when this call gets it, false when another call holds it, null when the claim cannot be checked or stored.
+	 * add_option() overwrites the row of a simultaneous request and returns true, so a named database lock guards the read and the write.
+	 */
+	$claim_refund = static function ( $key, $now, $allow_repeat ) {
+		global $wpdb;
+		if ( ! is_object( $wpdb ) ) {
+			return null;
+		}
+		$option = 'wpcmcp_wc2_refund_claims';
+		$key    = hash( 'sha256', $key );
+		$lock   = 'wpcmcp_refund_' . md5( ( defined( 'DB_NAME' ) ? DB_NAME : '' ) . ':' . $wpdb->options ); // Lock names are shared by all databases of the server.
+		if ( 1 !== (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, %d )', $lock, 5 ) ) ) {
+			return null;
+		}
+		try {
+			// Another request may have saved a claim after this one filled its cache.
+			wp_cache_delete( $option, 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+			$claims = array_filter(
+				(array) get_option( $option, array() ),
+				static function ( $time ) use ( $now ) {
+					return $now - (int) $time <= 600;
+				}
+			);
+			if ( isset( $claims[ $key ] ) && ! $allow_repeat ) {
+				return false;
+			}
+			// update_option() returns false for an unchanged value, which a repeat in the same second would be.
+			if ( isset( $claims[ $key ] ) && $now === $claims[ $key ] ) {
+				return true;
+			}
+			$claims[ $key ] = $now;
+			return update_option( $option, $claims, false ) ? true : null;
+		} finally {
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', $lock ) );
+		}
+	};
+	$refund_pre_execute = static function ( $input, $prepared ) use ( $order_for_input, $confirmation_error, $claim_refund ) {
 		$order = $order_for_input( $prepared );
 		if ( is_wp_error( $order ) ) {
 			return $order;
@@ -60,10 +98,13 @@ return ( static function () {
 		if ( ! is_callable( array( $order, 'get_order_number' ) ) || ! is_callable( array( $order, 'get_remaining_refund_amount' ) ) ) {
 			return new WP_Error( 'woocommerce_ability_refund_check_unavailable', __( 'The order refund limit could not be checked.', 'wp-control-mcp' ), array( 'status' => 500 ) );
 		}
+		if ( ! isset( $prepared['amount'] ) ) {
+			return $confirmation_error( 'woocommerce_ability_order_refund_missing_amount', 'Send the refund amount in the amount field, also when line_items are sent, so that it can be confirmed.' );
+		}
 		$decimals = function_exists( 'wc_get_price_decimals' ) ? (int) wc_get_price_decimals() : 2;
-		$amount = isset( $prepared['amount'] ) && is_numeric( $prepared['amount'] ) ? (float) wc_format_decimal( $prepared['amount'], $decimals, false ) : -1;
+		$amount = is_numeric( $prepared['amount'] ) ? (float) wc_format_decimal( $prepared['amount'], $decimals, false ) : -1;
 		$confirmed_amount = isset( $input['confirm_amount'] ) && is_numeric( $input['confirm_amount'] ) ? (float) wc_format_decimal( $input['confirm_amount'], $decimals, false ) : -2;
-		if ( (string) $input['confirm_order_number'] !== (string) $order->get_order_number() || $amount <= 0 || $amount !== $confirmed_amount ) {
+		if ( (string) $input['confirm_order_number'] !== (string) $order->get_order_number() || $amount <= 0 || $amount !== $confirmed_amount || (float) $prepared['amount'] !== (float) $input['confirm_amount'] ) {
 			return $confirmation_error( 'woocommerce_ability_order_refund_confirmation_mismatch', 'The confirmed order number or amount does not match this refund.' );
 		}
 
@@ -90,22 +131,10 @@ return ( static function () {
 			}
 		}
 
-		$amount_key = wc_format_decimal( $amount, $decimals, false );
-		$option_base = 'wpcmcp_wc2_refund_' . substr( hash( 'sha256', (string) $order->get_id() . ':' . $amount_key ), 0, 32 );
-		$bucket = (int) floor( $now / 600 );
-		$current_option = $option_base . '_' . $bucket;
-		$previous_option = $option_base . '_' . ( $bucket - 1 );
-		$recorded_recently = false;
-		foreach ( array( $current_option, $previous_option ) as $marker ) {
-			$marker_time = get_option( $marker, false );
-			if ( is_numeric( $marker_time ) && ( (int) $marker_time > $now || ( $now - (int) $marker_time ) <= 600 ) ) {
-				$recorded_recently = true;
-				break;
-			}
-		}
-		$allow_repeat = true === ( $input['allow_repeat'] ?? false );
-		if ( ! $allow_repeat && ( $recent_refund || $recorded_recently ) ) {
-			return $confirmation_error( 'woocommerce_ability_order_refund_repeat', 'An identical refund was recorded or attempted within ten minutes. Do not retry unless the merchant explicitly approves it.' );
+		$allow_repeat   = true === ( $input['allow_repeat'] ?? false );
+		$repeat_message = 'An identical refund was recorded or attempted within ten minutes. Check the refunds of the order first. Only if the merchant asks for a second identical refund, set allow_repeat to true, and set allow_duplicate_of to the ID of the first refund if there is one.';
+		if ( ! $allow_repeat && $recent_refund ) {
+			return $confirmation_error( 'woocommerce_ability_order_refund_repeat', $repeat_message );
 		}
 		// Re-read from the WooCommerce order object directly before the ability call; never query posts or postmeta.
 		$remaining = (float) wc_format_decimal( $order->get_remaining_refund_amount(), $decimals, false );
@@ -113,24 +142,20 @@ return ( static function () {
 			return $confirmation_error( 'woocommerce_ability_order_refund_exceeds_remaining', 'The refund amount is greater than the order amount still refundable.' );
 		}
 
-		// The ten-minute bucket key is a unique option row, so concurrent requests in that window cannot both claim it.
-		if ( ! function_exists( 'add_option' ) || ! function_exists( 'get_option' ) ) {
-			return new WP_Error( 'woocommerce_ability_refund_check_unavailable', __( 'The repeat-refund check could not be recorded.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		$claimed = $claim_refund( (string) $order->get_id() . ':' . wc_format_decimal( $amount, $decimals, false ), $now, $allow_repeat );
+		if ( null === $claimed ) {
+			return new WP_Error( 'woocommerce_ability_refund_check_unavailable', __( 'The repeat-refund check could not be recorded, so no refund was sent.', 'wp-control-mcp' ), array( 'status' => 500 ) );
 		}
-		$added = add_option( $current_option, $now, '', false );
-		if ( ! $added ) {
-			$marker_time = get_option( $current_option, false );
-			if ( ! is_numeric( $marker_time ) ) {
-				return new WP_Error( 'woocommerce_ability_refund_check_unavailable', __( 'The repeat-refund check could not be recorded.', 'wp-control-mcp' ), array( 'status' => 500 ) );
-			}
-			if ( ! $allow_repeat && ( (int) $marker_time > $now || ( $now - (int) $marker_time ) <= 600 ) ) {
-				return $confirmation_error( 'woocommerce_ability_order_refund_repeat', 'An identical refund was recorded or attempted within ten minutes. Do not retry unless the merchant explicitly approves it.' );
-			}
+		return $claimed ? true : $confirmation_error( 'woocommerce_ability_order_refund_repeat', $repeat_message );
+	};
+	// Only a clear refusal is a known result. Everything else may come after the refund was saved or the money moved.
+	$refund_unknown = static function ( $error ) {
+		if ( in_array( $error->get_error_code(), array( 'ability_invalid_input', 'ability_invalid_permissions', 'woocommerce_ability_order_refund_lock_failed' ), true ) ) {
+			return false;
 		}
-		if ( function_exists( 'delete_option' ) ) {
-			delete_option( $option_base . '_' . ( $bucket - 2 ) );
-		}
-		return true;
+		$data   = $error->get_error_data();
+		$status = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 500;
+		return $status < 400 || $status > 499;
 	};
 	$email_schema = $with_fields(
 		array( 'confirm_email_address' => array( 'type' => 'string', 'description' => 'Repeat the billing email address that will receive the order email.' ) ),
@@ -147,6 +172,11 @@ return ( static function () {
 		}
 		return true;
 	};
+	// WooCommerce emails a customer note to the billing address, so it needs the same confirmation as an email.
+	$note_pre_execute = static function ( $input, $prepared ) use ( $confirm_order, $email_pre_execute ) {
+		$confirmed = $confirm_order( $input, $prepared );
+		return true === $confirmed && ! empty( $prepared['customer_note'] ) ? $email_pre_execute( $input, $prepared ) : $confirmed;
+	};
 	$gateway_schema = $with_fields(
 		array( 'confirm_gateway_id' => array( 'type' => 'string', 'description' => 'Repeat the payment gateway ID being changed.' ) ),
 		array( 'confirm_gateway_id' )
@@ -162,7 +192,7 @@ return ( static function () {
 		array( 'confirm_group_id' )
 	);
 	$group_pre_execute = static function ( $input, $prepared ) use ( $confirmation_error ) {
-		return isset( $input['confirm_group_id'], $prepared['group_id'] ) && (string) $input['confirm_group_id'] === (string) $prepared['group_id']
+		return isset( $input['confirm_group_id'], $prepared['group'] ) && (string) $input['confirm_group_id'] === (string) $prepared['group']
 			? true
 			: $confirmation_error( 'woocommerce_ability_settings_confirmation_mismatch', 'The confirmed settings group does not match the group being changed.' );
 	};
@@ -192,6 +222,21 @@ return ( static function () {
 		),
 		array( 'confirm_order_number' )
 	);
+	// WooCommerce records a refund of the whole remaining amount when an order gets the status "refunded".
+	$status_pre_execute = static function ( $input, $prepared ) use ( $confirm_order, $order_for_input, $confirmation_error ) {
+		$confirmed = $confirm_order( $input, $prepared );
+		if ( true !== $confirmed || 'refunded' !== ( $prepared['status'] ?? '' ) ) {
+			return $confirmed;
+		}
+		$order = $order_for_input( $prepared );
+		if ( is_wp_error( $order ) ) {
+			return $order;
+		}
+		if ( ! is_callable( array( $order, 'get_remaining_refund_amount' ) ) || (float) $order->get_remaining_refund_amount() > 0 ) {
+			return $confirmation_error( 'woocommerce_ability_order_status_records_refund', 'This status records a refund of the whole remaining amount. Use woocommerce/order-refund-create, which confirms the amount; a full refund also sets the status.' );
+		}
+		return true;
+	};
 	$status_preview = static function ( $input, $prepared ) use ( $order_for_input ) {
 		$order = $order_for_input( $prepared );
 		if ( is_wp_error( $order ) ) {
@@ -253,18 +298,18 @@ return ( static function () {
 			'reversible' => false,
 			'permission_needs_input' => true,
 			'input_schema' => $status_schema,
-			'pre_execute' => $confirm_order,
+			'pre_execute' => $status_pre_execute,
 			'dry_run_field' => 'dry_run',
 			'preview' => $status_preview,
-			'note' => 'Change an order status. Repeat its current order number in confirm_order_number. dry_run previews whether a core status email may be sent. Not reversible.',
+			'note' => 'Change an order status. Repeat its current order number in confirm_order_number. dry_run, also sent with confirm true, previews whether a core status email may be sent. The status refunded is refused while an amount is left to refund. Not reversible.',
 		),
 		'woocommerce/order-add-note' => array(
 			'mode' => 'danger',
 			'reversible' => false,
 			'permission_needs_input' => true,
-			'input_schema' => $with_fields( array( 'confirm_order_number' => array( 'type' => 'string', 'description' => 'Repeat the WooCommerce order number receiving the note.' ) ), array( 'confirm_order_number' ) ),
-			'pre_execute' => $confirm_order,
-			'note' => 'Add an order note. A customer-facing note reaches the customer. Repeat the order number in confirm_order_number. Not reversible.',
+			'input_schema' => $with_fields( array( 'confirm_order_number' => array( 'type' => 'string', 'description' => 'Repeat the WooCommerce order number receiving the note.' ), 'confirm_email_address' => array( 'type' => 'string', 'description' => 'Required when customer_note is true: repeat the billing email address that will receive the note.' ) ), array( 'confirm_order_number' ) ),
+			'pre_execute' => $note_pre_execute,
+			'note' => 'Add an order note. Repeat the order number in confirm_order_number. With customer_note true the note is emailed to the customer; also repeat the address in confirm_email_address. Not reversible.',
 		),
 		'woocommerce/order-send-email' => array(
 			'mode' => 'danger',
@@ -281,7 +326,8 @@ return ( static function () {
 			'permission_needs_input' => true,
 			'input_schema' => $refund_schema,
 			'pre_execute' => $refund_pre_execute,
-			'note' => 'Record a refund by default; refund_payment true asks the gateway to return money. Repeat both the order number and exact amount. Re-read the remaining refundable amount before every call; the same order and amount are refused for ten minutes unless allow_repeat is true. Never retry an unknown gateway result. Not reversible.',
+			'unknown_outcome' => $refund_unknown,
+			'note' => 'Record a refund by default; refund_payment true asks the gateway to return money. Always send amount, and repeat both the order number and exact amount. Re-read the remaining refundable amount before every call; the same order and amount are refused for ten minutes unless allow_repeat is true. An error with outcome unknown may follow a completed refund: never retry it. Not reversible.',
 		),
 		'woocommerce/payment-gateway-update' => array(
 			'mode' => 'danger',
