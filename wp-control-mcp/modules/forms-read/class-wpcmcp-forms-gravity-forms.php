@@ -10,7 +10,11 @@ final class WPCMCP_Forms_Gravity_Forms {
 
 	public static function list_forms() {
 		try {
-			$forms = GFAPI::get_forms();
+			$forms = array();
+			foreach ( array( true, false ) as $active ) { // One call returns active or inactive forms, not both.
+				$found = GFAPI::get_forms( $active );
+				$forms = array_merge( $forms, is_array( $found ) ? $found : array() );
+			}
 		} catch ( Throwable $error ) {
 			return self::api_unavailable();
 		}
@@ -39,7 +43,7 @@ final class WPCMCP_Forms_Gravity_Forms {
 			$rows = GFAPI::get_entries(
 				$form_id,
 				array(),
-				array( 'key' => 'date_created', 'direction' => 'DESC' ),
+				array( 'key' => 'id', 'direction' => 'DESC', 'is_numeric' => true ),
 				array( 'offset' => ( (int) $page - 1 ) * (int) $per_page, 'page_size' => (int) $per_page ),
 				$total
 			);
@@ -80,14 +84,10 @@ final class WPCMCP_Forms_Gravity_Forms {
 			return WPCMCP_Forms_Read::entry_not_found();
 		}
 		$values = array();
-		foreach ( isset( $form['fields'] ) && is_array( $form['fields'] ) ? $form['fields'] : array() as $field ) {
-			$field_id = WPCMCP_Forms_Read::field( $field, 'id', null );
-			if ( null === $field_id ) {
-				continue;
-			}
-			$key = (string) $field_id;
-			if ( array_key_exists( $key, $entry ) ) {
-				$values[ 'field_' . $key ] = $entry[ $key ];
+		// Names, addresses and checkboxes have no value under the field ID, only under inputs such as 1.3.
+		foreach ( $entry as $key => $value ) {
+			if ( 1 === preg_match( '/\A\d+(\.\d+)?\z/', (string) $key ) ) {
+				$values[ 'field_' . $key ] = $value;
 			}
 		}
 		return array(

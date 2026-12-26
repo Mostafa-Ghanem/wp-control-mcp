@@ -43,6 +43,8 @@ check( 'no form plugin returns a clear error', 'wpcmcp_forms_unavailable' === co
 
 class_alias( 'WPT_FO1_Elementor_Query', 'ElementorPro\\Modules\\Forms\\Submissions\\Database\\Query' );
 $w = &$GLOBALS['wps'];
+register_post_type( 'page', array( 'public' => true, 'show_ui' => true ) );
+register_post_type( 'revision' );
 wps_post( 41, array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Contact' ) );
 update_post_meta( 41, '_elementor_data', wp_json_encode( array( array( 'id' => 'form42', 'elType' => 'widget', 'widgetType' => 'form', 'settings' => array( 'form_name' => 'Contact Form' ) ) ) ) );
 $GLOBALS['fo1_submissions'] = array(
@@ -57,6 +59,7 @@ $GLOBALS['fo1_submissions'] = array(
 );
 
 $list = call( 'form-list' );
+check( 'the form in the page is listed', ! is_wp_error( $list ) && array( '41_form42' ) === array_column( $list['items'], 'form_id' ), $list );
 check( 'form list contains no email address from the test data', ! is_wp_error( $list ) && false === strpos( wp_json_encode( $list ), 'visitor@example.test' ), $list );
 $entries = call( 'form-entry-list', array( 'provider' => 'elementor-pro', 'form_id' => '41_form42', 'page' => 1, 'per_page' => 50 ) );
 check( 'entry list hides submitted field values', ! is_wp_error( $entries ) && false === strpos( wp_json_encode( $entries ), 'visitor@example.test' ) && false === strpos( wp_json_encode( $entries ), 'Private test message' ), $entries );

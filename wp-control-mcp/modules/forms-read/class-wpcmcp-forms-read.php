@@ -5,6 +5,7 @@ defined( 'ABSPATH' ) || exit;
 
 final class WPCMCP_Forms_Read {
 	const CAPABILITY = 'manage_options';
+	const ID_PATTERN = '/\A[1-9][0-9]{0,17}\z/';
 
 	public static function abilities() {
 		return array(
@@ -70,7 +71,7 @@ final class WPCMCP_Forms_Read {
 			array(
 				'name'          => 'form-entry-get',
 				'label'         => 'Get Form Entry',
-				'description'   => 'Reads the submitted values for one entry. This exposes personal data and writes an audit record containing the request identity and status, without storing entry values in the audit record.',
+				'description'   => 'Reads the submitted values for one entry. This exposes personal data and writes an audit record containing the request identity and status, without storing entry values in the audit record. When that record cannot be written, no values are returned.',
 				'mode'          => 'read',
 				'capability'    => self::CAPABILITY,
 				'callback'      => array( __CLASS__, 'form_entry_get' ),
@@ -154,6 +155,10 @@ final class WPCMCP_Forms_Read {
 			return self::provider_unavailable();
 		}
 
+		if ( ! self::valid_form_id( $provider, $form_id ) ) {
+			return self::form_not_found();
+		}
+
 		$result = call_user_func( array( $class, 'list_entries' ), $form_id, $page, $per_page );
 		if ( is_wp_error( $result ) ) {
 			return $result;
@@ -194,6 +199,14 @@ final class WPCMCP_Forms_Read {
 			return self::provider_unavailable();
 		}
 
+		// Both IDs go into the audit log, so nothing but an identifier may pass.
+		if ( ! self::valid_form_id( $provider, $form_id ) ) {
+			return self::form_not_found();
+		}
+		if ( ! self::valid_id( $entry_id ) ) {
+			return self::entry_not_found();
+		}
+
 		$entry = call_user_func( array( $class, 'get_entry' ), $form_id, $entry_id );
 		if ( is_wp_error( $entry ) ) {
 			return $entry;
@@ -203,15 +216,55 @@ final class WPCMCP_Forms_Read {
 		}
 		$values = isset( $entry['values'] ) && is_array( $entry['values'] ) ? $entry['values'] : array();
 		$submitted_at = isset( $entry['submitted_at'] ) ? (string) $entry['submitted_at'] : '';
-		WPCMCP_Audit::log( 'form-entry-get', 'read', 'form_entry', $provider . ':' . $form_id . ':' . $entry_id, null, null, 'success' );
+		$request_id   = WPCMCP_Audit::log( 'form-entry-get', 'read', 'form_entry', $provider . ':' . $form_id . ':' . $entry_id, null, null, 'success' );
+		if ( ! self::audit_stored( $request_id ) ) {
+			return new WP_Error( 'wpcmcp_form_audit_failed', __( 'The audit entry could not be written, so the entry values are not returned.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		}
 
 		return array(
 			'provider'     => $provider,
 			'form_id'      => $form_id,
 			'entry_id'     => $entry_id,
 			'submitted_at' => $submitted_at,
-			'values'       => $values,
+			// An object also when it is empty or its keys are 0, 1, 2: JSON would make those a list.
+			'values'       => (object) $values,
 		);
+	}
+
+	public static function valid_id( $id ) {
+		return 1 === preg_match( self::ID_PATTERN, (string) $id );
+	}
+
+	/** Elementor Pro uses <post ID>_<element ID>; every other provider uses a number. */
+	private static function valid_form_id( $provider, $form_id ) {
+		if ( 'elementor-pro' !== $provider ) {
+			return self::valid_id( $form_id );
+		}
+		$parts = explode( '_', $form_id, 2 );
+		return 2 === count( $parts ) && self::valid_id( $parts[0] ) && 1 === preg_match( '/\A[A-Za-z0-9_-]{1,64}\z/', $parts[1] );
+	}
+
+	/** WPCMCP_Audit::log() returns an ID even when the insert failed, so look for the entry itself. */
+	private static function audit_stored( $request_id ) {
+		if ( ! is_string( $request_id ) || '' === $request_id ) {
+			return false;
+		}
+		$posts = get_posts( array(
+			'post_type'              => WPCMCP_Audit::POST_TYPE,
+			'post_status'            => 'private',
+			'posts_per_page'         => 20, // Other requests may have logged in the meantime.
+			'orderby'                => 'ID',
+			'order'                  => 'DESC',
+			'cache_results'          => false,
+			'update_post_meta_cache' => false,
+			'update_post_term_cache' => false,
+		) );
+		foreach ( is_array( $posts ) ? $posts : array() as $post ) {
+			if ( false !== strpos( (string) $post->post_content, $request_id ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public static function to_array( $value ) {
@@ -317,6 +370,6 @@ final class WPCMCP_Forms_Read {
 	}
 
 	public static function entries_not_stored() {
-		return new WP_Error( 'wpcmcp_form_entries_not_stored', __( 'This plugin does not store form entries. Contact Form 7 requires an entry-storage extension such as Flamingo.', 'wp-control-mcp' ), array( 'status' => 409 ) );
+		return new WP_Error( 'wpcmcp_form_entries_not_stored', __( 'This installation does not store form entries. WPForms needs a paid version, and Contact Form 7 requires an entry-storage extension such as Flamingo.', 'wp-control-mcp' ), array( 'status' => 409 ) );
 	}
 }

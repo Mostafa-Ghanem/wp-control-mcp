@@ -4,6 +4,7 @@
 defined( 'ABSPATH' ) || exit;
 
 final class WPCMCP_Forms_Elementor {
+	const BATCH       = 200;
 	const QUERY_CLASS = 'ElementorPro\\Modules\\Forms\\Submissions\\Database\\Query';
 
 	public static function available() {
@@ -11,23 +12,64 @@ final class WPCMCP_Forms_Elementor {
 	}
 
 	public static function list_forms() {
-		$posts = get_posts( array(
-			'post_type'      => 'any',
-			'post_status'    => 'any',
-			'posts_per_page' => -1,
-			'orderby'        => 'ID',
-			'order'          => 'ASC',
-		) );
-		$items = array();
-		foreach ( is_array( $posts ) ? $posts : array() as $post ) {
-			if ( ! is_object( $post ) || 'trash' === (string) ( $post->post_status ?? '' ) ) {
-				continue;
+		// Not 'any': that leaves out types excluded from search, such as Elementor's own templates and popups.
+		$types = array();
+		foreach ( get_post_types( array(), 'names' ) as $type ) {
+			if ( ! in_array( $type, array( 'revision', 'attachment', 'nav_menu_item' ), true ) && 0 !== strpos( $type, 'wpcmcp_' ) ) {
+				$types[] = $type;
 			}
-			$raw = get_post_meta( (int) $post->ID, '_elementor_data', true );
-			$data = is_string( $raw ) ? json_decode( $raw, true ) : $raw;
-			self::collect_forms( is_array( $data ) ? $data : array(), $post, $items );
 		}
-		return $items;
+		$items = array();
+		$page  = 1;
+		do {
+			$posts = $types ? get_posts( array(
+				'post_type'              => $types,
+				'post_status'            => 'any',
+				'posts_per_page'         => self::BATCH,
+				'paged'                  => $page,
+				'orderby'                => 'ID',
+				'order'                  => 'ASC',
+				'update_post_term_cache' => false,
+			) ) : array();
+			$posts = is_array( $posts ) ? $posts : array();
+			foreach ( $posts as $post ) {
+				if ( ! is_object( $post ) || 'trash' === (string) ( $post->post_status ?? '' ) ) {
+					continue;
+				}
+				self::collect_forms( self::json_meta( (int) $post->ID, '_elementor_data' ), $post, $items );
+				self::collect_snapshot( $post, $items );
+			}
+			$page++;
+		} while ( count( $posts ) === self::BATCH );
+		return array_values( $items );
+	}
+
+	private static function json_meta( $post_id, $key ) {
+		$raw  = get_post_meta( $post_id, $key, true );
+		$data = is_string( $raw ) ? json_decode( $raw, true ) : $raw;
+		return is_array( $data ) ? $data : array();
+	}
+
+	/** Elementor Pro keeps the forms that received entries in this meta, also after the widget was removed. */
+	private static function collect_snapshot( $post, &$items ) {
+		foreach ( self::json_meta( (int) $post->ID, '__elementor_forms_snapshot' ) as $form ) {
+			if ( is_array( $form ) && ! empty( $form['id'] ) && is_scalar( $form['id'] ) ) {
+				self::add_form( $post, (string) $form['id'], $form['name'] ?? '', $items );
+			}
+		}
+	}
+
+	private static function add_form( $post, $element_id, $name, &$items ) {
+		$form_id = (int) $post->ID . '_' . $element_id;
+		if ( isset( $items[ $form_id ] ) ) {
+			return;
+		}
+		$items[ $form_id ] = array(
+			'form_id'           => $form_id,
+			'name'              => is_scalar( $name ) && '' !== (string) $name ? (string) $name : (string) $post->post_title,
+			'status'            => (string) ( $post->post_status ?? '' ),
+			'entries_supported' => true,
+		);
 	}
 
 	public static function list_entries( $form_id, $page, $per_page ) {
@@ -44,6 +86,8 @@ final class WPCMCP_Forms_Elementor {
 				'page'             => (int) $page,
 				'per_page'         => (int) $per_page,
 				'filters'          => array( 'form' => array( 'value' => $form_id ) ),
+				// Without this the query has no ORDER BY and pages may overlap.
+				'order'            => array( 'by' => 'id', 'order' => 'DESC' ),
 				'with_meta'        => false,
 				'with_form_fields' => false,
 			) );
@@ -57,6 +101,10 @@ final class WPCMCP_Forms_Elementor {
 		$rows       = WPCMCP_Forms_Read::to_array( $result['data'] ?? array() );
 		$pagination = isset( $result['meta']['pagination'] ) && is_array( $result['meta']['pagination'] ) ? $result['meta']['pagination'] : array();
 		$items      = array();
+		// Elementor answers a page past the end with the last page.
+		if ( isset( $pagination['current_page'] ) && (int) $pagination['current_page'] !== (int) $page ) {
+			$rows = array();
+		}
 		foreach ( $rows as $row ) {
 			$post = WPCMCP_Forms_Read::field( $row, 'post', array() );
 			$form = WPCMCP_Forms_Read::field( $row, 'form', array() );
@@ -127,14 +175,15 @@ final class WPCMCP_Forms_Elementor {
 				continue;
 			}
 			if ( 'form' === ( $element['widgetType'] ?? '' ) && ! empty( $element['id'] ) ) {
-				$element_id = (string) $element['id'];
-				$settings   = isset( $element['settings'] ) && is_array( $element['settings'] ) ? $element['settings'] : array();
-				$items[] = array(
-					'form_id'          => (int) $post->ID . '_' . $element_id,
-					'name'             => isset( $settings['form_name'] ) && is_scalar( $settings['form_name'] ) && '' !== (string) $settings['form_name'] ? (string) $settings['form_name'] : (string) $post->post_title,
-					'status'           => (string) ( $post->post_status ?? '' ),
-					'entries_supported' => true,
-				);
+				self::add_form( $post, (string) $element['id'], $element['settings']['form_name'] ?? '', $items );
+			}
+			// Entries of a global widget are stored with the template's post ID and this element's ID.
+			if ( ! empty( $element['templateID'] ) && ! empty( $element['id'] ) ) {
+				$template = get_post( absint( $element['templateID'] ) );
+				$source   = $template ? self::json_meta( (int) $template->ID, '_elementor_data' ) : array();
+				if ( isset( $source[0] ) && is_array( $source[0] ) && 'form' === ( $source[0]['widgetType'] ?? '' ) ) {
+					self::add_form( $template, (string) $element['id'], $source[0]['settings']['form_name'] ?? '', $items );
+				}
 			}
 			foreach ( $element as $key => $value ) {
 				if ( 'elements' === $key && is_array( $value ) ) {
@@ -155,7 +204,7 @@ final class WPCMCP_Forms_Elementor {
 			return WPCMCP_Forms_Read::form_not_found();
 		}
 		if ( false !== strpos( $element_id, '_' ) ) {
-			return new WP_Error( 'wpcmcp_elementor_form_id_unsupported', __( 'Elementor Pro cannot filter a widget element ID containing an underscore through its submission query API.', 'wp-control-mcp' ), array( 'status' => 409 ) );
+			return new WP_Error( 'wpcmcp_elementor_form_id_unsupported', __( 'Entries of an Elementor form whose element ID contains an underscore cannot be read safely in every Elementor Pro version.', 'wp-control-mcp' ), array( 'status' => 409 ) );
 		}
 		return array( 'post_id' => $post_id, 'element_id' => $element_id );
 	}

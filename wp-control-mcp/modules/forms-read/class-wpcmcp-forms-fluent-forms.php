@@ -4,6 +4,9 @@
 defined( 'ABSPATH' ) || exit;
 
 final class WPCMCP_Forms_Fluent_Forms {
+	/** Technical inputs that Fluent Forms stores next to the visitor's answers: nonce, referer, page ID and captcha tokens. */
+	const INTERNAL_KEYS = '/\A(_wp_http_referer|__fluent_form_embded_post_id|_fluentform_\d+_fluentformnonce|g-recaptcha-response|h-captcha-response|cf-turnstile-response)\z/';
+
 	public static function available() {
 		if ( ! function_exists( 'fluentFormApi' ) ) {
 			return false;
@@ -119,9 +122,15 @@ final class WPCMCP_Forms_Fluent_Forms {
 		if ( is_object( $values ) ) {
 			$values = (array) $values;
 		}
+		$values = is_array( $values ) ? $values : array();
+		foreach ( array_keys( $values ) as $key ) {
+			if ( 1 === preg_match( self::INTERNAL_KEYS, (string) $key ) ) {
+				unset( $values[ $key ] );
+			}
+		}
 		return array(
 			'submitted_at' => (string) WPCMCP_Forms_Read::field( $submission, 'created_at', '' ),
-			'values'       => is_array( $values ) ? $values : array(),
+			'values'       => $values,
 		);
 	}
 

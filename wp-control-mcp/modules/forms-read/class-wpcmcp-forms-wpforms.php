@@ -20,7 +20,8 @@ final class WPCMCP_Forms_WPForms {
 			'orderby'        => 'ID',
 			'order'          => 'ASC',
 		) );
-		$items = array();
+		$items  = array();
+		$stores = null !== self::component( 'entry' );
 		foreach ( is_array( $posts ) ? $posts : array() as $post ) {
 			if ( ! is_object( $post ) || empty( $post->ID ) ) {
 				continue;
@@ -29,7 +30,7 @@ final class WPCMCP_Forms_WPForms {
 				'form_id'          => (string) (int) $post->ID,
 				'name'             => (string) ( $post->post_title ?? '' ),
 				'status'           => (string) ( $post->post_status ?? '' ),
-				'entries_supported' => true,
+				'entries_supported' => $stores,
 			);
 		}
 		return $items;
@@ -64,10 +65,11 @@ final class WPCMCP_Forms_WPForms {
 				continue;
 			}
 			$viewed = WPCMCP_Forms_Read::field( $row, 'viewed', null );
+			$status = (string) WPCMCP_Forms_Read::field( $row, 'status', '' ); // Empty for a normal, complete entry.
 			$items[] = array(
 				'entry_id'     => (string) $id,
 				'submitted_at' => (string) WPCMCP_Forms_Read::field( $row, 'date', WPCMCP_Forms_Read::field( $row, 'date_created', '' ) ),
-				'status'       => null === $viewed ? '' : ( (int) $viewed ? 'read' : 'unread' ),
+				'status'       => '' !== $status || null === $viewed ? $status : ( (int) $viewed ? 'read' : 'unread' ),
 			);
 		}
 		return array( 'items' => $items, 'total' => absint( $total ) );
@@ -110,15 +112,12 @@ final class WPCMCP_Forms_WPForms {
 	}
 
 	private static function form( $form_id ) {
-		if ( ! self::available() ) {
-			return null;
-		}
-		$instance = wpforms();
-		if ( ! is_object( $instance ) || ! isset( $instance->form ) || ! is_object( $instance->form ) || ! is_callable( array( $instance->form, 'get' ) ) ) {
+		$api = self::component( 'form' );
+		if ( ! $api || ! is_callable( array( $api, 'get' ) ) ) {
 			return null;
 		}
 		try {
-			return $instance->form->get( (int) $form_id );
+			return $api->get( (int) $form_id );
 		} catch ( Throwable $error ) {
 			return null;
 		}
@@ -128,11 +127,25 @@ final class WPCMCP_Forms_WPForms {
 		if ( ! self::available() ) {
 			return self::api_unavailable();
 		}
-		$instance = wpforms();
-		if ( ! is_object( $instance ) || ! isset( $instance->entry ) || ! is_object( $instance->entry ) || ! is_callable( array( $instance->entry, 'get_entries' ) ) || ! is_callable( array( $instance->entry, 'get' ) ) ) {
-			return self::api_unavailable();
+		$api = self::component( 'entry' );
+		if ( ! $api ) {
+			return WPCMCP_Forms_Read::entries_not_stored(); // WPForms Lite.
 		}
-		return $instance->entry;
+		return is_callable( array( $api, 'get_entries' ) ) && is_callable( array( $api, 'get' ) ) ? $api : self::api_unavailable();
+	}
+
+	/** WPForms hands out its objects through obj(), before 1.9.1 through __get(). It has no __isset(), so isset() is always false. */
+	private static function component( $name ) {
+		if ( ! self::available() ) {
+			return null;
+		}
+		try {
+			$instance  = wpforms();
+			$component = is_callable( array( $instance, 'obj' ) ) ? $instance->obj( $name ) : $instance->$name;
+		} catch ( Throwable $error ) {
+			return null;
+		}
+		return is_object( $component ) ? $component : null;
 	}
 
 	private static function api_unavailable() {
