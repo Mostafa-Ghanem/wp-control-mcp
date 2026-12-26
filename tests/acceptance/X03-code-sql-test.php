@@ -62,6 +62,15 @@ if ( ! function_exists( 'wp_mail' ) ) {
 		return true;
 	}
 }
+if ( ! function_exists( 'add_option' ) ) {
+	function add_option( $name, $value, $deprecated = '', $autoload = 'yes' ) {
+		if ( array_key_exists( $name, $GLOBALS['wps']['options'] ) ) {
+			return false;
+		}
+		$GLOBALS['wps']['options'][ $name ] = $value;
+		return true;
+	}
+}
 if ( ! function_exists( 'wp_upload_dir' ) ) {
 	function wp_upload_dir( $time = null, $create_dir = true, $refresh_cache = false ) {
 		return array( 'basedir' => ABSPATH, 'baseurl' => 'https://example.test/uploads', 'error' => false );
@@ -81,6 +90,7 @@ final class X03_SQL_DB {
 	public $rows = array();
 	public $engines = array( 'wp_posts' => 'InnoDB', 'wp_legacy' => 'MyISAM' );
 	public $read_only = false;
+	public $in_transaction = false;
 	public $read_only_writes = 0;
 	public $fail_sql = false;
 	public $count = 7;
@@ -103,10 +113,12 @@ final class X03_SQL_DB {
 		$this->num_rows = 0;
 		if ( 1 === preg_match( '/\A\s*START\s+TRANSACTION\s+READ\s+ONLY\s*\z/i', $sql ) ) {
 			$this->read_only = true;
+			$this->in_transaction = true;
 			return 0;
 		}
 		if ( 1 === preg_match( '/\A\s*ROLLBACK\s*\z/i', $sql ) ) {
 			$this->read_only = false;
+			$this->in_transaction = false;
 			return true;
 		}
 		if ( $this->read_only && 1 === preg_match( '/\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/i', $sql ) ) {
@@ -140,6 +152,17 @@ final class X03_SQL_DB {
 		}
 		return false === $this->query( $sql ) ? null : $this->last_result;
 	}
+
+	public function get_var( $sql = null, $column = 0, $row = 0 ) {
+		$this->queries[] = $sql;
+		return $this->in_transaction ? '1' : '0';
+	}
+}
+
+final class WPCMCP_Backup {
+	public static function latest_verified( $max_age ) {
+		return array( 'id' => 'x03-test-backup' );
+	}
 }
 
 $GLOBALS['wps']['user'] = 7;
@@ -148,10 +171,14 @@ $GLOBALS['wps']['options']['admin_email'] = 'admin@example.test';
 $GLOBALS['wpdb'] = new X03_SQL_DB();
 ini_set( 'error_log', WPCMCP_CODE_LOG . '.php-error.log' );
 
-load_module( 'code-gate' );
+need( 'modules/code-gate/class-wpcmcp-code-gate.php' );
+WPCMCP_Code_Gate::boot();
 check( 'the SQL test administrator can open the code gate', is_array( WPCMCP_Code_Gate::open_window( 'x03-test-password', 'x03-valid-nonce', 30 ) ) );
 load_module( 'code-sql' );
 manifest_check( 'code-sql' );
+$sql_definitions = WPCMCP_Module_Registry::definitions();
+check( 'both SQL abilities use the execution gate capability', isset( $sql_definitions[ WPT_PREFIX . 'code-query-sql' ], $sql_definitions[ WPT_PREFIX . 'code-run-sql' ] ) && 'wpcmcp_execute_code' === $sql_definitions[ WPT_PREFIX . 'code-query-sql' ]['capability'] && 'wpcmcp_execute_code' === $sql_definitions[ WPT_PREFIX . 'code-run-sql' ]['capability'] && 'danger' === $sql_definitions[ WPT_PREFIX . 'code-run-sql' ]['mode'] );
+check( 'the SQL module does not grant execution to the service role', ! in_array( 'wpcmcp_execute_code', WPCMCP_Module_Registry::service_caps(), true ) );
 
 function x03_query_input( $sql, $extra = array() ) {
 	return array_merge(
@@ -171,8 +198,24 @@ function x03_assert_refused( $label, $sql, $extra = array() ) {
 
 x03_assert_refused( 'a second SQL statement is refused', 'SELECT 1; DROP TABLE x' );
 x03_assert_refused( 'an executable comment cannot hide a second statement', 'SELECT 1 /*!50000 ; DROP TABLE x */' );
+foreach ( array(
+	'SELECT 1 INTO OUTFILE "/tmp/x03"',
+	'SELECT 1 INTO DUMPFILE "/tmp/x03"',
+	'SELECT LOAD_FILE("/etc/passwd")',
+	'SELECT SLEEP(1)',
+	'SELECT BENCHMARK(2, 1 + 1)',
+	'SELECT GET_LOCK("x03", 1)',
+) as $unsafe_sql ) {
+	x03_assert_refused( 'the read tool refuses file, delay, and lock functions', $unsafe_sql );
+}
 
 $db = $GLOBALS['wpdb'];
+$db->queries = array();
+$db->in_transaction = true;
+$active_transaction = call( 'code-query-sql', x03_query_input( 'SELECT 1' ) );
+$db->in_transaction = false;
+check( 'an active caller transaction is left intact instead of being implicitly committed', is_array( $active_transaction ) && 'failed' === $active_transaction['exit_state'] && ! in_array( 'START TRANSACTION READ ONLY', $db->queries, true ) && ! in_array( 'ROLLBACK', $db->queries, true ), $active_transaction );
+
 $db->queries = array();
 $cte = 'WITH target AS (UPDATE wp_posts SET post_title = "changed") SELECT 1';
 $cte_result = call( 'code-query-sql', x03_query_input( $cte ) );
@@ -180,6 +223,9 @@ check( 'the database rejects a write in a CTE inside a read-only transaction', i
 
 $update_without_where = call( 'code-run-sql', array( 'sql' => 'UPDATE wp_posts SET post_title = "changed"', 'dry_run' => true ) );
 check( 'UPDATE without WHERE is refused unless all_rows is true', is_wp_error( $update_without_where ), $update_without_where );
+$all_rows_sql = 'UPDATE wp_posts SET post_title = "changed"';
+$all_rows_preview = call( 'code-run-sql', array( 'sql' => $all_rows_sql, 'dry_run' => true, 'all_rows' => true ) );
+check( 'all_rows true permits an explicit whole-table dry run', is_array( $all_rows_preview ) && 7 === $all_rows_preview['matching_rows'], $all_rows_preview );
 
 $myisam_sql = 'UPDATE wp_legacy SET post_title = "changed" WHERE ID = 8';
 $myisam = call( 'code-run-sql', array( 'sql' => $myisam_sql, 'dry_run' => true ) );
@@ -188,6 +234,12 @@ check( 'MyISAM dry run identifies a non-rollbackable statement', is_array( $myis
 $ddl_sql = 'ALTER TABLE wp_posts ADD COLUMN x03_test INT';
 $ddl = call( 'code-run-sql', array( 'sql' => $ddl_sql, 'dry_run' => true ) );
 check( 'DDL dry run says not transactional', is_array( $ddl ) && 'ALTER' === $ddl['statement_type'] && 'not transactional' === $ddl['transactionality'], $ddl );
+
+$write_sql = 'UPDATE wp_posts SET post_title = "confirmed" WHERE ID = 8';
+$write = call( 'code-run-sql', x03_query_input( $write_sql ) );
+$sql_audits = audits();
+$last_sql_audit = end( $sql_audits );
+check( 'a confirmed write passes through the gate and returns its run id', is_array( $write ) && 'success' === $write['exit_state'] && false === $write['read_only'] && is_array( $last_sql_audit ) && 'sql' === $last_sql_audit['kind'], $write );
 
 $db->fail_sql = true;
 $sql_error = call( 'code-query-sql', x03_query_input( 'SELECT FAIL_SQL' ) );
@@ -201,6 +253,10 @@ $db->rows = array(
 $masked = call( 'code-query-sql', x03_query_input( 'SELECT * FROM wp_users' ) );
 $masked_json = is_array( $masked ) ? json_encode( $masked ) : '';
 check( 'password, activation key, and session token columns are masked', is_array( $masked ) && false === strpos( $masked_json, 'x03-password-hash' ) && false === strpos( $masked_json, 'x03-activation-secret' ) && false === strpos( $masked_json, 'x03-session-secret' ) && false === strpos( $masked_json, 'x03-meta-session-secret' ), $masked );
+$db->rows = array( (object) array( 'secret_alias' => 'x03-aliased-password-hash' ) );
+$aliased = call( 'code-query-sql', x03_query_input( 'SELECT user_pass AS secret_alias FROM wp_users' ) );
+$aliased_json = is_array( $aliased ) ? json_encode( $aliased ) : '';
+check( 'aliases cannot expose a sensitive source column', is_array( $aliased ) && false === strpos( $aliased_json, 'x03-aliased-password-hash' ), $aliased );
 
 $db->rows = array();
 for ( $i = 0; $i < 520; $i++ ) {
@@ -208,6 +264,7 @@ for ( $i = 0; $i < 520; $i++ ) {
 }
 $bounded = call( 'code-query-sql', x03_query_input( 'SELECT * FROM wp_posts' ) );
 $bounded_rows_json = is_array( $bounded ) && isset( $bounded['result']['rows'] ) ? json_encode( $bounded['result']['rows'] ) : '';
-check( 'query results stay within 500 rows and 256 KB', is_array( $bounded ) && count( $bounded['result']['rows'] ) <= 500 && strlen( $bounded_rows_json ) <= 262144 && true === $bounded['result']['truncated'], is_array( $bounded ) ? $bounded['result'] : $bounded );
+$bounded_result_json = is_array( $bounded ) && isset( $bounded['result'] ) ? json_encode( $bounded['result'] ) : '';
+check( 'query results stay within 500 rows and 256 KB', is_array( $bounded ) && count( $bounded['result']['rows'] ) <= 500 && strlen( $bounded_rows_json ) <= 262144 && strlen( $bounded_result_json ) <= 262144 && true === $bounded['result']['truncated'], is_array( $bounded ) ? $bounded['result'] : $bounded );
 
 finish();

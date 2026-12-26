@@ -1,0 +1,1 @@
+wp-control-mcp/modules/code-sql/class-wpcmcp-code-sql.php Uses `$wpdb->query()` only behind the X01 gate; reads run in a read-only transaction and writes require the gate's verified-backup check.
