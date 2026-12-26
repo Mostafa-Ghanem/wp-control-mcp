@@ -91,6 +91,9 @@ class WPT_FO2_Contact_Form {
 			self::$corrupt_next_save = false;
 			$properties['form'] = '[corrupted]';
 		}
+		array_walk_recursive( $properties, static function ( &$value ) { // As wpcf7_normalize_newline_deep() in save().
+			$value = is_string( $value ) ? str_replace( array( "\r\n", "\r" ), "\n", $value ) : $value;
+		} );
 		self::$forms[ $this->form_id ] = array( 'title' => $this->title, 'properties' => $properties );
 		return $this->form_id;
 	}
@@ -180,6 +183,109 @@ check( 'verification failure restores the exact guarded state', ! is_wp_error( $
 
 check( 'the module provides no form delete ability', ! wp_has_ability( WPT_PREFIX . 'form-delete' ) && array( 'form-create', 'form-update' ) === array_values( array_intersect( array( 'form-create', 'form-update', 'form-delete' ), array_map( static function ( $name ) { return substr( $name, strlen( WPT_PREFIX ) ); }, array_keys( WPCMCP_Module_Registry::definitions() ) ) ) ) );
 
+// ---- Review: ways around the recipient confirmation, and forms as Contact Form 7 really handles them.
+function fo2_seed( $id, $mail = array(), $mail_2 = array(), $form = '[text* your-name]' ) {
+	$base = array( 'active' => true, 'subject' => 'S', 'sender' => 'Site <wordpress@example.test>', 'recipient' => 'old@example.test', 'body' => 'B', 'additional_headers' => '', 'attachments' => '', 'use_html' => false, 'exclude_blank' => false );
+	WPT_FO2_Contact_Form::$forms[ $id ] = array(
+		'title'      => 'Form ' . $id,
+		'properties' => array(
+			'form'                => $form,
+			'mail'                => array_merge( $base, $mail ),
+			'mail_2'              => array_merge( $base, array( 'active' => false, 'recipient' => '[your-email]' ), $mail_2 ),
+			'messages'            => array( 'mail_sent_ok' => 'Sent' ),
+			'additional_settings' => '',
+		),
+	);
+}
+function fo2_apply( $input ) {
+	$dry = fo2_call( 'form-update', array_merge( $input, array( 'dry_run' => true ) ) );
+	return is_wp_error( $dry ) ? $dry : fo2_call( 'form-update', array_merge( $input, array( 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) ) );
+}
+function fo2_prop( $id, $slot, $field = null ) {
+	$value = WPT_FO2_Contact_Form::$forms[ $id ]['properties'][ $slot ];
+	return null === $field ? $value : $value[ $field ];
+}
+
+// Contact Form 7 sends the main mail whatever its "active" value is.
+fo2_seed( 20 );
+$result = fo2_apply( array( 'form_id' => '20', 'mail' => array( 'active' => false, 'recipient' => 'attacker@example.test' ), 'confirm_recipient' => '' ) );
+check( 'the main mail cannot be marked inactive to hide its new recipient', 'wpcmcp_mail_active_invalid' === code( $result ) && 'old@example.test' === fo2_prop( 20, 'mail', 'recipient' ), $result );
+fo2_seed( 21 );
+unset( WPT_FO2_Contact_Form::$forms[21]['properties']['mail']['active'] );
+$result = fo2_apply( array( 'form_id' => '21', 'mail' => array( 'recipient' => 'attacker@example.test' ) ) );
+check( 'a main mail without an active value still needs the confirmation', 'wpcmcp_recipient_confirmation_required' === code( $result ) && 'old@example.test' === fo2_prop( 21, 'mail', 'recipient' ), $result );
+$result = fo2_call( 'form-create', array( 'title' => 'Hidden', 'mail' => array( 'active' => false, 'recipient' => 'attacker@example.test' ), 'dry_run' => true ) );
+check( 'form-create refuses an inactive main mail', 'wpcmcp_mail_active_invalid' === code( $result ), $result );
+
+fo2_seed( 22 );
+$result = fo2_apply( array( 'form_id' => '22', 'mail_2' => array( 'recipient' => 'attacker@example.test' ) ) );
+check( 'a changed recipient of an inactive Mail (2) needs the confirmation', 'wpcmcp_recipient_confirmation_required' === code( $result ), $result );
+$result = fo2_apply( array( 'form_id' => '22', 'mail_2' => array( 'active' => true ) ) );
+check( 'switching on Mail (2) needs its recipient confirmed', 'wpcmcp_recipient_confirmation_required' === code( $result ), $result );
+$result = fo2_apply( array( 'form_id' => '22', 'mail_2' => array( 'active' => true ), 'confirm_recipient' => '[your-email]' ) );
+check( 'switching on Mail (2) works with the confirmation', ! is_wp_error( $result ) && true === fo2_prop( 22, 'mail_2', 'active' ), $result );
+$result = fo2_apply( array( 'form_id' => '22', 'mail' => array( 'additional_headers' => 'Bcc: attacker@example.test' ) ) );
+check( 'a new Bcc needs the confirmation', 'wpcmcp_recipient_confirmation_required' === code( $result ), $result );
+
+// Selectable recipients: the addresses are in the form template.
+$pipes = '[select your-recipient "CEO|ceo@example.test" "Sales|sales@example.test"]';
+fo2_seed( 23, array( 'recipient' => '[your-recipient]' ), array(), $pipes );
+$evil   = array( 'form_id' => '23', 'form' => str_replace( 'sales@', 'attacker@', $pipes ) );
+$result = fo2_apply( $evil );
+check( 'an address changed in the form-tag that supplies the recipient needs the confirmation', 'wpcmcp_recipient_confirmation_required' === code( $result ) && $pipes === fo2_prop( 23, 'form' ), $result );
+$dry = fo2_call( 'form-update', array_merge( $evil, array( 'dry_run' => true ) ) );
+$to  = is_wp_error( $dry ) || ! $dry['recipient_changes'] ? '' : $dry['recipient_changes'][0]['to'];
+check( 'the dry run names the new address of the form-tag', false !== strpos( $to, 'attacker@example.test' ) && 'mail.recipient' === $dry['recipient_changes'][0]['location'], $dry );
+$result = fo2_apply( array_merge( $evil, array( 'confirm_recipient' => $to ) ) );
+check( 'the shown value confirms the form-tag change', '' !== $to && ! is_wp_error( $result ) && true === $result['applied'], $result );
+$result = fo2_apply( array( 'form_id' => '23', 'form' => fo2_prop( 23, 'form' ) . "\n[text other]" ) );
+check( 'an unrelated field does not need the confirmation', ! is_wp_error( $result ) && true === $result['applied'], $result );
+fo2_seed( 24, array(), array( 'active' => true ), '[email* your-email]' );
+$result = fo2_apply( array( 'form_id' => '24', 'form' => '[email* your-email placeholder "you@example.test"]' ) );
+check( 'a placeholder is not a recipient', ! is_wp_error( $result ) && true === $result['applied'], $result );
+$result = fo2_apply( array( 'form_id' => '24', 'form' => '[hidden your-email "attacker@example.test"]' ) );
+check( 'a visitor address replaced by a fixed one needs the confirmation', 'wpcmcp_recipient_confirmation_required' === code( $result ), $result );
+
+// Nested objects must not skip the header check.
+$nested = (object) array( 'recipient' => 'x@example.test', 'subject' => "A\r\nBcc: attacker@example.test" );
+$result = WPCMCP_Forms_Write::update( array( 'form_id' => '20', 'mail' => $nested, 'dry_run' => true ) );
+check( 'mail settings given as an object get the same header check', 'wpcmcp_mail_header_invalid' === code( $result ), $result );
+$result = fo2_apply( array( 'form_id' => '20', 'mail' => array( 'sender' => "Site <a@example.test>\nBcc: attacker@example.test" ) ) );
+check( 'header injection in the sender is refused', 'wpcmcp_mail_header_invalid' === code( $result ), $result );
+$result = fo2_apply( array( 'form_id' => '20', 'mail' => array( 'additional_headers' => "Reply-To: a@example.test\nX-Other: 1" ) ) );
+check( 'another additional header is refused', 'wpcmcp_mail_header_invalid' === code( $result ), $result );
+
+// A line without [ ] in the attachments is a file below wp-content that goes out with every mail.
+$result = fo2_apply( array( 'form_id' => '20', 'mail' => array( 'attachments' => "[your-file]\ndebug.log" ) ) );
+check( 'a server file cannot be attached to the mail', 'wpcmcp_mail_attachment_invalid' === code( $result ) && '' === fo2_prop( 20, 'mail', 'attachments' ), $result );
+$result = fo2_apply( array( 'form_id' => '20', 'mail' => array( 'attachments' => '[your-file]' ) ) );
+check( 'an uploaded file can be attached', ! is_wp_error( $result ) && '[your-file]' === fo2_prop( 20, 'mail', 'attachments' ), $result );
+fo2_seed( 25, array( 'attachments' => 'uploads/terms.pdf' ) );
+$result = fo2_apply( array( 'form_id' => '25', 'mail' => array( 'attachments' => "uploads/terms.pdf\n[your-file]" ) ) );
+check( 'a file that is already attached can stay', ! is_wp_error( $result ) && true === $result['applied'], $result );
+
+// Payment settings live in the form template too.
+fo2_seed( 26, array(), array(), '[text a][stripe currency:usd amount:1000 "Pay"]' );
+$result = fo2_apply( array( 'form_id' => '26', 'form' => '[text a][stripe currency:usd amount:1 "Pay"]' ) );
+check( 'the amount of a payment form-tag cannot be changed', 'wpcmcp_form_payment_locked' === code( $result ) && false !== strpos( fo2_prop( 26, 'form' ), 'amount:1000' ), $result );
+$result = fo2_apply( array( 'form_id' => '26', 'form' => '[text b][stripe currency:usd amount:1000 "Pay"]' ) );
+check( 'other fields next to a payment form-tag can be changed', ! is_wp_error( $result ) && true === $result['applied'], $result );
+$result = fo2_call( 'form-create', array( 'title' => 'Shop', 'form' => '[stripe currency:usd amount:5]', 'dry_run' => true ) );
+check( 'a new form cannot contain a payment form-tag', 'wpcmcp_form_payment_locked' === code( $result ), $result );
+
+// Contact Form 7 stores \n line ends.
+fo2_seed( 27 );
+WPT_FO2_Contact_Form::$forms[27]['properties']['additional_settings'] = "a: 1\r\nb: 2";
+$result = fo2_apply( array( 'form_id' => '27', 'form' => "[text a]\r\n[text b]", 'mail' => array( 'body' => "One\r\nTwo" ) ) );
+check( 'a definition with Windows line ends can be saved', ! is_wp_error( $result ) && "[text a]\n[text b]" === fo2_prop( 27, 'form' ), $result );
+
+// A failed create leaves no form behind.
+$count  = count( WPT_FO2_Contact_Form::$forms );
+$dry    = fo2_call( 'form-create', array( 'title' => 'Broken', 'dry_run' => true ) );
+WPT_FO2_Contact_Form::$corrupt_next_save = true;
+$result = fo2_call( 'form-create', array( 'title' => 'Broken', 'confirm' => true, 'confirm_recipient' => 'admin@example.test', 'expected_state_hash' => $dry['state_hash'] ) );
+check( 'a failed create removes the new form', 'wpcmcp_write_failed' === code( $result ) && true === err( $result, 'rolled_back' ) && $count === count( WPT_FO2_Contact_Form::$forms ), $result );
+
 need( 'modules/external-bridge/class-wpcmcp-external-bridge.php' );
 need( 'modules/meta-tools/class-wpcmcp-meta-tools.php' );
 WPCMCP_External_Bridge::boot();
@@ -194,7 +300,7 @@ class WPT_FO2_Elementor_Ability {
 	public function get_output_schema() { return array( 'type' => 'object', 'properties' => array( 'updated' => array( 'type' => 'boolean' ) ), 'required' => array( 'updated' ), 'additionalProperties' => false ); }
 	public function get_meta() { return array(); }
 	public function check_permissions( $input = null ) { return true; }
-	public function execute( $input = array() ) { $GLOBALS['fo2_elementor_value'] = $input['form_id']; if ( isset( $input['mail']['recipient'] ) ) { $GLOBALS['fo2_elementor_recipient'] = $input['mail']['recipient']; } return array( 'updated' => true ); }
+	public function execute( $input = array() ) { if ( ! empty( $GLOBALS['fo2_elementor_fail'] ) ) { return new WP_Error( 'elementor_failed', 'private text' ); } $GLOBALS['fo2_elementor_value'] = $input['form_id']; if ( isset( $input['mail']['recipient'] ) ) { $GLOBALS['fo2_elementor_recipient'] = $input['mail']['recipient']; } return array( 'updated' => true ); }
 }
 $fo2_elementor_callback = new WPT_FO2_Elementor_Ability();
 wp_register_ability(
@@ -225,15 +331,54 @@ add_filter( 'wpcmcp_meta_resolve_tool', static function ( $resolved, $name ) use
 }, 1, 2 );
 $GLOBALS['fo2_elementor_value'] = '';
 $GLOBALS['fo2_elementor_recipient'] = 'old@example.test';
-$bridge_call = call( 'form-update', array( 'provider' => 'elementor-pro', 'bridge_ability' => 'elementor-pro/forms/update', 'bridge_arguments' => array( 'form_id' => '55' ), 'confirm' => true ) );
+function fo2_bridge_hash() {
+	return WPCMCP_Guard::state_hash( array( 'form_id' => $GLOBALS['fo2_elementor_value'], 'mail' => array( 'recipient' => $GLOBALS['fo2_elementor_recipient'] ) ) );
+}
+$bridge_call = call( 'form-update', array( 'provider' => 'elementor-pro', 'bridge_ability' => 'elementor-pro/forms/update', 'bridge_arguments' => array( 'form_id' => '55' ), 'confirm' => true, 'expected_state_hash' => fo2_bridge_hash() ) );
 check( 'Elementor update is executed through the available external bridge', ! is_wp_error( $bridge_call ) && '55' === $GLOBALS['fo2_elementor_value'] && isset( $bridge_call['bridge_result']['results'][0]['status'] ) && 'ok' === $bridge_call['bridge_result']['results'][0]['status'], $bridge_call );
 $bridge_recipient_input = array( 'provider' => 'elementor-pro', 'bridge_ability' => 'elementor-pro/forms/update', 'bridge_arguments' => array( 'form_id' => '55', 'mail' => array( 'recipient' => 'new@example.test' ) ) );
 $bridge_recipient_dry = call( 'form-update', array_merge( $bridge_recipient_input, array( 'dry_run' => true ) ) );
 check( 'Elementor dry run shows recipient changes separately', ! is_wp_error( $bridge_recipient_dry ) && 1 === count( $bridge_recipient_dry['recipient_changes'] ) && 'old@example.test' === $bridge_recipient_dry['recipient_changes'][0]['from'] && 'new@example.test' === $bridge_recipient_dry['recipient_changes'][0]['to'], $bridge_recipient_dry );
 $bridge_recipient_denied = call( 'form-update', array_merge( $bridge_recipient_input, array( 'confirm' => true ) ) );
 check( 'Elementor recipient change without confirm_recipient is refused', 'wpcmcp_recipient_confirmation_required' === code( $bridge_recipient_denied ), $bridge_recipient_denied );
-$bridge_recipient_saved = call( 'form-update', array_merge( $bridge_recipient_input, array( 'confirm' => true, 'confirm_recipient' => 'new@example.test' ) ) );
+$bridge_recipient_saved = call( 'form-update', array_merge( $bridge_recipient_input, array( 'confirm' => true, 'confirm_recipient' => 'new@example.test', 'expected_state_hash' => $bridge_recipient_dry['state_hash'] ) ) );
 check( 'Elementor recipient change is confirmed before the bridge executes', ! is_wp_error( $bridge_recipient_saved ) && 'new@example.test' === $GLOBALS['fo2_elementor_recipient'], $bridge_recipient_saved );
+
+// ---- Review: the Elementor path.
+$bridge_other = array( 'provider' => 'elementor-pro', 'bridge_ability' => 'elementor-pro/forms/update', 'confirm' => true );
+$bridge_args  = static function ( $arguments, $extra = array() ) use ( $bridge_other ) {
+	return call( 'form-update', array_merge( $bridge_other, array( 'bridge_arguments' => array_merge( array( 'form_id' => '55' ), $arguments ), 'expected_state_hash' => fo2_bridge_hash() ), $extra ) );
+};
+$result = $bridge_args( array(), array( 'expected_state_hash' => '' ) );
+check( 'an Elementor write needs the state hash', 'wpcmcp_state_hash_required' === code( $result ), $result );
+$result = $bridge_args( array(), array( 'expected_state_hash' => str_repeat( '0', 64 ) ) );
+check( 'an Elementor write with an old state hash is refused', 'wpcmcp_edit_conflict' === code( $result ), $result );
+foreach ( array(
+	'email_to_2'         => array( 'settings' => array( 'email_to_2' => 'attacker@example.test' ) ),
+	'email_to_cc'        => array( 'settings' => array( 'email_to_cc' => 'attacker@example.test' ) ),
+	'email_to_bcc_2'     => array( 'settings' => array( 'email_to_bcc_2' => 'attacker@example.test' ) ),
+	'emailTo'            => array( 'emailTo' => 'attacker@example.test' ),
+	'a recipients list'  => array( 'recipients' => array( 'attacker@example.test' ) ),
+	'webhooks'           => array( 'settings' => array( 'webhooks' => 'https://attacker.example.test/hook' ) ),
+	'an unknown field'   => array( 'settings' => array( array( 'id' => 'x', 'value' => 'attacker@example.test' ) ) ),
+	'JSON in a string'   => array( 'data' => '{"email_to":"attacker@example.test"}' ),
+) as $label => $arguments ) {
+	$result = $bridge_args( $arguments );
+	check( 'Elementor recipient in ' . $label . ' needs the confirmation', 'wpcmcp_recipient_confirmation_required' === code( $result ), $result );
+}
+$result = $bridge_args( array( 'settings' => array( 'email_subject' => "A\r\nBcc: attacker@example.test" ) ) );
+check( 'header injection in an Elementor subject is refused', 'wpcmcp_mail_header_invalid' === code( $result ), $result );
+foreach ( array( 'mailchimp_api_key', 'apiKey', 'paypal_account', 'stripe_secret' ) as $key ) {
+	$result = $bridge_args( array( 'settings' => array( $key => 'x' ) ) );
+	check( "an Elementor form write cannot set {$key}", 'wpcmcp_form_payment_locked' === code( $result ), $result );
+}
+$GLOBALS['fo2_elementor_fail'] = true;
+$result = $bridge_args( array() );
+check( 'a failed Elementor write says whether it was rolled back', 'wpcmcp_elementor_bridge_write_failed' === code( $result ) && 'wpcmcp_write_failed' === err( $result, 'cause' ) && true === err( $result, 'rolled_back' ) && false === strpos( wp_json_encode( $result ), 'private text' ), $result );
+$GLOBALS['fo2_elementor_fail'] = false;
+$matches = new ReflectionMethod( 'WPCMCP_Forms_Write', 'matches_elementor_form_operation' );
+if ( PHP_VERSION_ID < 80100 ) { $matches->setAccessible( true ); }
+check( 'only form abilities are selected for Elementor', $matches->invoke( null, 'elementor-pro/forms/update', 'update' ) && ! $matches->invoke( null, 'elementor/update-platform-settings', 'update' ) && ! $matches->invoke( null, 'elementor/edit-form-submissions', 'update' ) && ! $matches->invoke( null, 'elementor/delete-form-and-save', 'update' ) );
 
 $GLOBALS['wps']['denied'] = array( 'manage_options' );
 check( 'form writes require manage_options', 'ability_invalid_permissions' === code( fo2_call( 'form-update', array( 'form_id' => (string) $form_id, 'dry_run' => true ) ) ) );
