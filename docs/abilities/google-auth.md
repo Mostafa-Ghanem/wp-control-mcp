@@ -64,7 +64,7 @@ Refused key files:
 | `wpcmcp_google_host_not_allowed` | 400 | URL is invalid, non-HTTPS, has userinfo/non-443 port, or host is not allowlisted. |
 | `wpcmcp_google_scope_not_allowed` | 400 | Scope is empty or not in the read-only allowlist. |
 | `wpcmcp_google_method_invalid` | 400 | HTTP method is not allowed. |
-| `wpcmcp_google_api_error` | HTTP status, 502 for a redirect | Google returned a status outside 200-299 (redacted message, `google_code` in error data). |
+| `wpcmcp_google_api_error` | HTTP status, 502 for a redirect | Google returned a status outside 200-299 (redacted message; `google_code` and `retry_after` in the error data. `retry_after` is the Retry-After header in seconds, or null). |
 | `wpcmcp_google_request_failed` / `wpcmcp_google_token_request_failed` | 502 | Transport error from `wp_remote_request()`. |
 
 ## Notes vs. official documentation

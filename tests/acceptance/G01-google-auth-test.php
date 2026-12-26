@@ -62,7 +62,7 @@ if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
 }
 if ( ! function_exists( 'wp_remote_retrieve_headers' ) ) {
 	function wp_remote_retrieve_headers( $response ) {
-		return is_array( $response ) && isset( $response['headers'] ) && is_array( $response['headers'] ) ? $response['headers'] : array();
+		return is_array( $response ) && isset( $response['headers'] ) ? $response['headers'] : array(); // As in WordPress: an array or an object.
 	}
 }
 
@@ -504,6 +504,40 @@ $r = g01_answers( array( $tok( 'opaque-first-token' ) ), array( array( 403, arra
 check( 'a long message in Arabic is cut on a character, so the reply is valid JSON', is_wp_error( $r ) && 1 === preg_match( '/^.{300}$/us', $r->get_error_message() ) && false !== g01_dump( $r ), strlen( $r->get_error_message() ) );
 $r = g01_answers( array( $tok( 'opaque-first-token' ) ), array( array( 302, array() ) ) );
 check( 'a redirect answer is an error, not a result', is_wp_error( $r ) && 302 === err( $r, 'google_code' ) && 502 === err( $r, 'status' ), $r );
+
+/* Retry-After reaches the caller as seconds. WordPress gives the headers as an object that ignores case. */
+class G01_Headers implements ArrayAccess {
+	private $all;
+	public function __construct( $all ) { $this->all = array_change_key_case( $all ); }
+	#[\ReturnTypeWillChange]
+	public function offsetExists( $k ) { return isset( $this->all[ strtolower( $k ) ] ); }
+	#[\ReturnTypeWillChange]
+	public function offsetGet( $k ) { return $this->all[ strtolower( $k ) ] ?? null; }
+	#[\ReturnTypeWillChange]
+	public function offsetSet( $k, $v ) {}
+	#[\ReturnTypeWillChange]
+	public function offsetUnset( $k ) {}
+}
+$retry = static function ( $status, $headers, $token_status = 200 ) {
+	g01_reset_runtime();
+	$GLOBALS['g01_http_handler'] = static function ( $url ) use ( $status, $headers, $token_status ) {
+		$is_token = 'https://oauth2.googleapis.com/token' === $url;
+		if ( $is_token && 200 === $token_status ) { return array( 'response' => array( 'code' => 200 ), 'headers' => array(), 'body' => '{"access_token":"opaque-first-token","expires_in":3600}' ); }
+		return array( 'response' => array( 'code' => $is_token ? $token_status : $status ), 'headers' => $headers, 'body' => '{"error":{"code":429,"message":"Slow down"}}' );
+	};
+	$r = WPCMCP_Google_Auth::request( 'GET', 'https://searchconsole.googleapis.com/webmasters/v3/sites', null, 'https://www.googleapis.com/auth/webmasters.readonly' );
+	return is_wp_error( $r ) && array_key_exists( 'retry_after', $r->get_error_data() ) ? $r->get_error_data()['retry_after'] : 'missing';
+};
+check( 'Retry-After in seconds is passed on', 30 === $retry( 429, array( 'retry-after' => '30' ) ) );
+check( 'Retry-After is read from the header object of WordPress', 45 === $retry( 503, new G01_Headers( array( 'Retry-After' => '45' ) ) ) );
+check( 'Retry-After of the token request is passed on', 12 === $retry( 200, array( 'retry-after' => '12' ), 429 ) );
+$seconds = $retry( 429, array( 'retry-after' => gmdate( 'D, d M Y H:i:s', time() + 120 ) . ' GMT' ) );
+check( 'Retry-After as a date becomes seconds', is_int( $seconds ) && $seconds >= 110 && $seconds <= 120, $seconds );
+check( 'a date in the past becomes 0', 0 === $retry( 429, array( 'retry-after' => 'Wed, 21 Oct 2015 07:28:00 GMT' ) ) );
+check( 'no Retry-After gives null', null === $retry( 429, array() ) );
+foreach ( array( '-5', 'opaque-first-token', '99999999999999999999', '' ) as $bad ) {
+	check( "an unusable Retry-After gives null: '$bad'", null === $retry( 429, array( 'retry-after' => $bad ) ) );
+}
 
 /* The status names the present problem, not an older one. */
 set_transient( 'wpcmcp_google_last_error', 'wpcmcp_google_api_error: old', 100 );

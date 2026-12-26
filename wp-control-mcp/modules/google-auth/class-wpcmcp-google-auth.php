@@ -147,7 +147,7 @@ final class WPCMCP_Google_Auth {
 
 		$raw_body = (string) wp_remote_retrieve_body( $response );
 		if ( $status < 200 || $status >= 300 ) {
-			return self::google_error_from_response( $status, $raw_body, $secrets );
+			return self::google_error_from_response( $status, $raw_body, $secrets, wp_remote_retrieve_headers( $response ) );
 		}
 
 		self::clear_last_error();
@@ -244,7 +244,7 @@ final class WPCMCP_Google_Auth {
 			if ( is_array( $decoded ) && isset( $decoded['access_token'] ) && is_string( $decoded['access_token'] ) ) {
 				$secrets[] = $decoded['access_token'];
 			}
-			return self::google_error_from_response( $status > 0 ? $status : 502, $raw_body, $secrets );
+			return self::google_error_from_response( $status > 0 ? $status : 502, $raw_body, $secrets, wp_remote_retrieve_headers( $response ) );
 		}
 
 		$token      = $decoded['access_token'];
@@ -508,9 +508,10 @@ final class WPCMCP_Google_Auth {
 	 * @param int               $status
 	 * @param string            $raw_body
 	 * @param array<int,string> $secrets
+	 * @param array|ArrayAccess $headers
 	 * @return WP_Error
 	 */
-	private static function google_error_from_response( $status, $raw_body, $secrets ) {
+	private static function google_error_from_response( $status, $raw_body, $secrets, $headers ) {
 		$google_code = $status;
 		$message     = 'Google API returned an error.';
 
@@ -544,8 +545,22 @@ final class WPCMCP_Google_Auth {
 			array(
 				'status'      => $status >= 400 ? $status : 502,
 				'google_code' => $google_code,
+				'retry_after' => self::retry_after( $headers ),
 			)
 		);
+	}
+
+	/* Seconds to wait from the Retry-After header, which holds seconds or a date. Null when it is missing or unusable. */
+	private static function retry_after( $headers ) {
+		$value = isset( $headers['retry-after'] ) ? $headers['retry-after'] : '';
+		$value = is_array( $value ) ? end( $value ) : $value;
+		$value = is_string( $value ) || is_int( $value ) ? trim( (string) $value ) : '';
+		if ( preg_match( '/\A\d{1,9}\z/', $value ) ) {
+			return (int) $value;
+		}
+		// Only the date form of HTTP. strtotime() alone also accepts text such as "-5".
+		$time = preg_match( '/\A[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT\z/', $value ) ? strtotime( $value ) : false;
+		return false === $time ? null : max( 0, $time - time() );
 	}
 
 	/**
