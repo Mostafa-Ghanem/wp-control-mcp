@@ -15,6 +15,13 @@ if ( ! defined( 'WPCMCP_BACKUP_DIR' ) ) {
 	define( 'WPCMCP_BACKUP_DIR', $x01_root . DIRECTORY_SEPARATOR . 'backups' );
 }
 
+if ( ! defined( 'DB_PASSWORD' ) ) {
+	define( 'DB_PASSWORD', 'x01 db/"pw"<1>' );
+}
+if ( ! defined( 'AUTH_KEY' ) ) {
+	define( 'AUTH_KEY', 'x01-auth-key-&-value' );
+}
+
 require_once __DIR__ . '/../lib/harness.php';
 
 if ( ! function_exists( 'wp_get_current_user' ) ) {
@@ -24,10 +31,27 @@ if ( ! function_exists( 'wp_get_current_user' ) ) {
 		return (object) array(
 			'ID'       => $id,
 			'roles'    => isset( $data['roles'] ) ? $data['roles'] : array(),
+			'caps'     => isset( $data['direct'] ) ? array_fill_keys( $data['direct'], true ) : array(),
 			'allcaps'  => isset( $data['caps'] ) ? array_fill_keys( $data['caps'], true ) : array(),
 			'user_pass' => isset( $data['password'] ) ? $data['password'] : '',
 			'user_login' => isset( $data['login'] ) ? $data['login'] : 'x01-admin',
 		);
+	}
+}
+if ( ! function_exists( 'get_users' ) ) {
+	function get_users( $args = array() ) {
+		$out = array();
+		foreach ( $GLOBALS['wps']['x01_users'] as $id => $data ) {
+			if ( in_array( $args['capability'], $data['caps'], true ) ) {
+				$out[] = (string) $id;
+			}
+		}
+		return array_slice( $out, 0, $args['number'] );
+	}
+}
+if ( ! function_exists( 'get_site_option' ) ) {
+	function get_site_option( $name, $default = false ) {
+		return get_option( $name, $default );
 	}
 }
 if ( ! function_exists( 'wp_verify_nonce' ) ) {
@@ -92,13 +116,14 @@ if ( ! function_exists( 'add_submenu_page' ) ) {
 	}
 }
 
-function x01_set_user( $id = 7, $roles = array( 'administrator' ), $caps = array( 'manage_options', 'wpcmcp_execute_code' ) ) {
+function x01_set_user( $id = 7, $roles = array( 'administrator' ), $caps = array( 'manage_options', 'wpcmcp_execute_code' ), $direct = null ) {
 	$GLOBALS['wps']['user'] = $id;
 	$GLOBALS['wps']['caps'] = null;
 	$GLOBALS['wps']['denied'] = array();
 	$GLOBALS['wps']['x01_users'][ $id ] = array(
 		'roles'    => $roles,
 		'caps'     => $caps,
+		'direct'   => null === $direct ? $caps : $direct,
 		'password' => 'x01-correct-password',
 		'login'    => 'x01-user-' . $id,
 	);
@@ -319,7 +344,7 @@ $no_confirm = WPCMCP_Code_Gate::run( 'php', $code, array( 'confirm' => false, 'e
 check( 'lock 4 requires strict confirm true', 'per_call_confirmation' === err( $no_confirm, 'lock' ), $no_confirm );
 
 need( 'modules/meta-tools/class-wpcmcp-meta-tools.php' );
-$future_name = 'grenada-wp-control/php-run';
+$future_name = 'grenada-wp-control/code-run-php';
 $future_ability = wp_register_ability(
 	$future_name,
 	array(
@@ -348,11 +373,48 @@ $close = WPCMCP_Code_Gate::close_window( 'x01-valid-nonce' );
 check( 'admin close button closes the window at once', true === $close && false === WPCMCP_Code_Gate::execution_enabled(), $close );
 check( 'closed gate denies future tool permissions used by REST', is_object( $future_ability ) && false === $future_ability->check_permissions( null ) );
 $hidden = WPCMCP_Code_Gate::filter_execution_ability_visibility( $visibility, $future_name );
+foreach ( array( 'code-run-php', 'code-query-sql', 'code-run-sql', 'code-run-wpcli' ) as $planned ) {
+	$planned_args = WPCMCP_Code_Gate::filter_execution_ability_visibility( $visibility, 'grenada-wp-control/' . $planned );
+	check( "closed gate hides $planned, the name the roadmap gives it", false === $planned_args['meta']['show_in_rest'] && false === $planned_args['meta']['mcp']['public'], $planned_args );
+}
+check( 'closed gate leaves code-status visible', $visibility === WPCMCP_Code_Gate::filter_execution_ability_visibility( $visibility, 'grenada-wp-control/code-status' ) );
+// A multisite super administrator skips user_has_cap; only do_not_allow from map_meta_cap stops one.
+check( 'closed gate maps the capability to do_not_allow', in_array( 'do_not_allow', apply_filters( 'map_meta_cap', array( 'wpcmcp_execute_code' ), 'wpcmcp_execute_code', 7, array() ), true ) );
+check( 'other capabilities are mapped as before', array( 'edit_posts' ) === apply_filters( 'map_meta_cap', array( 'edit_posts' ), 'edit_posts', 7, array() ) );
+$closed_dry = WPCMCP_Code_Gate::run( 'php', $code, array( 'dry_run' => true ), x01_runner( true ) );
+check( 'dry run is refused while the window is closed', 'admin_window' === err( $closed_dry, 'lock' ), $closed_dry );
 check( 'closed gate removes future tools from REST and MCP metadata', false === $hidden['meta']['public'] && false === $hidden['meta']['show_in_rest'] && false === $hidden['meta']['mcp']['public'], $hidden );
 $search_closed = WPCMCP_Meta_Tools::tools_search( array( 'query' => 'php-run', 'limit' => 20 ) );
 check( 'closed gate hides future execution tools from meta search', is_array( $search_closed ) && 0 === $search_closed['total'], $search_closed );
 check( 'code-status remains readable after the window closes', is_array( call( 'code-status' ) ) );
 x01_open_window();
+
+check( 'open gate does not map the capability to do_not_allow', array( 'wpcmcp_execute_code' ) === apply_filters( 'map_meta_cap', array( 'wpcmcp_execute_code' ), 'wpcmcp_execute_code', 7, array() ) );
+
+// Lock 2 is for one named administrator.
+x01_set_user( 7, array( 'administrator' ), array( 'manage_options', 'wpcmcp_execute_code' ), array( 'administrator' ) );
+$role_grant = WPCMCP_Code_Gate::run( 'php', $code, x01_input( $code ), x01_runner( true ) );
+check( 'a capability that comes from the role is refused', 'administrator_capability' === err( $role_grant, 'lock' ), $role_grant );
+x01_set_user();
+$GLOBALS['wps']['x01_users'][8] = array( 'roles' => array( 'administrator' ), 'caps' => array( 'manage_options', 'wpcmcp_execute_code' ) );
+$two_holders = WPCMCP_Code_Gate::run( 'php', $code, x01_input( $code ), x01_runner( true ) );
+check( 'a second holder of the capability closes lock 2', 'administrator_capability' === err( $two_holders, 'lock' ), $two_holders );
+unset( $GLOBALS['wps']['x01_users'][8] );
+
+// dry_run wins over confirm in every form that a REST boolean may take.
+$dry_calls  = 0;
+$dry_runner = x01_runner( true, static function () use ( &$dry_calls ) { $dry_calls++; return 'ran'; } );
+foreach ( array( 'true', 1, '1' ) as $dry_value ) {
+	$dry_result = WPCMCP_Code_Gate::run( 'php', $code, x01_input( $code, array( 'dry_run' => $dry_value ) ), $dry_runner );
+	check( 'dry_run ' . json_encode( $dry_value ) . ' does not run the code', 0 === $dry_calls && is_array( $dry_result ) && ! empty( $dry_result['dry_run'] ), $dry_result );
+}
+$not_utf8 = WPCMCP_Code_Gate::run( 'php', "echo '\xB1';", x01_input( "echo '\xB1';" ), $dry_runner );
+check( 'code that cannot be logged in full is refused', 'wpcmcp_code_input_invalid' === code( $not_utf8 ) && 0 === $dry_calls, $not_utf8 );
+
+// Core hashes a password with the slashes that WordPress adds to $_POST.
+$GLOBALS['wps']['x01_users'][7]['password'] = wp_slash( "x01-it's" );
+check( 'a password with a quote opens the window', is_array( WPCMCP_Code_Gate::open_window( "x01-it's", 'x01-valid-nonce', 30 ) ) );
+x01_set_user();
 
 $GLOBALS['wps']['x01_multisite'] = true;
 $GLOBALS['wps']['x01_super_admins'][7] = false;
@@ -393,6 +455,49 @@ $error_log = is_file( $error_log_path ) ? file_get_contents( $error_log_path ) :
 check( 'error_log receives the audit record', '' !== $error_log && false !== strpos( $error_log, json_encode( $run_code ) ), $error_log );
 check( 'error_log output is masked too', false === strpos( $error_log, 'top-secret-db' ) && false === strpos( $error_log, 'with spaces' ) && false === strpos( $error_log, 'top-secret-salt' ) && false === strpos( $error_log, 'abcdefghijklmnopqrstuvwx' ), $error_log );
 
+// Values are masked without a label, in the forms in which code usually prints them.
+$_SERVER['PHP_AUTH_PW'] = 'abcd efgh ijkl mnop qrst uvwx';
+$GLOBALS['wps']['options']['nonce_salt'] = 'x01-salt-from-the-database';
+$bare = array(
+	'raw'            => array( DB_PASSWORD, DB_PASSWORD ),
+	'JSON'           => array( json_encode( array( DB_PASSWORD ) ), substr( json_encode( DB_PASSWORD ), 1, -1 ) ),
+	'HTML'           => array( esc_html( DB_PASSWORD ), esc_html( DB_PASSWORD ) ),
+	'base64'         => array( base64_encode( DB_PASSWORD ), base64_encode( DB_PASSWORD ) ),
+	'salt'           => array( 'a ' . AUTH_KEY . ' b', AUTH_KEY ),
+	'database salt'  => array( 'a x01-salt-from-the-database b', 'x01-salt-from-the-database' ),
+	'own app pw'     => array( 'a abcdefghijklmnopqrstuvwx b', 'abcdefghijklmnopqrstuvwx' ),
+	'other app pw'   => array( 'a Ab1dEfgh2jklMnopqRst4vwX b', 'Ab1dEfgh2jklMnopqRst4vwX' ),
+);
+foreach ( $bare as $form => $pair ) {
+	$masked = WPCMCP_Code_Gate::mask_output( $pair[0] );
+	check( "a bare secret is masked: $form", false === strpos( $masked, $pair[1] ) && false !== strpos( $masked, '[REDACTED]' ), $masked );
+}
+unset( $_SERVER['PHP_AUTH_PW'] );
+check( 'ordinary output is not masked', 'd41d8cd98f00b204e9800998ecf8427e post 12' === WPCMCP_Code_Gate::mask_output( 'd41d8cd98f00b204e9800998ecf8427e post 12' ) );
+
+// The record survives the filters WordPress runs on post content, and audit-list can read it.
+$html_code = 'echo "<script>1 && 2</script> \\ عربي";';
+$html_run  = WPCMCP_Code_Gate::run( 'php', $html_code, x01_input( $html_code ), x01_runner( true, static function () { return str_repeat( 'x', 65535 ) . "\xC3\xA9\xB1"; } ) );
+check( 'output cut inside a character is still valid UTF-8', is_array( $html_run ) && 1 === preg_match( '//u', $html_run['output'] ) && 65535 === strlen( $html_run['output'] ), is_array( $html_run ) ? strlen( $html_run['output'] ) : $html_run );
+$raw_posts = array_values( array_filter( $GLOBALS['wps']['posts'], static function ( $p ) { return 'wpcmcp_audit' === $p->post_type; } ) );
+$raw_last  = end( $raw_posts )->post_content;
+check( 'the stored record has nothing for kses to change', 0 === preg_match( '/[<>&]|[^\x20-\x7E]/', $raw_last ) );
+$decoded = json_decode( $raw_last, true );
+check( 'the stored record holds the exact code', $html_code === $decoded['code'] );
+need( 'modules/audit-read/class-wpcmcp-audit-read.php' );
+if ( ! function_exists( 'wp_cache_delete' ) ) {
+	function wp_cache_delete( $key, $group = '' ) { return true; }
+}
+$listed = WPCMCP_Audit_Read::list_audit( array( 'per_page' => 100 ) );
+check( 'audit-list reads every gate record', is_array( $listed ) && $listed['items'] && ! in_array( true, array_column( $listed['items'], 'corrupt' ), true ), $listed );
+check( 'audit-list shows the refusals', is_array( $listed ) && in_array( 'denied', array_column( $listed['items'], 'status' ), true ) );
+
+$busy = fopen( WPCMCP_CODE_LOG . '.lock', 'c' );
+flock( $busy, LOCK_EX );
+$busy_run = WPCMCP_Code_Gate::run( 'php', $code, x01_input( $code ), $dry_runner );
+check( 'a second call at the same time does not run', 'wpcmcp_code_busy' === code( $busy_run ) && 0 === $dry_calls, $busy_run );
+fclose( $busy );
+
 // No recent backup blocks a write runner, but it does not block a runner that proves it is read-only.
 $write_calls = 0;
 $write_runner = x01_runner( false, static function () use ( &$write_calls ) { $write_calls++; return 'write'; } );
@@ -430,6 +535,24 @@ check( 'next status call reports unknown outcome after runner crash', is_array( 
 $logs = x01_code_logs();
 $last = end( $logs );
 check( 'runner crash leaves its started audit entry', is_array( $last ) && 'started' === $last['event'] && $crash_code === $last['code'], $last );
+
+// The named administrator can go on after reading the record. Nothing else clears the marker.
+$blocked = WPCMCP_Code_Gate::run( 'php', $code, x01_input( $code ), $dry_runner );
+check( 'an unknown outcome blocks the next call', 'wpcmcp_code_unknown_outcome' === code( $blocked ) && 0 === $dry_calls, $blocked );
+ob_start();
+WPCMCP_Code_Gate::render_admin_page();
+check( 'the admin page offers to acknowledge the unknown outcome', false !== strpos( ob_get_clean(), 'value="acknowledge"' ) );
+$ack = array( 'wpcmcp_code_gate_action' => 'acknowledge', '_wpnonce' => 'wrong' );
+check( 'acknowledging needs the nonce', 'wpcmcp_code_nonce_invalid' === code( WPCMCP_Code_Gate::handle_admin_request( $ack ) ) );
+$ack['_wpnonce'] = 'x01-valid-nonce';
+$GLOBALS['wps']['fail_insert'] = 'wpcmcp_audit';
+check( 'acknowledging needs an audit record', 'wpcmcp_code_audit_failed' === code( WPCMCP_Code_Gate::handle_admin_request( $ack ) ) && 'unknown outcome' === call( 'code-status' )['active_outcome'] );
+$GLOBALS['wps']['fail_insert'] = '';
+$acknowledged = WPCMCP_Code_Gate::handle_admin_request( $ack );
+$logs = x01_code_logs();
+check( 'acknowledging clears the marker and is audited', true === $acknowledged && 'none' === call( 'code-status' )['active_outcome'] && 'acknowledged' === end( $logs )['event'] && $last['run_id'] === end( $logs )['run_id'], $acknowledged );
+$after_ack = WPCMCP_Code_Gate::run( 'php', $code, x01_input( $code ), $dry_runner );
+check( 'calls work again after that', is_array( $after_ack ) && 1 === $dry_calls, $after_ack );
 
 $service_caps = WPCMCP_Module_Registry::service_caps();
 check( 'service role never receives code execution capability', ! in_array( 'wpcmcp_execute_code', $service_caps, true ), $service_caps );
