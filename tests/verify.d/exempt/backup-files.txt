@@ -1,0 +1,1 @@
+wp-control-mcp/modules/backup-files/class-wpcmcp-backup-files.php Creates and prunes protected file archives, writes a manifest and HTTP probe, and manages backup files. B02-backup-files-test.php checks paths, retention, access, engine fallback and oversized files.
