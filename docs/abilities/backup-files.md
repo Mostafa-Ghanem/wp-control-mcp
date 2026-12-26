@@ -17,7 +17,7 @@ Capability: `wpcmcp_manage_backups` (not added to `service_caps`; an administrat
 
 Archives are stored in the folder of the database backup, `<backup-id>/`, inside the protected folder of `backup-create`. Files have mode 0600. The steps use the lock of `backup-create` (`backup.lock`), so only one backup step of any kind runs at a time. If `WPCMCP_BACKUP_DIR` is set, the configured absolute directory outside the web root is used instead. The file backup does not create the protected uploads folder on its own. It probes an uploads archive URL before writing; a reachable file causes the contents of the backup folder to be deleted, while an uncertain HTTP result refuses the backup without deleting anything.
 
-The archive can contain `wp-config.php`, including the database password and salts. Treat the backup folder as a secret. The module never returns archive contents or file paths supplied by a caller.
+`wp-config.php` is taken from the WordPress folder, or from one level above it when that folder is not another WordPress, as WordPress itself does. The archive can contain it, including the database password and salts. Treat the backup folder as a secret. The module never returns archive contents or file paths supplied by a caller.
 
 ## Archive layout and integrity
 
