@@ -49,7 +49,7 @@ These were found while reading the pages listed in `docs/tasks/V01.md`.
 
 ## Tests
 
-- `bash tests/acceptance/run.sh V01`: 42 checks, on the in-memory WordPress stubs. The stubs have no revision functions, so the test defines `wp_get_post_revisions()`, `wp_revisions_enabled()`, `wp_is_post_autosave()` and `post_type_supports()`, following core for the cases used.
+- `bash tests/acceptance/run.sh V01`: 47 checks, on the in-memory WordPress stubs. The stubs have no revision functions, so the test defines `wp_get_post_revisions()`, `wp_revisions_enabled()`, `wp_is_post_autosave()` and `post_type_supports()`, following core for the cases used.
 - `bash tests/verify.sh`: `F02-manifest-test.php` checks that the two ability names match `tests/manifest/revisions-read.txt`.
 
 These tests show the logic. They do not show behaviour on a real WordPress site, and this module has not been run on one.

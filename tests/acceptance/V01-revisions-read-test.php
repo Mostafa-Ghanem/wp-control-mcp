@@ -104,6 +104,23 @@ $c = v01_fields( $r )['content'] ?? array();
 check( 'diff: more than 200 lines is cut to 200, and truncated is true', 200 === count( $c['lines'] ?? array() ) && true === ( $c['truncated'] ?? null ) && 600 === ( $c['total_lines'] ?? null ), $c );
 check( 'diff: the cut keeps the first 200 lines', '-old 1' === ( $c['lines'][0] ?? null ) && '-old 200' === ( $c['lines'][199] ?? null ), $c );
 
+/* The cell limit: 500 x 500 changed lines are still compared line by line, one more line is shown as all removed, then all added. */
+foreach ( array( 500 => true, 501 => false ) as $lines => $compared ) {
+	// Every line changes except the third, so a line-by-line comparison shows it as context.
+	$old = explode( "\n", v01_lines( 'old ', 1, $lines ) ); $new = explode( "\n", v01_lines( 'new ', 1, $lines ) ); $old[2] = $new[2] = 'same';
+	v01_revision( 91, 8, '2026-01-12 10:00:00', 'Gaps', "Top\n" . implode( "\n", $old ) . "\nBottom" );
+	v01_revision( 92, 8, '2026-01-13 10:00:00', 'Gaps', "Top\n" . implode( "\n", $new ) . "\nBottom" );
+	$c = v01_fields( call( 'revision-diff', array( 'post_id' => 8, 'from_revision_id' => 91, 'to_revision_id' => 92 ) ) )['content'] ?? array();
+	$l = $c['lines'] ?? array();
+	check( "cell limit, $lines changed lines: " . ( $compared ? 'compared line by line' : 'all removed, then all added' ), $compared === in_array( ' same', $l, true ) && ! $compared === in_array( '-same', $l, true ), array_slice( $l, 0, 8 ) );
+	check( "cell limit, $lines changed lines: the common start and end stay context, the count is exact, the cut is reported", ' Top' === ( $l[0] ?? '' ) && 200 === count( $l ) && true === ( $c['truncated'] ?? null ) && 2 * $lines + ( $compared ? 1 : 2 ) === ( $c['total_lines'] ?? 0 ), $c['total_lines'] ?? null );
+}
+/* The fallback with few enough lines to see both parts: 1 old line against 250001 new lines is above the limit. */
+v01_revision( 91, 8, '2026-01-12 10:00:00', 'Gaps', "Top\nold\nBottom" );
+v01_revision( 92, 8, '2026-01-13 10:00:00', 'Gaps', "Top\n" . str_repeat( "n\n", 250001 ) . 'Bottom' );
+$c = v01_fields( call( 'revision-diff', array( 'post_id' => 8, 'from_revision_id' => 91, 'to_revision_id' => 92 ) ) )['content'] ?? array();
+check( 'cell limit: removed lines come first, then the added ones', array( ' Top', '-old', '+n', '+n' ) === array_slice( $c['lines'] ?? array(), 0, 4 ) && 250004 === ( $c['total_lines'] ?? 0 ), array_slice( $c['lines'] ?? array(), 0, 4 ) );
+
 /* Revisions off: the list is empty, and a stored revision cannot be compared. */
 $r = call( 'revision-list', array( 'post_id' => 30 ) );
 check( 'revisions off: the list is empty and revisions_enabled is false', array() === ( $r['items'] ?? null ) && false === ( $r['revisions_enabled'] ?? null ), $r );
