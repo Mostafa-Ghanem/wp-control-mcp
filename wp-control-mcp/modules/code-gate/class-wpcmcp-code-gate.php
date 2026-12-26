@@ -11,17 +11,21 @@ final class WPCMCP_Code_Gate {
 	const MAX_OUTPUT    = 65536;
 	const BACKUP_AGE    = 900;
 
+	/* Secrets whose value is masked wherever it shows up, with or without its name next to it. */
+	const SECRET_CONSTANTS = array( 'DB_PASSWORD', 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT', 'SECRET_KEY', 'SECRET_SALT' );
+
 	private static $lock_labels = array(
 		'wp_config_constant'       => 'wp-config constant WPCMCP_ALLOW_CODE_EXECUTION',
-		'administrator_capability' => 'administrator capability wpcmcp_execute_code and manage_options',
+		'administrator_capability' => 'administrator capability wpcmcp_execute_code, granted by name to one administrator only, and manage_options',
 		'admin_window'             => 'password-confirmed admin window',
 		'per_call_confirmation'    => 'confirm=true and the matching dry-run code SHA-256',
 	);
 
 	public static function boot() {
 		add_action( 'admin_menu', array( __CLASS__, 'register_admin_page' ) );
-		add_filter( 'user_has_cap', array( __CLASS__, 'filter_execute_capability' ), 10, 4 );
-		add_filter( 'wp_register_ability_args', array( __CLASS__, 'filter_execution_ability_visibility' ), 10, 2 );
+		add_filter( 'map_meta_cap', array( __CLASS__, 'filter_meta_cap' ), PHP_INT_MAX, 4 );
+		add_filter( 'user_has_cap', array( __CLASS__, 'filter_execute_capability' ), PHP_INT_MAX, 4 );
+		add_filter( 'wp_register_ability_args', array( __CLASS__, 'filter_execution_ability_visibility' ), PHP_INT_MAX, 2 );
 	}
 
 	public static function abilities() {
@@ -96,6 +100,21 @@ final class WPCMCP_Code_Gate {
 		return $locks['wp_config_constant'] && $locks['administrator_capability'] && $locks['admin_window'];
 	}
 
+	/** A multisite super administrator passes has_cap() before user_has_cap runs. Only do_not_allow stops one. */
+	public static function filter_meta_cap( $caps, $cap, $user_id = 0, $args = array() ) {
+		if ( self::CAPABILITY !== $cap ) {
+			return $caps;
+		}
+		$user = self::current_user();
+		if ( ! is_object( $user ) || (int) $user->ID !== (int) $user_id ) {
+			$user = function_exists( 'get_userdata' ) ? get_userdata( (int) $user_id ) : null;
+		}
+		if ( is_object( $user ) && ! in_array( false, self::lock_status( $user ), true ) ) {
+			return $caps;
+		}
+		return array_merge( (array) $caps, array( 'do_not_allow' ) );
+	}
+
 	/** Filter the capability that later PHP, SQL, and WP-CLI abilities use. */
 	public static function filter_execute_capability( $allcaps, $caps, $args, $user ) {
 		$allcaps = is_array( $allcaps ) ? $allcaps : array();
@@ -130,7 +149,7 @@ final class WPCMCP_Code_Gate {
 	}
 
 	/**
-	 * Create a password-confirmed admin window. The callable runner is supplied by a later tool module; X01 exposes none.
+	 * Check every lock, record the call, run it, and record the end. The runner comes from a later tool module; X01 has none.
 	 *
 	 * @param string $kind PHP, SQL, or WP-CLI.
 	 * @param string $code Complete source supplied by the caller.
@@ -139,7 +158,8 @@ final class WPCMCP_Code_Gate {
 	 * @return array|WP_Error
 	 */
 	public static function run( $kind, $code, $input, $runner ) {
-		if ( ! is_string( $kind ) || ! in_array( $kind, array( 'php', 'sql', 'wp-cli' ), true ) || ! is_string( $code ) ) {
+		if ( ! is_string( $kind ) || ! in_array( $kind, array( 'php', 'sql', 'wp-cli' ), true ) || ! is_string( $code ) || 1 !== preg_match( '//u', $code ) ) {
+			// Text that is not UTF-8 cannot be written to the JSON log in full.
 			return new WP_Error( 'wpcmcp_code_input_invalid', 'The code request is invalid.', array( 'status' => 400 ) );
 		}
 		if ( is_object( $input ) ) {
@@ -150,13 +170,6 @@ final class WPCMCP_Code_Gate {
 		}
 
 		$code_sha256 = hash( 'sha256', $code );
-		if ( isset( $input['dry_run'] ) && true === $input['dry_run'] ) {
-			return array(
-				'dry_run'               => true,
-				'expected_code_sha256' => $code_sha256,
-			);
-		}
-
 		$runner_spec = self::runner_spec( $runner );
 		if ( is_wp_error( $runner_spec ) ) {
 			return $runner_spec;
@@ -169,6 +182,14 @@ final class WPCMCP_Code_Gate {
 			}
 		}
 
+		// The same reading of dry_run as in WPCMCP_Guard: only a clear false lets the code run.
+		if ( isset( $input['dry_run'] ) && ! in_array( $input['dry_run'], array( false, 0, '0', 'false', 'FALSE', '' ), true ) ) {
+			return array(
+				'dry_run'              => true,
+				'expected_code_sha256' => $code_sha256,
+			);
+		}
+
 		$expected = isset( $input['expected_code_sha256'] ) && is_string( $input['expected_code_sha256'] ) ? $input['expected_code_sha256'] : '';
 		if ( true !== ( isset( $input['confirm'] ) ? $input['confirm'] : null ) || ! preg_match( '/\A[a-f0-9]{64}\z/', $expected ) || ! hash_equals( $code_sha256, $expected ) ) {
 			return self::deny( $kind, $code, $code_sha256, 'per_call_confirmation' );
@@ -178,6 +199,20 @@ final class WPCMCP_Code_Gate {
 			return self::deny( $kind, $code, $code_sha256, 'recent_backup' );
 		}
 
+		$mutex = self::acquire_run_lock();
+		if ( is_wp_error( $mutex ) ) {
+			return $mutex;
+		}
+		try {
+			return self::run_recorded( $kind, $code, $code_sha256, $input, $runner_spec );
+		} finally {
+			flock( $mutex, LOCK_UN );
+			fclose( $mutex );
+		}
+	}
+
+	/* The part of run() that only one request may be in at a time. */
+	private static function run_recorded( $kind, $code, $code_sha256, $input, $runner_spec ) {
 		if ( null !== get_option( self::OPT_ACTIVE, null ) ) {
 			return new WP_Error( 'wpcmcp_code_unknown_outcome', 'A previous code call has an unknown outcome. Review its audit entry before continuing.', array( 'status' => 409 ) );
 		}
@@ -208,6 +243,7 @@ final class WPCMCP_Code_Gate {
 		$finish = self::event_entry( 'finished', $run_id, $kind, $code, $code_sha256, $finished['exit_state'], $finished['output'], $runner_spec['read_only'] );
 		if ( isset( $finished['error_code'] ) ) {
 			$finish['runner_error_code'] = $finished['error_code'];
+			$finish['error']             = $finished['error_code'];
 		}
 		if ( ! self::record_event( $finish ) ) {
 			return new WP_Error( 'wpcmcp_code_unknown_outcome', 'The runner completed, but its finish record could not be verified. Check code-status and the started audit entry.', array( 'status' => 500 ) );
@@ -224,6 +260,54 @@ final class WPCMCP_Code_Gate {
 		);
 	}
 
+	/* add_option() overwrites on a race, so a file lock decides which call runs. It goes away with its process. */
+	private static function acquire_run_lock() {
+		$path = self::safe_log_path();
+		$lock = '' !== $path && ! is_link( $path . '.lock' ) ? @fopen( $path . '.lock', 'c' ) : false;
+		if ( ! $lock ) {
+			return new WP_Error( 'wpcmcp_code_audit_failed', 'The code log is not available; the runner was not called.', array( 'status' => 500 ) );
+		}
+		if ( ! flock( $lock, LOCK_EX | LOCK_NB ) ) {
+			fclose( $lock );
+			return new WP_Error( 'wpcmcp_code_busy', 'Another code call is running. Wait until it ends.', array( 'status' => 409 ) );
+		}
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			// Another request may have set or removed the marker after this one filled its cache.
+			wp_cache_delete( self::OPT_ACTIVE, 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+		}
+		return $lock;
+	}
+
+	/** After reading the record of a call that never finished, the administrator lets new calls run again. */
+	public static function acknowledge_unknown( $nonce ) {
+		if ( ! self::can_manage_gate( self::current_user() ) ) {
+			return new WP_Error( 'wpcmcp_code_admin_forbidden', 'Only the named site administrator can acknowledge an unknown outcome.', array( 'status' => 403 ) );
+		}
+		if ( ! self::valid_nonce( $nonce ) ) {
+			return new WP_Error( 'wpcmcp_code_nonce_invalid', 'The code window request could not be verified.', array( 'status' => 403 ) );
+		}
+		$mutex = self::acquire_run_lock();
+		if ( is_wp_error( $mutex ) ) {
+			return $mutex;
+		}
+		try {
+			$active = get_option( self::OPT_ACTIVE, null );
+			if ( null === $active ) {
+				return new WP_Error( 'wpcmcp_code_nothing_to_acknowledge', 'There is no unknown outcome.', array( 'status' => 409 ) );
+			}
+			$run_id = is_array( $active ) && isset( $active['run_id'] ) && is_string( $active['run_id'] ) ? $active['run_id'] : '';
+			if ( ! self::record_event( self::event_entry( 'acknowledged', $run_id, 'none', '', '', 'unknown', '', false ) ) ) {
+				return new WP_Error( 'wpcmcp_code_audit_failed', 'The acknowledgement could not be saved, so nothing changed.', array( 'status' => 500 ) );
+			}
+			delete_option( self::OPT_ACTIVE );
+			return true;
+		} finally {
+			flock( $mutex, LOCK_UN );
+			fclose( $mutex );
+		}
+	}
+
 	/** Open the admin window only after a nonce and the current account password both validate. */
 	public static function open_window( $password, $nonce, $minutes ) {
 		$user = self::current_user();
@@ -233,7 +317,7 @@ final class WPCMCP_Code_Gate {
 		if ( ! self::valid_nonce( $nonce ) ) {
 			return new WP_Error( 'wpcmcp_code_nonce_invalid', 'The code window request could not be verified.', array( 'status' => 403 ) );
 		}
-		if ( ! is_string( $password ) || '' === $password || ! isset( $user->user_pass ) || ! function_exists( 'wp_check_password' ) || ! wp_check_password( $password, (string) $user->user_pass, (int) $user->ID ) ) {
+		if ( ! is_string( $password ) || '' === $password || ! isset( $user->user_pass ) || ! function_exists( 'wp_check_password' ) || ! self::password_matches( $password, $user ) ) {
 			return new WP_Error( 'wpcmcp_code_password_invalid', 'The account password could not be verified.', array( 'status' => 403 ) );
 		}
 		$minutes = is_numeric( $minutes ) ? (int) $minutes : 0;
@@ -306,7 +390,7 @@ final class WPCMCP_Code_Gate {
 		if ( isset( $_POST['wpcmcp_code_gate_action'] ) && is_string( $_POST['wpcmcp_code_gate_action'] ) ) {
 			$post = function_exists( 'wp_unslash' ) ? wp_unslash( $_POST ) : $_POST;
 			$result = self::handle_admin_request( $post );
-			$message = is_wp_error( $result ) ? $result->get_error_message() : ( ! empty( $post['wpcmcp_code_gate_action'] ) && 'close' === $post['wpcmcp_code_gate_action'] ? 'Code window closed.' : 'Code window opened.' );
+			$message = is_wp_error( $result ) ? $result->get_error_message() : array( 'close' => 'Code window closed.', 'open' => 'Code window opened.', 'acknowledge' => 'Unknown outcome acknowledged.' )[ $post['wpcmcp_code_gate_action'] ];
 		}
 
 		$status = self::status();
@@ -332,7 +416,15 @@ final class WPCMCP_Code_Gate {
 		if ( function_exists( 'wp_nonce_field' ) ) {
 			echo wp_nonce_field( self::NONCE_ACTION, '_wpnonce', false, false );
 		}
-		echo '<button class="button" name="wpcmcp_code_gate_action" value="close">Close window</button></form></div>';
+		echo '<button class="button" name="wpcmcp_code_gate_action" value="close">Close window</button></form>';
+		if ( is_array( $status ) && 'none' !== $status['active_outcome'] ) {
+			echo '<h2>Unknown outcome</h2><p>The last code call started and has no recorded end. Read its started entry in the code log and check the site. New calls are refused until you acknowledge this.</p><form method="post">';
+			if ( function_exists( 'wp_nonce_field' ) ) {
+				echo wp_nonce_field( self::NONCE_ACTION, '_wpnonce', false, false );
+			}
+			echo '<button class="button" name="wpcmcp_code_gate_action" value="acknowledge">Acknowledge</button></form>';
+		}
+		echo '</div>';
 	}
 
 	public static function handle_admin_request( $post ) {
@@ -347,11 +439,14 @@ final class WPCMCP_Code_Gate {
 		if ( 'close' === $action ) {
 			return self::close_window( $nonce );
 		}
+		if ( 'acknowledge' === $action ) {
+			return self::acknowledge_unknown( $nonce );
+		}
 		return new WP_Error( 'wpcmcp_code_action_invalid', 'The code window request is invalid.', array( 'status' => 400 ) );
 	}
 
 	public static function mask_output( $output ) {
-		$output = (string) $output;
+		$output = strtr( (string) $output, self::secret_forms() );
 		$labels = 'DB_PASSWORD|AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|AUTH_SALT|SECURE_AUTH_SALT|LOGGED_IN_SALT|NONCE_SALT|APPLICATION_PASSWORD|APPLICATION PASSWORD|APP_PASSWORD|APP PASSWORD';
 		$quoted = '~(\b(?:' . $labels . ')\b\s*(?:=>|=|:|,\s*)\s*)([\'\"])((?:\\\\.|(?!\\2).)*)(\\2)~i';
 		$output = preg_replace_callback(
@@ -362,7 +457,48 @@ final class WPCMCP_Code_Gate {
 		$unquoted = '~(\b(?:' . $labels . ')\b\s*(?:=>|=|:)\s*)(?![\'\"])([^;\r\n,)}]+)~i';
 		$output = preg_replace( $unquoted, '$1[REDACTED]', $output );
 		$output = preg_replace( '/\b[A-Za-z0-9]{4}(?:[ -][A-Za-z0-9]{4}){5}\b/', '[REDACTED]', $output );
+		// A complete application password without spaces: 24 letters and digits in both cases. A hex hash is not one.
+		$output = preg_replace( '/\b(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[A-Z])[A-Za-z0-9]{24}\b/', '[REDACTED]', $output );
 		return is_string( $output ) ? $output : '';
+	}
+
+	/* Each secret value in the forms in which code usually prints it => the replacement. strtr() takes the longest first. */
+	private static function secret_forms() {
+		$values = array();
+		foreach ( self::SECRET_CONSTANTS as $name ) {
+			$values[] = defined( $name ) ? constant( $name ) : '';
+			// WordPress keeps a missing key or salt in the database.
+			$values[] = 'DB_PASSWORD' !== $name && function_exists( 'get_site_option' ) ? get_site_option( strtolower( $name ), '' ) : '';
+		}
+		// The application password of this very request.
+		$login = isset( $_SERVER['PHP_AUTH_PW'] ) ? (string) $_SERVER['PHP_AUTH_PW'] : '';
+		array_push( $values, $login, preg_replace( '/[^a-z\d]/i', '', $login ) );
+		foreach ( array( 'HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION' ) as $header ) {
+			$values[] = isset( $_SERVER[ $header ] ) ? preg_replace( '/\A\S+\s+/', '', (string) $_SERVER[ $header ] ) : '';
+		}
+
+		$forms = array();
+		foreach ( $values as $value ) {
+			if ( ! is_string( $value ) || '' === $value ) {
+				continue;
+			}
+			$list = array( $value, addslashes( $value ), addcslashes( $value, "'\\" ), htmlspecialchars( $value, ENT_QUOTES ), htmlspecialchars( $value, ENT_COMPAT ), rawurlencode( $value ), urlencode( $value ), base64_encode( $value ) );
+			foreach ( array( 0, JSON_UNESCAPED_SLASHES, JSON_UNESCAPED_UNICODE, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) as $flags ) {
+				$json   = json_encode( $value, $flags );
+				$list[] = is_string( $json ) ? substr( $json, 1, -1 ) : '';
+			}
+			foreach ( array_filter( $list, 'strlen' ) as $form ) {
+				$forms[ $form ] = '[REDACTED]';
+			}
+		}
+		return $forms;
+	}
+
+	/* The first 64 KB as valid UTF-8. An invalid byte would make the finish record or the answer impossible to encode. */
+	private static function bounded_output( $output ) {
+		$output = json_decode( json_encode( self::mask_output( $output ), JSON_INVALID_UTF8_SUBSTITUTE ) );
+		$output = substr( is_string( $output ) ? $output : '', 0, self::MAX_OUTPUT );
+		return 1 === preg_match( '//u', $output ) ? $output : (string) preg_replace( '/[\xC0-\xFF][\x80-\xBF]*\z/', '', $output );
 	}
 
 	private static function deny( $kind, $code, $code_sha256, $lock ) {
@@ -370,6 +506,7 @@ final class WPCMCP_Code_Gate {
 		$label  = isset( self::$lock_labels[ $lock ] ) ? self::$lock_labels[ $lock ] : 'a verified backup no more than 15 minutes old for a write';
 		$entry  = self::event_entry( 'denied', $run_id, $kind, $code, $code_sha256, 'not_run', '', false );
 		$entry['blocked_lock'] = $lock;
+		$entry['error']        = $lock;
 		$recorded = self::record_event( $entry );
 		if ( 'recent_backup' === $lock ) {
 			return new WP_Error( 'wpcmcp_code_backup_required', 'A write requires a verified backup completed within the last 15 minutes.', array( 'status' => 409, 'lock' => $lock, 'audit_recorded' => $recorded ) );
@@ -402,18 +539,30 @@ final class WPCMCP_Code_Gate {
 			$output = null === $result ? '' : (string) $result;
 			$state  = 'success';
 		} else {
-			$output = wp_json_encode( $result );
+			$output = (string) wp_json_encode( $result );
 			$state  = 'success';
 		}
 		if ( '' === $state ) {
 			$state = 'success';
 		}
-		return array( 'exit_state' => substr( $state, 0, 64 ), 'output' => substr( self::mask_output( $output ), 0, self::MAX_OUTPUT ) );
+		return array( 'exit_state' => substr( $state, 0, 64 ), 'output' => self::bounded_output( $output ) );
 	}
 
 	private static function event_entry( $event, $run_id, $kind, $code, $code_sha256, $exit_state, $output, $read_only ) {
 		$user = self::current_user();
 		return array(
+			// The fields that audit-list reads. It never returns the code or the output.
+			'id'             => wp_generate_uuid4(),
+			'actor_user_id'  => (int) get_current_user_id(),
+			'ability_name'   => 'code-gate',
+			'operation_type' => 'execute',
+			'resource_type'  => 'code',
+			'resource_id'    => (string) $kind,
+			'before_hash'    => '',
+			'after_hash'     => '',
+			'status'         => 'finished' === $event ? (string) $exit_state : (string) $event,
+			'error'          => '',
+			'checkpoint_id'  => 0,
 			'source'      => 'code-gate',
 			'event'       => (string) $event,
 			'run_id'      => (string) $run_id,
@@ -425,7 +574,7 @@ final class WPCMCP_Code_Gate {
 			'ip'          => isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( (string) $_SERVER['REMOTE_ADDR'] ) : '',
 			'timestamp'   => gmdate( 'c' ),
 			'exit_state'  => (string) $exit_state,
-			'output'      => substr( self::mask_output( $output ), 0, self::MAX_OUTPUT ),
+			'output'      => (string) $output,
 			'read_only'   => (bool) $read_only,
 		);
 	}
@@ -441,7 +590,8 @@ final class WPCMCP_Code_Gate {
 			return false;
 		}
 		$event = isset( $entry['event'] ) ? sanitize_key( $entry['event'] ) : 'code';
-		$content = wp_json_encode( $entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		// Plain ASCII without <, > or &: kses, emoji and entity filters on post content must find nothing to change.
+		$content = wp_json_encode( $entry, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP );
 		if ( ! is_string( $content ) ) {
 			return false;
 		}
@@ -455,7 +605,11 @@ final class WPCMCP_Code_Gate {
 			),
 			true
 		);
-		return ! is_wp_error( $post_id ) && is_numeric( $post_id ) && (int) $post_id > 0;
+		if ( is_wp_error( $post_id ) || ! is_numeric( $post_id ) || (int) $post_id < 1 ) {
+			return false;
+		}
+		$stored = get_post( (int) $post_id );
+		return is_object( $stored ) && $content === $stored->post_content;
 	}
 
 	private static function append_external_log( $entry ) {
@@ -582,13 +736,18 @@ final class WPCMCP_Code_Gate {
 		if ( ! in_array( 'administrator', $roles, true ) || empty( $allcaps[ self::CAPABILITY ] ) || empty( $allcaps['manage_options'] ) ) {
 			return false;
 		}
+		// "Named" means granted to this account itself, not through a role that others share.
+		if ( empty( $user->caps[ self::CAPABILITY ] ) ) {
+			return false;
+		}
 		if ( (int) $user->ID === (int) get_current_user_id() && ! current_user_can( 'manage_options' ) ) {
 			return false;
 		}
 		if ( function_exists( 'is_multisite' ) && is_multisite() && ( ! function_exists( 'is_super_admin' ) || ! is_super_admin( (int) $user->ID ) ) ) {
 			return false;
 		}
-		return true;
+		$holders = get_users( array( 'capability' => self::CAPABILITY, 'fields' => 'ID', 'number' => 2 ) );
+		return is_array( $holders ) && array( (int) $user->ID ) === array_map( 'intval', array_values( $holders ) );
 	}
 
 	private static function can_manage_gate( $user ) {
@@ -628,6 +787,16 @@ final class WPCMCP_Code_Gate {
 		return hash_hmac( 'sha256', $payload, $salt );
 	}
 
+	/* Core may have hashed the password with the slashes that WordPress adds to $_POST, so both forms are the password. */
+	private static function password_matches( $password, $user ) {
+		foreach ( array_unique( array( $password, wp_slash( $password ) ) ) as $form ) {
+			if ( wp_check_password( $form, (string) $user->user_pass, (int) $user->ID ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private static function valid_nonce( $nonce ) {
 		return is_string( $nonce ) && '' !== $nonce && function_exists( 'wp_verify_nonce' ) && (bool) wp_verify_nonce( $nonce, self::NONCE_ACTION );
 	}
@@ -642,6 +811,6 @@ final class WPCMCP_Code_Gate {
 	}
 
 	private static function is_execution_ability_name( $name ) {
-		return is_string( $name ) && 1 === preg_match( '#\Agrenada-wp-control/(?:php|sql|wp-cli)-[a-z0-9-]+\z#', $name );
+		return is_string( $name ) && 1 === preg_match( '#\Agrenada-wp-control/code-(?!status\z)[a-z0-9-]+\z#', $name );
 	}
 }
