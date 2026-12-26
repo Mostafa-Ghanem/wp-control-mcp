@@ -57,6 +57,13 @@ if ( ! function_exists( 'wp_schedule_single_event' ) ) {
 		return true;
 	}
 }
+if ( ! function_exists( 'add_option' ) ) {
+	function add_option( $option, $value, $deprecated = '', $autoload = 'yes' ) {
+		if ( array_key_exists( $option, $GLOBALS['wps']['options'] ) ) { return false; }
+		$GLOBALS['wps']['options'][ $option ] = $value;
+		return true;
+	}
+}
 if ( ! function_exists( 'url_to_postid' ) ) {
 	function url_to_postid( $url ) { return isset( $GLOBALS['wpcmcp_link_post_ids'][ $url ] ) ? (int) $GLOBALS['wpcmcp_link_post_ids'][ $url ] : 0; }
 }
@@ -148,7 +155,7 @@ check( 'working 301 is redirected with final URL', 'redirected' === ( $item['sta
 
 /* Private, loopback, link-local, and IPv6 destinations are rejected, including a public redirect target. */
 wpcmcp_link_reset_fixture();
-$blocked = array( 'http://127.0.0.1', 'http://169.254.169.254', 'http://[::1]', 'http://192.168.0.1', 'http://172.16.0.1', 'http://[fe80::1]', 'http://[fd00::1]' );
+$blocked = array( 'http://127.0.0.1', 'http://169.254.169.254', 'http://[::1]', 'http://192.168.0.1', 'http://172.16.0.1', 'http://[fe80::1]', 'http://[fd00::1]', 'http://[::ffff:10.0.0.1]', 'http://[64:ff9b::a00:1]', 'http://[2002:a00:1::]' );
 $ssrf = 'https://8.8.8.8/redirect-private';
 $private_target = 'http://10.0.0.1/private';
 $GLOBALS['wpcmcp_link_responses'][ 'HEAD ' . $ssrf ] = array( 'response' => array( 'code' => 302 ), 'headers' => array( 'location' => $private_target ) );
@@ -208,21 +215,45 @@ $GLOBALS['wpcmcp_link_post_ids'][ $known_post ] = 99;
 wps_post( 99, array( 'post_type' => 'page', 'post_status' => 'publish' ) );
 wps_post( 98, array( 'post_type' => 'page', 'post_status' => 'publish', 'post_password' => 'secret' ) );
 $GLOBALS['wpcmcp_link_post_ids'][ $password_post ] = 98;
-$scan_id = wpcmcp_link_scan( array( 8 => '<a href="' . $known_post . '">post</a><a href="' . $password_post . '">password</a><img src="' . $known_file . '" />' ) );
+$scan_id = wpcmcp_link_scan( array( 8 => '<a href="' . $known_post . '">post</a><a href="/existing-post">relative</a><a href="' . $password_post . '">password</a><img src="' . $known_file . '" />' ) );
 wpcmcp_link_run_to_end( $scan_id );
 check( 'internal post and file links are checked locally first', 0 === count( $GLOBALS['wpcmcp_link_requests'] ), $GLOBALS['wpcmcp_link_requests'] );
 $results = wpcmcp_link_results( $scan_id );
+check( 'relative URLs resolve against their post permalink', 'ok' === ( wpcmcp_link_item( $results, $known_post )['status'] ?? '' ), $results );
 check( 'password protected content is not checked behind its gate', 'unknown' === ( wpcmcp_link_item( $results, $password_post )['status'] ?? '' ), $results );
 
 /* Each cron step checks at most 20 URLs and applies the five-second timeout to each request. */
 wpcmcp_link_reset_fixture();
 $content = '';
-for ( $i = 0; $i < 21; $i++ ) { $content .= '<a href="https://8.8.8.8/cap-' . $i . '">item</a>'; }
+for ( $i = 0; $i < 2001; $i++ ) { $content .= '<a href="https://8.8.8.8/cap-' . $i . '">item</a>'; }
 $scan_id = wpcmcp_link_scan( array( 9 => $content ) );
 WPCMCP_Link_Check::run_step( $scan_id );
 check( 'one cron step checks at most 20 URLs', 20 === count( $GLOBALS['wpcmcp_link_requests'] ), $GLOBALS['wpcmcp_link_requests'] );
 $timeouts = array_filter( $GLOBALS['wpcmcp_link_requests'], static function ( $request ) { return 5 !== ( $request['args']['timeout'] ?? 0 ) || 0 !== ( $request['args']['redirection'] ?? -1 ); } );
 check( 'each request has a five-second timeout and manual redirect handling', 0 === count( $timeouts ), $timeouts );
+$status = call( 'link-scan-status', array( 'scan_id' => $scan_id ) );
+check( 'one scan is capped at 2,000 unique URLs', 2000 === ( $status['total'] ?? 0 ), $status );
+
+/* A host already in flight is deferred without advancing the scan cursor. */
+wpcmcp_link_reset_fixture();
+$locked_url = 'https://8.8.8.8/locked';
+$scan_id = wpcmcp_link_scan( array( 10 => '<a href="' . $locked_url . '">locked</a>' ) );
+$host_lock = 'wpcmcp_link_host_' . hash( 'sha256', '8.8.8.8' );
+$GLOBALS['wps']['options'][ $host_lock ] = time();
+WPCMCP_Link_Check::run_step( $scan_id );
+check( 'a busy host is deferred without an HTTP request', 0 === count( $GLOBALS['wpcmcp_link_requests'] ), $GLOBALS['wpcmcp_link_requests'] );
+unset( $GLOBALS['wps']['options'][ $host_lock ] );
+WPCMCP_Link_Check::run_step( $scan_id );
+check( 'a deferred URL is retried on the next step', 1 === wpcmcp_link_requests_for( $locked_url ), $GLOBALS['wpcmcp_link_requests'] );
+
+/* Only the newest three scans are retained. */
+wpcmcp_link_reset_fixture();
+$first_scan = call( 'link-scan-start' );
+call( 'link-scan-start' );
+call( 'link-scan-start' );
+$last_scan = call( 'link-scan-start' );
+check( 'the oldest scan is removed after three newer scans', 'wpcmcp_link_scan_not_found' === code( call( 'link-scan-status', array( 'scan_id' => $first_scan['scan_id'] ) ) ) );
+check( 'the newest scan is retained', 'complete' === ( call( 'link-scan-status', array( 'scan_id' => $last_scan['scan_id'] ) )['status'] ?? '' ) );
 
 /* Elementor URL settings are read via WPCMCP_Elementor_Support, and sources are deduplicated by post. */
 wpcmcp_link_reset_fixture();

@@ -189,19 +189,18 @@ final class WPCMCP_Link_Check {
 				break;
 			}
 			$entry = $scan['queue'][ $scan['next_index'] ];
-			$host  = self::url_host( $entry['url'] );
-			if ( ! self::acquire_host_lock( $host ) ) {
-				self::store_scan( $scan );
-				self::schedule( $scan_id );
-				return;
-			}
 			try {
 				$result = self::check_url( $entry['url'] );
 			} catch ( Throwable $e ) {
 				$result = self::result( 'unknown', $entry['url'] );
-			} finally {
-				self::release_host_lock( $host );
 			}
+			if ( ! empty( $result['_deferred'] ) ) {
+				self::store_scan( $scan );
+				self::schedule( $scan_id );
+				return;
+			}
+			$pause = ! empty( $result['_pause'] );
+			unset( $result['_pause'] );
 
 			$result['url']     = $entry['url'];
 			$result['sources'] = array_values( $entry['sources'] );
@@ -213,14 +212,10 @@ final class WPCMCP_Link_Check {
 			self::store_scan( $scan );
 
 			// A timeout consumes this URL as unknown but yields immediately; the next cron event resumes at the next index.
-			if ( ! empty( $result['_pause'] ) ) {
-				unset( $scan['results'][ $key ]['_pause'] );
-				self::store_scan( $scan );
+			if ( $pause ) {
 				self::schedule( $scan_id );
 				return;
 			}
-			unset( $scan['results'][ $key ]['_pause'] );
-			self::store_scan( $scan );
 		}
 
 		if ( $scan['next_index'] >= count( $scan['queue'] ) && $scan['post_offset'] >= count( $scan['post_ids'] ) ) {
@@ -304,24 +299,32 @@ final class WPCMCP_Link_Check {
 				return self::result( 'dns' === $safety ? 'broken' : 'unknown', $current );
 			}
 
-			$args = array( 'timeout' => self::REQUEST_TIMEOUT, 'redirection' => 0, 'reject_unsafe_urls' => true );
-			$head = wp_safe_remote_head( $current, $args );
-			if ( is_wp_error( $head ) ) {
-				$timeout = self::is_timeout_error( $head );
-				return self::result( self::is_dns_error( $head ) ? 'broken' : 'unknown', $current, $timeout );
+			$host = self::url_host( $current );
+			if ( ! self::acquire_host_lock( $host ) ) {
+				return self::result( 'unknown', $current, false, true );
 			}
-			$code = (int) wp_remote_retrieve_response_code( $head );
-			if ( in_array( $code, array( 403, 405, 501 ), true ) ) {
-				$get_args = $args;
-				$get_args['limit_response_size'] = 4096;
-				$response = wp_safe_remote_get( $current, $get_args );
-				if ( is_wp_error( $response ) ) {
-					$timeout = self::is_timeout_error( $response );
-					return self::result( self::is_dns_error( $response ) ? 'broken' : 'unknown', $current, $timeout );
+			try {
+				$args = array( 'timeout' => self::REQUEST_TIMEOUT, 'redirection' => 0, 'reject_unsafe_urls' => true );
+				$head = wp_safe_remote_head( $current, $args );
+				if ( is_wp_error( $head ) ) {
+					$timeout = self::is_timeout_error( $head );
+					return self::result( self::is_dns_error( $head ) ? 'broken' : 'unknown', $current, $timeout );
 				}
-				$code = (int) wp_remote_retrieve_response_code( $response );
-			} else {
-				$response = $head;
+				$code = (int) wp_remote_retrieve_response_code( $head );
+				if ( in_array( $code, array( 403, 405, 501 ), true ) ) {
+					$get_args = $args;
+					$get_args['limit_response_size'] = 4096;
+					$response = wp_safe_remote_get( $current, $get_args );
+					if ( is_wp_error( $response ) ) {
+						$timeout = self::is_timeout_error( $response );
+						return self::result( self::is_dns_error( $response ) ? 'broken' : 'unknown', $current, $timeout );
+					}
+					$code = (int) wp_remote_retrieve_response_code( $response );
+				} else {
+					$response = $head;
+				}
+			} finally {
+				self::release_host_lock( $host );
 			}
 
 			if ( self::is_redirect_code( $code ) ) {
@@ -356,10 +359,13 @@ final class WPCMCP_Link_Check {
 		return self::result( 'unknown', $current );
 	}
 
-	private static function result( $status, $final_url, $pause = false ) {
+	private static function result( $status, $final_url, $pause = false, $deferred = false ) {
 		$result = array( 'status' => $status, 'final_url' => $final_url );
 		if ( $pause ) {
 			$result['_pause'] = true;
+		}
+		if ( $deferred ) {
+			$result['_deferred'] = true;
 		}
 		return $result;
 	}
@@ -449,6 +455,10 @@ final class WPCMCP_Link_Check {
 		if ( 16 === strlen( $packed ) && substr( $packed, 0, 10 ) === str_repeat( "\0", 10 ) && "\xff\xff" === substr( $packed, 10, 2 ) ) {
 			return self::is_public_ip( inet_ntop( substr( $packed, 12, 4 ) ) );
 		}
+		if ( 16 === strlen( $packed ) && ( "\x20\x02" === substr( $packed, 0, 2 ) || "\x20\x01\x00\x00" === substr( $packed, 0, 4 ) || "\x00\x64\xff\x9b" === substr( $packed, 0, 4 ) ) ) {
+			// 6to4, Teredo, and NAT64 can encode an otherwise private IPv4 destination.
+			return false;
+		}
 		return false !== filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
 	}
 
@@ -486,9 +496,13 @@ final class WPCMCP_Link_Check {
 				if ( in_array( $tag, array( 'A', 'AREA', 'LINK' ), true ) ) {
 					self::append_url( $out, $tags->get_attribute( 'href' ), 'html' );
 				}
-				if ( 'IMG' === $tag || 'SOURCE' === $tag ) {
+				if ( in_array( $tag, array( 'IMG', 'SOURCE', 'IMAGE' ), true ) ) {
 					self::append_url( $out, $tags->get_attribute( 'src' ), 'html' );
 					self::append_srcset( $out, $tags->get_attribute( 'srcset' ) );
+					if ( 'IMAGE' === $tag ) {
+						self::append_url( $out, $tags->get_attribute( 'href' ), 'html' );
+						self::append_url( $out, $tags->get_attribute( 'xlink:href' ), 'html' );
+					}
 				}
 				if ( 'VIDEO' === $tag ) {
 					self::append_url( $out, $tags->get_attribute( 'poster' ), 'html' );
@@ -667,7 +681,10 @@ final class WPCMCP_Link_Check {
 			return false;
 		}
 		$root_prefix = rtrim( $root, '/\\' ) . DIRECTORY_SEPARATOR;
-		return 0 === strpos( strtolower( $candidate ), strtolower( $root_prefix ) );
+		if ( '\\' === DIRECTORY_SEPARATOR ) {
+			return 0 === strpos( strtolower( $candidate ), strtolower( $root_prefix ) );
+		}
+		return 0 === strpos( $candidate, $root_prefix );
 	}
 
 	private static function url_host( $url ) {
