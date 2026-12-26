@@ -94,7 +94,7 @@ function n02_seed_item( $id, $overrides = array() ) {
 	$GLOBALS['wps']['posts'][ $id ] = $item;
 	return $item;
 }
-function n02_state( $menu_id = 1 ) { return call( 'menu-get', array( 'menu_id' => $menu_id ) ); }
+function n02_state( $menu_id = 1 ) { return WPCMCP_Menus_Read::get_menu( array( 'menu_id' => $menu_id ) ); }
 function n02_write( $ability, $input, $menu_id = 1 ) {
 	$state = n02_state( $menu_id );
 	$input['menu_id'] = $menu_id;
@@ -127,7 +127,8 @@ $w['locations'] = array( 'primary' => 0, 'footer' => 0 );
 $w['registered_locations'] = array( 'primary' => 'Primary', 'footer' => 'Footer' );
 $w['next_id'] = 100;
 $w['menu_updates'] = 0;
-load_module( 'menus-read' );
+load_foundation();
+need( 'modules/menus-read/class-wpcmcp-menus-read.php' );
 if ( is_file( WPT_PLUGIN . '/modules/menus-write/module.php' ) ) { load_module( 'menus-write' ); } else { check( 'menus-write module exists', false ); }
 manifest_check( 'menus-write' );
 
