@@ -2,12 +2,12 @@
 /** X02: PHP snippets are pre-parsed, bounded, and still pass through X01's gate. */
 $x02_phase = isset( $argv[1] ) ? (string) $argv[1] : '';
 $x02_result_path = isset( $argv[2] ) ? (string) $argv[2] : '';
-$x02_root = rtrim( sys_get_temp_dir(), '/\\' ) . DIRECTORY_SEPARATOR . 'wpcmcp-x02-' . getmypid();
+$x02_root = 'child' === $x02_phase && isset( $argv[4] ) ? (string) $argv[4] : rtrim( sys_get_temp_dir(), '/\\' ) . DIRECTORY_SEPARATOR . 'wpcmcp-x02-' . getmypid();
 if ( ! is_dir( $x02_root ) ) {
 	mkdir( $x02_root, 0700, true );
 }
 if ( ! defined( 'WPCMCP_ALLOW_CODE_EXECUTION' ) ) {
-	define( 'WPCMCP_ALLOW_CODE_EXECUTION', 'lock-constant' !== $x02_phase );
+	define( 'WPCMCP_ALLOW_CODE_EXECUTION', 'lock-constant' !== $x02_phase && 'lock-constant' !== $x02_result_path );
 }
 if ( ! defined( 'WPCMCP_CODE_LOG' ) ) {
 	define( 'WPCMCP_CODE_LOG', $x02_root . DIRECTORY_SEPARATOR . 'code-gate.log' );
@@ -23,6 +23,7 @@ if ( ! defined( 'AUTH_KEY' ) ) {
 }
 
 require_once __DIR__ . '/../lib/harness.php';
+ini_set( 'error_log', WPCMCP_CODE_LOG . '.php-error.log' );
 
 if ( ! function_exists( 'wp_get_current_user' ) ) {
 	function wp_get_current_user() {
@@ -132,6 +133,7 @@ function x02_write_backup( $age_seconds = 0 ) {
 	$GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . $id ] = array(
 		'id'                  => $id,
 		'status'              => 'verified',
+		'created_at'          => gmdate( 'c', time() - $age_seconds ),
 		'verified_at'         => gmdate( 'c', time() - $age_seconds ),
 		'manifest_sha256'     => hash( 'sha256', $raw ),
 		'tables'              => array( array( 'name' => 'wp_empty' ) ),
@@ -165,8 +167,9 @@ function x02_code_logs() {
 
 function x02_child( $mode ) {
 	$path = $GLOBALS['x02_root'] . DIRECTORY_SEPARATOR . 'child-' . $mode . '.json';
+	$child_root = $GLOBALS['x02_root'] . DIRECTORY_SEPARATOR . 'child-root-' . $mode;
 	$process = proc_open(
-		array( PHP_BINARY, realpath( __FILE__ ), 'child', $mode, $path ),
+		array( PHP_BINARY, realpath( __FILE__ ), 'child', $mode, $path, $child_root ),
 		array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ),
 		$pipes
 	);
@@ -178,6 +181,7 @@ function x02_child( $mode ) {
 	fclose( $pipes[2] );
 	$exit = proc_close( $process );
 	$data = is_file( $path ) ? json_decode( file_get_contents( $path ), true ) : null;
+	x02_remove_tree( $child_root );
 	return array( 'exit' => $exit, 'data' => $data, 'text' => $stdout . $stderr );
 }
 
@@ -190,9 +194,12 @@ function x02_remove_tree( $path ) {
 	@rmdir( $path );
 }
 
-register_shutdown_function( static function () use ( $x02_root ) { x02_remove_tree( $x02_root ); } );
+if ( 'child' !== $x02_phase ) {
+	register_shutdown_function( static function () use ( $x02_root ) { x02_remove_tree( $x02_root ); } );
+}
 x02_set_user();
-load_module( 'code-gate' );
+need( 'modules/code-gate/class-wpcmcp-code-gate.php' );
+WPCMCP_Code_Gate::boot();
 need( 'modules/backup/class-wpcmcp-backup.php' );
 load_module( 'code-php' );
 manifest_check( 'code-php' );
@@ -265,10 +272,40 @@ $result = x02_direct_call( x02_input( $code ) );
 check( 'X01 expired admin window is enforced through code-run-php', 'wpcmcp_code_lock_closed' === code( $result ) && 'admin_window' === err( $result, 'lock' ), $result );
 x02_open_window();
 
+x02_set_user( 7, array( 'administrator' ), array( 'manage_options', 'wpcmcp_execute_code' ), array( 'manage_options' ) );
+$role_grant = x02_direct_call( x02_input( $code ) );
+check( 'X01 capability granted by the administrator role does not open the PHP gate', 'wpcmcp_code_lock_closed' === code( $role_grant ) && 'administrator_capability' === err( $role_grant, 'lock' ), $role_grant );
+x02_set_user();
+x02_open_window();
+$GLOBALS['wps']['x02_users'][8] = array( 'roles' => array( 'administrator' ), 'caps' => array( 'manage_options', 'wpcmcp_execute_code' ), 'direct' => array( 'manage_options', 'wpcmcp_execute_code' ), 'password' => 'x02-correct-password', 'login' => 'x02-user-8' );
+$two_holders = x02_direct_call( x02_input( $code ) );
+unset( $GLOBALS['wps']['x02_users'][8] );
+check( 'X01 refuses PHP when another administrator holds the execution capability', 'wpcmcp_code_lock_closed' === code( $two_holders ) && 'administrator_capability' === err( $two_holders, 'lock' ), $two_holders );
+
 $dry = x02_direct_call( x02_input( 'exec("not run"); return 8;', array( 'dry_run' => true ) ) );
 check( 'dry run returns hash, syntax status, and risky calls without execution', is_array( $dry ) && true === $dry['dry_run'] && hash( 'sha256', 'exec("not run"); return 8;' ) === $dry['expected_code_sha256'] && true === $dry['syntax_valid'] && in_array( 'exec', $dry['risky_calls'], true ), $dry );
+$GLOBALS['x02_dry_side_effect'] = 0;
+foreach ( array( true, 1, '1' ) as $dry_value ) {
+	$dry_form = x02_direct_call( x02_input( '$GLOBALS["x02_dry_side_effect"]++; return 1;', array( 'dry_run' => $dry_value ) ) );
+	check( 'X01 dry_run form ' . json_encode( $dry_value ) . ' does not execute PHP', is_array( $dry_form ) && true === $dry_form['dry_run'] && 0 === $GLOBALS['x02_dry_side_effect'], $dry_form );
+}
 $bad_hash = x02_direct_call( x02_input( $code, array( 'expected_code_sha256' => hash( 'sha256', 'other code' ) ) ) );
 check( 'X01 per-call code hash is enforced through code-run-php', 'wpcmcp_code_lock_closed' === code( $bad_hash ) && 'per_call_confirmation' === err( $bad_hash, 'lock' ), $bad_hash );
+$unconfirmed = x02_direct_call( array( 'code' => $code, 'expected_code_sha256' => hash( 'sha256', $code ) ) );
+check( 'X01 requires confirm=true through code-run-php', 'wpcmcp_code_lock_closed' === code( $unconfirmed ) && 'per_call_confirmation' === err( $unconfirmed, 'lock' ), $unconfirmed );
+
+x02_set_user();
+x02_open_window();
+x02_write_backup();
+$GLOBALS['wps']['x02_multisite'] = true;
+$GLOBALS['wps']['x02_super_admins'][7] = false;
+$multisite_denied = x02_direct_call( x02_input( $code ) );
+check( 'X01 blocks a non-super-administrator on multisite through code-run-php', 'wpcmcp_code_lock_closed' === code( $multisite_denied ) && 'administrator_capability' === err( $multisite_denied, 'lock' ), $multisite_denied );
+$GLOBALS['wps']['x02_super_admins'][7] = true;
+$multisite_allowed = x02_direct_call( x02_input( 'return "multisite";' ) );
+check( 'X01 allows a super-administrator on multisite through code-run-php', is_array( $multisite_allowed ) && 'multisite' === $multisite_allowed['return_value'], $multisite_allowed );
+$GLOBALS['wps']['x02_multisite'] = false;
+unset( $GLOBALS['wps']['x02_super_admins'][7] );
 
 $GLOBALS['wps']['options']['wpcmcp_backup_index'] = array();
 $no_backup = x02_direct_call( x02_input( $code ) );
@@ -297,10 +334,12 @@ check( 'PHP return value and captured output are separate', is_array( $result ) 
 $logs = x02_code_logs();
 check( 'successful run has started and finished gate audit entries', count( $logs ) >= 2 && 'started' === $logs[ count( $logs ) - 2 ]['event'] && 'finished' === $logs[ count( $logs ) - 1 ]['event'], $logs );
 
-$syntax = 'if (';
+$GLOBALS['x02_syntax_side_effect'] = 0;
+$syntax = '$GLOBALS["x02_syntax_side_effect"]++; if (';
 $before_logs = count( x02_code_logs() );
 $syntax_result = call( 'code-run-php', x02_input( $syntax ) );
-check( 'syntax error is rejected before the X01 gate starts execution', 'wpcmcp_php_syntax_error' === code( $syntax_result ) && $before_logs === count( x02_code_logs() ), $syntax_result );
+$syntax_logs = x02_code_logs();
+check( 'syntax error is rejected by a non-executing X01 runner callback', 'wpcmcp_php_syntax_error' === code( $syntax_result ) && 0 === $GLOBALS['x02_syntax_side_effect'] && ( $before_logs + 2 ) === count( $syntax_logs ) && 'started' === $syntax_logs[ count( $syntax_logs ) - 2 ]['event'] && 'finished' === $syntax_logs[ count( $syntax_logs ) - 1 ]['event'], $syntax_result );
 $syntax_dry = call( 'code-run-php', x02_input( $syntax, array( 'dry_run' => true ) ) );
 check( 'syntax error is reported by dry run', is_array( $syntax_dry ) && false === $syntax_dry['syntax_valid'] && false !== strpos( $syntax_dry['syntax_error'], 'line' ), $syntax_dry );
 
@@ -309,20 +348,20 @@ check( 'Throwable is caught and becomes a finished failed run', is_array( $excep
 check( 'exception message does not reach the client', false === strpos( json_encode( $exception ), 'private detail' ), $exception );
 
 $large = call( 'code-run-php', x02_input( 'echo str_repeat("x", 70000);' ) );
-check( 'output above 64 KB is bounded and says it was truncated', is_array( $large ) && strlen( $large['output'] ) <= 65536 && false !== strpos( $large['output'], '[output truncated]' ), is_array( $large ) ? array( strlen( $large['output'] ), substr( $large['output'], -24 ) ) : $large );
+check( 'output above 64 KB is bounded and says it was truncated', is_array( $large ) && strlen( $large['output'] ) <= 65536 && true === $large['output_truncated'] && false !== strpos( $large['output'], '[output truncated]' ), is_array( $large ) ? array( strlen( $large['output'] ), $large['output_truncated'] ?? null, substr( $large['output'], -24 ) ) : $large );
 $secret = call( 'code-run-php', x02_input( 'echo DB_PASSWORD;' ) );
 check( 'printed DB_PASSWORD is masked before it reaches the result', is_array( $secret ) && false === strpos( $secret['output'], DB_PASSWORD ) && false !== strpos( $secret['output'], '[REDACTED]' ), $secret );
 
 $exit = x02_child( 'exit' );
 $exit_audits = is_array( $exit['data'] ) && isset( $exit['data']['audits'] ) ? $exit['data']['audits'] : array();
 $exit_statuses = array_column( $exit_audits, 'status' );
-check( 'exit leaves a finished audit entry and clears the active marker', in_array( 'finished', $exit_statuses, true ) && null === ( $exit['data']['active'] ?? 'missing' ), $exit );
+check( 'exit leaves a finished audit entry and clears the active marker', in_array( 'finished', $exit_statuses, true ) && is_array( $exit['data'] ) && array_key_exists( 'active', $exit['data'] ) && null === $exit['data']['active'], array( 'exit' => $exit['exit'], 'statuses' => $exit_statuses, 'active' => $exit['data']['active'] ?? 'missing', 'last' => $exit_audits ? end( $exit_audits ) : null, 'text' => $exit['text'] ) );
 $fatal = x02_child( 'fatal' );
 $fatal_statuses = is_array( $fatal['data'] ) && isset( $fatal['data']['audits'] ) ? array_column( $fatal['data']['audits'], 'status' ) : array();
-check( 'fatal error is recorded by the shutdown handler', in_array( 'failed', $fatal_statuses, true ) && null === ( $fatal['data']['active'] ?? 'missing' ), $fatal );
+check( 'fatal error is recorded by the shutdown handler', in_array( 'failed', $fatal_statuses, true ) && is_array( $fatal['data'] ) && array_key_exists( 'active', $fatal['data'] ) && null === $fatal['data']['active'], array( 'exit' => $fatal['exit'], 'statuses' => $fatal_statuses, 'active' => $fatal['data']['active'] ?? 'missing', 'last_error' => isset( $fatal['data']['audits'] ) ? end( $fatal['data']['audits'] )['error'] : null, 'text' => $fatal['text'] ) );
 $loop = x02_child( 'loop' );
 $loop_statuses = is_array( $loop['data'] ) && isset( $loop['data']['audits'] ) ? array_column( $loop['data']['audits'], 'status' ) : array();
-check( 'time limit stops an endless loop and the shutdown handler records it', in_array( 'failed', $loop_statuses, true ) && null === ( $loop['data']['active'] ?? 'missing' ), $loop );
+check( 'time limit stops an endless loop and the shutdown handler records it', in_array( 'failed', $loop_statuses, true ) && is_array( $loop['data'] ) && array_key_exists( 'active', $loop['data'] ) && null === $loop['data']['active'], array( 'exit' => $loop['exit'], 'statuses' => $loop_statuses, 'active' => $loop['data']['active'] ?? 'missing', 'last_error' => isset( $loop['data']['audits'] ) ? end( $loop['data']['audits'] )['error'] : null, 'text' => $loop['text'] ) );
 
 check( 'service role is not granted code execution by module registration', ! in_array( 'wpcmcp_execute_code', WPCMCP_Module_Registry::service_caps(), true ) );
 finish();
