@@ -8,12 +8,13 @@ Both are `read` mode and need `edit_posts`. They also need `edit_post` on the it
 
 | Ability | Input | Output |
 |---|---|---|
-| `grenada-wp-control/revision-list` | `post_id` (required) | `post_id`, `revisions_enabled`, `items`: `id`, `date_gmt`, `author_id`, `title`, `autosave`, `elementor_data` |
+| `grenada-wp-control/revision-list` | `post_id` (required); `page` (default 1); `per_page` (default 20, at most 100) | `post_id`, `revisions_enabled`, `items`: `id`, `date_gmt`, `author_id`, `title`, `autosave`, `elementor_data`; `total`, `page`, `per_page` |
 | `grenada-wp-control/revision-diff` | `post_id` (required); `from_revision_id` (required); `to_revision_id` (optional; leave it out to compare with the current version) | `post_id`, `from_revision_id`, `from_autosave`, `to_revision_id` (null for the current version), `to_autosave`, `fields`: `name`, `changed`, `lines`, `truncated`, `total_lines` |
 
 ## Which revisions appear
 
 - **Order and content.** The list comes from WordPress's `wp_get_post_revisions()`. It is newest first, by date and then ID. Autosaves are in it, as WordPress stores them as revisions, and each one has `autosave: true`. WordPress decides this with `wp_is_post_autosave()`: the revision's name holds the item's ID followed by `-autosave`, for example `1-autosave-v1`.
+- **Paging.** WordPress keeps every revision unless the site limits them, and each can hold a full copy of the Elementor data. Only the IDs are read for the whole item, and only the revisions of the requested page are loaded.
 - **Revisions off.** When `wp_revisions_enabled()` is false for the item's type, `revisions_enabled` is false and `items` is empty. A diff that names a revision of such an item is refused, so a revision left in the database cannot be read this way.
 - **Items.** An item is served when `WPCMCP_Content_Read::allowed()` says so (the same types as `content-get`). Its revisions are checked with `edit_post` on the item.
 
@@ -48,7 +49,7 @@ These were found while reading the pages listed in `docs/tasks/V01.md`.
 
 ## Tests
 
-- `bash tests/acceptance/run.sh V01`: 37 checks, on the in-memory WordPress stubs. The stubs have no revision functions, so the test defines `wp_get_post_revisions()`, `wp_revisions_enabled()`, `wp_is_post_autosave()` and `post_type_supports()`, following core for the cases used.
+- `bash tests/acceptance/run.sh V01`: 42 checks, on the in-memory WordPress stubs. The stubs have no revision functions, so the test defines `wp_get_post_revisions()`, `wp_revisions_enabled()`, `wp_is_post_autosave()` and `post_type_supports()`, following core for the cases used.
 - `bash tests/verify.sh`: `F02-manifest-test.php` checks that the two ability names match `tests/manifest/revisions-read.txt`.
 
 These tests show the logic. They do not show behaviour on a real WordPress site, and this module has not been run on one.

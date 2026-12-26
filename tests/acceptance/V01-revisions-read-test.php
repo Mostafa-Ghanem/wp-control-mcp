@@ -15,7 +15,8 @@ function wp_get_post_revisions( $post = 0, $args = null ) {
 	$out = array();
 	foreach ( $GLOBALS['wps']['posts'] as $p ) { if ( 'revision' === $p->post_type && (int) $p->post_parent === (int) $post->ID ) { $out[] = clone $p; } }
 	usort( $out, static function ( $a, $b ) { return strcmp( $b->post_date_gmt, $a->post_date_gmt ) ?: $b->ID - $a->ID; } );
-	return $out;
+	$GLOBALS['wps']['revision_query'] = (array) $args;
+	return isset( $args['fields'] ) && 'ids' === $args['fields'] ? array_column( $out, 'ID' ) : $out;
 }
 function v01_revision( $id, $parent, $date, $title, $content, $extra = array() ) {
 	wps_post( $id, $extra + array( 'post_type' => 'revision', 'post_status' => 'inherit', 'post_parent' => $parent, 'post_title' => $title, 'post_excerpt' => 'Short', 'post_content' => $content, 'post_name' => $parent . '-revision-v1', 'post_date_gmt' => $date, 'post_author' => 7 ) );
@@ -62,6 +63,12 @@ check( 'list: newest first, autosaves included', array( 13, 12, 11 ) === array_c
 check( 'list: the autosave is labelled, saved revisions are not', array( true, false, false ) === array_column( v01_items( $r ), 'autosave' ), $r );
 check( 'list: only the revision with its own Elementor data says so', array( false, false, true ) === array_column( v01_items( $r ), 'elementor_data' ), $r );
 check( 'list: revisions are on for this post', true === ( $r['revisions_enabled'] ?? null ), $r );
+check( 'list: total and paging defaults', 3 === ( $r['total'] ?? 0 ) && 1 === ( $r['page'] ?? 0 ) && 20 === ( $r['per_page'] ?? 0 ), $r );
+check( 'list: only IDs are queried, so the content and Elementor data of every revision are not loaded', 'ids' === ( $w['revision_query']['fields'] ?? '' ), $w['revision_query'] );
+$p2 = call( 'revision-list', array( 'post_id' => 1, 'per_page' => 2, 'page' => 2 ) );
+check( 'list: the second page', array( 11 ) === array_column( v01_items( $p2 ), 'id' ) && 3 === ( $p2['total'] ?? 0 ), $p2 );
+check( 'list: a page past the end is empty', array() === ( call( 'revision-list', array( 'post_id' => 1, 'page' => 9 ) )['items'] ?? null ) );
+check( 'list: per_page is at most 100', 'ability_invalid_input' === code( call( 'revision-list', array( 'post_id' => 1, 'per_page' => 101 ) ) ) );
 $item = v01_items( $r )[0] ?? array(); ksort( $item );
 check( 'list: item fields', array( 'author_id', 'autosave', 'date_gmt', 'elementor_data', 'id', 'title' ) === array_keys( $item ), $item );
 

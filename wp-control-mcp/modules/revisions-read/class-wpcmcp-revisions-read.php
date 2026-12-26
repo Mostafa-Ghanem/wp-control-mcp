@@ -4,6 +4,8 @@ defined( 'ABSPATH' ) || exit;
 
 /* Lists the revisions of one item and compares two of them, or one with the current version. Read only. */
 final class WPCMCP_Revisions_Read {
+	const DEFAULT_PER_PAGE = 20;
+	const MAX_PER_PAGE     = 100;
 	/* Lines returned for each compared field. A longer diff is cut, and truncated says so. */
 	const MAX_DIFF_LINES = 200;
 	/* Unchanged lines shown before and after each change. */
@@ -19,14 +21,16 @@ final class WPCMCP_Revisions_Read {
 			array(
 				'name'          => 'revision-list',
 				'label'         => 'List Revisions',
-				'description'   => 'Lists the saved revisions of one item, newest first: ID, date, author, title, whether it is an autosave, and whether it holds its own Elementor data. Autosaves are listed too, and labelled autosave: true. revisions_enabled is false when this content type keeps no revisions, and then the list is empty. Call revision-diff to compare two of them.',
+				'description'   => 'Lists the saved revisions of one item, newest first, 20 per page (at most 100): ID, date, author, title, whether it is an autosave, and whether it holds its own Elementor data. Autosaves are listed too, and labelled autosave: true. revisions_enabled is false when this content type keeps no revisions, and then the list is empty. Call revision-diff to compare two of them.',
 				'mode'          => 'read',
 				'capability'    => 'edit_posts',
 				'callback'      => array( __CLASS__, 'list_revisions' ),
 				'input_schema'  => array(
 					'type'                 => 'object',
 					'properties'           => array(
-						'post_id' => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'An item ID from content-list.' ),
+						'post_id'  => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'An item ID from content-list.' ),
+						'page'     => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'Default 1.' ),
+						'per_page' => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => self::MAX_PER_PAGE, 'description' => 'Default 20, at most 100.' ),
 					),
 					'required'             => array( 'post_id' ),
 					'additionalProperties' => false,
@@ -37,8 +41,11 @@ final class WPCMCP_Revisions_Read {
 						'post_id'           => array( 'type' => 'integer' ),
 						'revisions_enabled' => array( 'type' => 'boolean' ),
 						'items'             => array( 'type' => 'array', 'items' => self::revision_schema() ),
+						'total'             => array( 'type' => 'integer' ),
+						'page'              => array( 'type' => 'integer' ),
+						'per_page'          => array( 'type' => 'integer' ),
 					),
-					'required'             => array( 'post_id', 'revisions_enabled', 'items' ),
+					'required'             => array( 'post_id', 'revisions_enabled', 'items', 'total', 'page', 'per_page' ),
 					'additionalProperties' => false,
 				),
 				'keywords'      => array( 'revisions', 'history', 'versions', 'autosave', 'undo' ),
@@ -82,14 +89,20 @@ final class WPCMCP_Revisions_Read {
 
 	/* revision-list: the revisions of one item, newest first. Nothing is listed while revisions are off for its type. */
 	public static function list_revisions( $input = array() ) {
-		$post = self::item( is_array( $input ) ? $input : array() );
+		$input = is_array( $input ) ? $input : array();
+		$post  = self::item( $input );
 		if ( is_wp_error( $post ) ) {
 			return $post;
 		}
-		$enabled = (bool) wp_revisions_enabled( $post );
-		$items   = array();
-		if ( $enabled ) {
-			foreach ( wp_get_post_revisions( $post->ID ) as $revision ) {
+		$per_page = isset( $input['per_page'] ) ? max( 1, min( self::MAX_PER_PAGE, absint( $input['per_page'] ) ) ) : self::DEFAULT_PER_PAGE;
+		$page     = isset( $input['page'] ) ? max( 1, absint( $input['page'] ) ) : 1;
+		$enabled  = (bool) wp_revisions_enabled( $post );
+		// IDs only: WordPress keeps every revision by default, and loading them all with their Elementor data can use up the memory.
+		$ids   = $enabled ? array_values( (array) wp_get_post_revisions( $post->ID, array( 'fields' => 'ids' ) ) ) : array();
+		$items = array();
+		foreach ( array_slice( $ids, ( $page - 1 ) * $per_page, $per_page ) as $id ) {
+			$revision = get_post( (int) $id );
+			if ( $revision ) {
 				$items[] = self::summary( $revision );
 			}
 		}
@@ -97,6 +110,9 @@ final class WPCMCP_Revisions_Read {
 			'post_id'           => (int) $post->ID,
 			'revisions_enabled' => $enabled,
 			'items'             => $items,
+			'total'             => count( $ids ),
+			'page'              => $page,
+			'per_page'          => $per_page,
 		);
 	}
 
