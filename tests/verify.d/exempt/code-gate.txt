@@ -1,0 +1,1 @@
+wp-control-mcp/modules/code-gate/class-wpcmcp-code-gate.php Writes the required private full-code audit entries and appends the out-of-web-root log.
