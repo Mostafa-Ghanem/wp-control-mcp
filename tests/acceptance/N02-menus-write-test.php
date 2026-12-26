@@ -161,7 +161,7 @@ foreach ( array( 'javascript:alert(1)', 'data:text/html,hello' ) as $unsafe_url 
 
 $reorder_menu = wp_create_nav_menu( 'N02 Reorder Fixture' );
 $w['menu_items'][ $reorder_menu ] = array();
-for ( $i = 1; $i <= 5; $i++ ) { $w['menu_items'][ $reorder_menu ][] = n02_seed_item( 200 + $i, array( 'title' => "Reorder $i", 'menu_order' => $i ) ); }
+for ( $i = 1; $i <= 5; $i++ ) { $w['menu_items'][ $reorder_menu ][] = n02_seed_item( 200 + $i, array( 'title' => "Reorder $i", 'menu_order' => $i, 'post_status' => 1 === $i ? 'draft' : 'publish' ) ); }
 $baseline = n02_state( $reorder_menu );
 $ids = array_column( $baseline['items'], 'id' );
 $good_reorder = array(); foreach ( array_reverse( $ids ) as $i => $id ) { $good_reorder[] = array( 'id' => $id, 'parent_id' => 0, 'position' => $i + 1 ); }
@@ -179,7 +179,7 @@ foreach ( $invalid_lists as $label => $list ) {
 $original_order = array_column( $baseline['items'], 'id' );
 $w['fail_menu_update_at'] = $w['menu_updates'] + 3;
 $r = n02_write( 'menu-reorder', array( 'items' => $good_reorder ), $reorder_menu );
-check( 'third of five reorder updates failing restores the original order', is_wp_error( $r ) && true === err( $r, 'rolled_back' ) && $original_order === n02_order( $reorder_menu ), $r );
+check( 'third of five reorder updates failing restores order and item status', is_wp_error( $r ) && true === err( $r, 'rolled_back' ) && $original_order === n02_order( $reorder_menu ) && 'draft' === get_post_status( 201 ), $r );
 
 $delete_before = n02_state( 1 );
 $deleted_id = 12;
