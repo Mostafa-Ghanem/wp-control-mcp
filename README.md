@@ -43,3 +43,10 @@ Lifecycle: `plugin-list`, `plugin-get-info`, `plugin-create-managed`, `plugin-ru
 Managed code: `plugin-update-managed-file`, `theme-create-child-theme`, `theme-get-managed-file`, `theme-update-managed-file`, `theme-check-template-errors`.
 
 Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file and theme `style.css`/`theme.json`; plugin must be inactive before its source changes; every write requires `expected_sha256`, `confirm=true`, passes a preflight (PHP tokenizer / JSON), checkpoints the old source, writes atomically, re-reads and verifies the hash, rolls back on failure, and audits hashes only. Nothing auto-activates and no arbitrary PHP/shell/SQL/path writer exists. All extension tools require the custom `wpcmcp_manage_extensions` capability.
+
+## Phase 7 — Redirects (Redirection plugin)
+
+- `grenada-wp-control/redirect-list` — read-only paged listing via Redirection's internal REST API (`/redirection/v1/redirect`), returning `items`, `total`, `page`, `per_page`, and a SHA-256 `state_hash`.
+- `grenada-wp-control/redirect-create` — creates a redirect rule with `confirm=true` (or `dry_run=true`), optional `expected_state_hash` concurrency guard, duplicate and loop/cycle prevention, private checkpoint (`wpcmcp_redir_cp`), post-create verification, and audit log entry.
+
+Requires `manage_options` and an active Redirection plugin. Redirection's REST API is documented as unstable and redirect items do not expose `modified_gmt`, so `state_hash` / `expected_state_hash` is used instead.
