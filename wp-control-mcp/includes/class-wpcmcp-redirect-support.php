@@ -7,6 +7,7 @@ final class WPCMCP_Redirect_Support {
 	const REST_ROUTE           = '/redirection/v1/redirect';
 	const DELETE_ROUTE         = '/redirection/v1/bulk/redirect/delete';
 	const MIN_PER_PAGE         = 5;
+	const ANY                  = "\x01"; // Stands for text only known at request time; rejected in input.
 	const MAX_SCAN_PAGES       = 25;
 	const SCAN_PER_PAGE        = 200;
 	const MAX_GRAPH_HOPS       = 100;
@@ -244,7 +245,8 @@ final class WPCMCP_Redirect_Support {
 			if ( ! is_array( $item ) ) {
 				continue;
 			}
-			$clean        = self::normalize_item( $item );
+			$clean = self::normalize_item( $item );
+			$rule  = self::to_rule( $item );
 			$normalized[] = array(
 				'id'          => $clean['id'],
 				'url'         => $clean['url'],
@@ -253,6 +255,14 @@ final class WPCMCP_Redirect_Support {
 				'action_code' => $clean['action_code'],
 				'group_id'    => $clean['group_id'],
 				'regex'       => $clean['regex'],
+				'trailing'    => $rule['trailing'],
+				'case'        => $rule['case'],
+				'query'       => $rule['query'],
+				'match_type'  => $clean['match_type'],
+				'action_type' => $clean['action_type'],
+				'position'    => $clean['position'],
+				// Conditional match types keep their targets and conditions here.
+				'action_data' => isset( $item['action_data'] ) ? $item['action_data'] : null,
 			);
 		}
 		usort(
@@ -427,8 +437,21 @@ final class WPCMCP_Redirect_Support {
 			'regex'    => $item['regex'],
 			'trailing' => isset( $source['flag_trailing'] ) ? (bool) $source['flag_trailing'] : true,
 			'case'     => ! empty( $source['flag_case'] ),
-			'query'    => isset( $source['flag_query'] ) ? (string) $source['flag_query'] : 'exact',
+			// Redirection always matches regex rules exactly.
+			'query'    => isset( $source['flag_query'] ) && ! $item['regex'] ? (string) $source['flag_query'] : 'exact',
 		);
+	}
+
+	/** Apply the rule's "ignore" flags to one side of a comparison. */
+	private static function fold( $local, $rule ) {
+		if ( $rule['trailing'] && '/' !== $local['path'] ) {
+			$local['path'] = preg_replace( '@/$@', '', $local['path'] );
+		}
+		if ( $rule['case'] ) {
+			$local['path']  = self::lower( $local['path'] );
+			$local['query'] = self::lower( $local['query'] );
+		}
+		return $local;
 	}
 
 	/**
@@ -443,16 +466,8 @@ final class WPCMCP_Redirect_Support {
 		if ( null === $source ) {
 			return false;
 		}
-		foreach ( array( &$source, &$local ) as &$side ) {
-			if ( $rule['trailing'] && '/' !== $side['path'] ) {
-				$side['path'] = preg_replace( '@/$@', '', $side['path'] );
-			}
-			if ( $rule['case'] ) {
-				$side['path']  = self::lower( $side['path'] );
-				$side['query'] = self::lower( $side['query'] );
-			}
-		}
-		unset( $side );
+		$source = self::fold( $source, $rule );
+		$local  = self::fold( $local, $rule );
 		if ( $source['path'] !== $local['path'] ) {
 			return false;
 		}
@@ -502,73 +517,356 @@ final class WPCMCP_Redirect_Support {
 
 	/**
 	 * Follow the proposed target through every enabled rule, the proposed one included.
-	 * Returns the chain of URLs when it never ends, or null when it is safe.
+	 *
+	 * A URL is followed exactly while it is fully known. Captured text and passed-through query
+	 * parameters are only known at request time, so those URLs are tracked as "could be anything"
+	 * and a way back to the proposed rule is refused unless it can be ruled out.
+	 *
+	 * Returns the chain of URLs that may never end, or null when it is safe.
 	 */
 	public static function find_loop( $source_url, $target_url, $is_regex, $flag_trailing, $flag_case, $flag_query, $existing_items ) {
-		$rules = array(
-			array( 'url' => $source_url, 'targets' => array( $target_url ), 'regex' => $is_regex, 'trailing' => $flag_trailing, 'case' => $flag_case, 'query' => $flag_query ),
-		);
+		$proposed = array( 'url' => $source_url, 'targets' => array( $target_url ), 'regex' => $is_regex, 'trailing' => $flag_trailing, 'case' => $flag_case, 'query' => $is_regex ? 'exact' : $flag_query );
+		$rules    = array( $proposed );
 		foreach ( $existing_items as $raw ) {
 			$rule = is_array( $raw ) ? self::to_rule( $raw ) : array( 'targets' => array() );
 			if ( $rule['targets'] ) {
 				$rules[] = $rule;
 			}
 		}
-
-		// Captures are unknown until a request arrives, so try a word and a number.
-		$starts = array( $target_url );
-		if ( $is_regex && preg_match( '/\$\{?\d|\\\\\d/', $target_url ) ) {
-			$starts = array();
-			foreach ( array( 'sample', '1' ) as $sample ) {
-				$starts[] = preg_replace( '/\$\{\d+\}|\$\d{1,2}|\\\\\d{1,2}/', $sample, $target_url );
+		$index = array( 'regex' => array(), 'plain' => array() );
+		foreach ( $rules as $rule ) {
+			$local = $rule['regex'] ? null : self::split_local( $rule['url'] );
+			if ( $rule['regex'] ) {
+				$index['regex'][] = $rule;
+			} elseif ( null !== $local ) {
+				$index['plain'][ self::path_key( $local['path'] ) ][] = $rule;
 			}
 		}
 
+		$request = $is_regex ? array( 'path' => '/' . self::ANY, 'query' => '' ) : self::split_local( $source_url );
+		if ( null === $request ) {
+			return null;
+		}
+		$request['open'] = ! $is_regex && 'pass' === $flag_query;
+
+		$queue = array();
+		foreach ( self::outputs( $proposed, $request ) as $node ) {
+			$queue[] = array( $node, array( $source_url, self::describe_node( $node ) ), true );
+		}
 		$safe = array();
-		foreach ( $starts as $start ) {
-			$chain = self::follow( $start, $rules, array(), $safe );
-			if ( null !== $chain ) {
-				array_unshift( $chain, $source_url );
+		$seen = array();
+		while ( $queue ) {
+			list( $node, $chain, $direct ) = array_shift( $queue );
+			if ( ! self::is_unknown( $node ) ) {
+				$loop = self::follow( $node, $index, array(), $safe );
+				if ( null !== $loop ) {
+					return array_merge( array_slice( $chain, 0, -1 ), $loop );
+				}
+				continue;
+			}
+			$key = self::describe_node( $node ) . ( $direct ? ' direct' : '' );
+			if ( isset( $seen[ $key ] ) ) {
+				continue;
+			}
+			$seen[ $key ] = true;
+
+			// A rule that only feeds itself and shortens the URL every time must end.
+			if ( self::could_match( $proposed, $node ) && ! ( $direct && $is_regex && self::always_shortens( $source_url, $target_url ) ) ) {
+				$chain[] = $source_url;
 				return $chain;
+			}
+			foreach ( array_slice( $rules, 1 ) as $rule ) {
+				if ( ! self::could_match( $rule, $node ) ) {
+					continue;
+				}
+				foreach ( self::outputs( $rule, $node ) as $next ) {
+					$queue[] = array( $next, array_merge( $chain, array( self::describe_node( $next ) ) ), false );
+				}
 			}
 		}
 		return null;
 	}
 
-	private static function follow( $url, $rules, $path, &$safe ) {
-		$local = self::split_local( $url );
-		if ( null === $local ) {
+	/** Exact walk from a fully known URL. */
+	private static function follow( $node, $index, $path, &$safe ) {
+		$name = self::local_string( $node );
+		if ( isset( $safe[ $name ] ) ) {
 			return null;
 		}
-		$node = self::local_string( $local );
-		if ( isset( $safe[ $node ] ) ) {
-			return null;
-		}
-		$looped        = isset( $path[ $node ] ) || count( $path ) >= self::MAX_GRAPH_HOPS;
-		$path[ $node ] = true;
+		$looped        = isset( $path[ $name ] ) || count( $path ) >= self::MAX_GRAPH_HOPS;
+		$path[ $name ] = true;
 		if ( $looped ) {
-			return array_merge( array_map( 'strval', array_keys( $path ) ), array( $node ) );
+			return array_merge( array_map( 'strval', array_keys( $path ) ), array( $name ) );
 		}
 
+		$key   = self::path_key( $node['path'] );
+		$rules = array_merge( isset( $index['plain'][ $key ] ) ? $index['plain'][ $key ] : array(), $index['regex'] );
 		foreach ( $rules as $rule ) {
-			if ( ! self::rule_matches( $rule, $local ) ) {
+			if ( ! self::rule_matches( $rule, $node ) ) {
 				continue;
 			}
-			foreach ( $rule['targets'] as $target ) {
-				$next  = $rule['regex'] ? (string) @preg_replace( self::regex( $rule['url'], $rule['case'] ), $target, $node ) : $target;
-				$chain = self::follow( $next, $rules, $path, $safe );
+			foreach ( self::outputs( $rule, $node ) as $next ) {
+				$chain = self::follow( $next, $index, $path, $safe );
 				if ( null !== $chain ) {
 					return $chain;
 				}
 			}
 		}
-		$safe[ $node ] = true;
+		$safe[ $name ] = true;
 		return null;
+	}
+
+	/** Broadest form of a path, so every rule that could match it shares the key. */
+	private static function path_key( $path ) {
+		return self::lower( '/' === $path ? $path : preg_replace( '@/$@', '', $path ) );
+	}
+
+	private static function has_any( $value ) {
+		return false !== strpos( $value, self::ANY );
+	}
+
+	private static function is_unknown( $node ) {
+		return $node['open'] || self::has_any( self::local_string( $node ) );
+	}
+
+	private static function describe_node( $node ) {
+		return str_replace( self::ANY, '*', self::local_string( $node ) ) . ( $node['open'] ? ' (+ query)' : '' );
+	}
+
+	/** Local URLs this rule can send the given URL to. External targets are dropped. */
+	private static function outputs( $rule, $node ) {
+		$unknown = self::is_unknown( $node );
+		$nodes   = array();
+		foreach ( $rule['targets'] as $target ) {
+			if ( $rule['regex'] && ! $unknown ) {
+				$target = (string) @preg_replace( self::regex( $rule['url'], $rule['case'] ), $target, self::local_string( $node ) );
+			} elseif ( $rule['regex'] ) {
+				$shape  = self::regex_shape( $rule['url'] );
+				$target = preg_replace( '/\$\{\d+\}|\$\d{1,2}|\\\\\d{1,2}/', self::ANY, $target );
+				// Text around a partial match is kept, exactly like preg_replace().
+				$target = ( $shape['anchored'] || '/' !== substr( $target, 0, 1 ) ? '' : self::ANY ) . $target . ( $shape['closed'] ? '' : self::ANY );
+			}
+
+			// A captured host could turn out to be this site.
+			$next = preg_match( '@^https?://[^/?#]*' . self::ANY . '@i', $target ) ? array( 'path' => '/' . self::ANY, 'query' => '' ) : self::split_local( $target );
+			if ( null === $next ) {
+				continue;
+			}
+			$next['open'] = false;
+			if ( 'pass' === $rule['query'] ) {
+				if ( self::has_any( self::local_string( $node ) ) ) {
+					$next['open'] = true;
+				} else {
+					// Parameters already in the target win over the visitor's.
+					parse_str( $next['query'], $fixed );
+					parse_str( $node['query'], $passed );
+					$extra         = http_build_query( array_diff_key( $passed, $fixed ) );
+					$next['query'] = implode( '&', array_filter( array( $next['query'], $extra ), 'strlen' ) );
+					$next['open']  = $node['open'];
+				}
+			}
+			$nodes[] = $next;
+		}
+		return $nodes;
+	}
+
+	/** Can this rule fire for some value of the unknown parts? Errs towards yes. */
+	private static function could_match( $rule, $node ) {
+		if ( $rule['regex'] ) {
+			$shape = self::regex_shape( $rule['url'] );
+			if ( ! $shape['anchored'] ) {
+				return true;
+			}
+			$text = self::local_string( $node );
+			if ( self::has_any( $text ) ) {
+				$text = strstr( $text, self::ANY, true );
+			} elseif ( self::rule_matches( $rule, $node ) ) {
+				return true;
+			} else {
+				$text .= '' === $node['query'] ? '?' : '&';
+			}
+			$prefix = $shape['prefix'];
+			if ( $rule['case'] ) {
+				$text   = self::lower( $text );
+				$prefix = self::lower( $prefix );
+			}
+			$length = min( strlen( $text ), strlen( $prefix ) );
+			return substr( $text, 0, $length ) === substr( $prefix, 0, $length );
+		}
+
+		$source = self::split_local( $rule['url'] );
+		if ( null === $source ) {
+			return false;
+		}
+		$source = self::fold( $source, $rule );
+		$local  = self::fold( $node, $rule );
+		if ( self::has_any( $local['path'] ) ) {
+			$known = strstr( $local['path'], self::ANY, true );
+			return 0 === strpos( $source['path'] . ( $rule['trailing'] ? '/' : '' ), $known );
+		}
+		if ( $source['path'] !== $local['path'] ) {
+			return false;
+		}
+
+		parse_str( $source['query'], $wanted );
+		parse_str( $local['query'], $given );
+		if ( self::has_any( implode( '', array_keys( $given ) ) ) ) {
+			return true;
+		}
+		$open = $node['open'] || self::has_any( $local['query'] );
+		foreach ( $wanted as $key => $value ) {
+			if ( ! array_key_exists( $key, $given ) ) {
+				if ( ! $open ) {
+					return false;
+				}
+			} elseif ( $given[ $key ] !== $value && ! self::has_any( http_build_query( array( $given[ $key ] ) ) ) && ! self::has_any( urldecode( http_build_query( array( $given[ $key ] ) ) ) ) ) {
+				return false;
+			}
+		}
+		return in_array( $rule['query'], array( 'ignore', 'pass' ), true ) || array() === array_diff_key( $given, $wanted );
+	}
+
+	/**
+	 * What can be said about every match of a pattern:
+	 * anchored (starts at ^), closed (consumes to the end), prefix (literal text after ^),
+	 * minimum (shortest text matched outside groups, or -1 when unclear).
+	 */
+	private static function regex_shape( $pattern ) {
+		$pattern  = rawurldecode( $pattern );
+		$length   = strlen( $pattern );
+		$anchored = '' !== $pattern && '^' === $pattern[0];
+		$closed   = 1 === preg_match( '/(?<!\\\\)(?:\\\\\\\\)*(?:\$|\.[*+]|\(\.[*+]\))$/', $pattern );
+		$prefix   = '';
+		$literal  = true;
+		$minimum  = 0;
+		$last     = 0; // What the previous token added to $minimum.
+
+		for ( $i = $anchored ? 1 : 0; $i < $length; $i++ ) {
+			$char = $pattern[ $i ];
+			if ( '|' === $char ) {
+				// Top-level alternatives: nothing holds for all of them.
+				return array( 'anchored' => false, 'closed' => false, 'prefix' => '', 'minimum' => -1 );
+			}
+			if ( '$' === $char && $i === $length - 1 ) {
+				break;
+			}
+			if ( false !== strpos( '?*{', $char ) ) {
+				if ( $literal && '' !== $prefix ) {
+					$prefix = substr( $prefix, 0, -1 );
+				}
+				$literal  = false;
+				$minimum -= $minimum >= 0 ? $last : 0;
+				$last     = 0;
+				if ( '{' === $char ) {
+					$end = strpos( $pattern, '}', $i );
+					$i   = false === $end ? $length : $end;
+				}
+				continue;
+			}
+			if ( '+' === $char ) {
+				$literal = false;
+				$last    = 0;
+				continue;
+			}
+			if ( '(' === $char ) {
+				$literal = false;
+				$last    = 0;
+				$end     = self::group_end( $pattern, $i );
+				$body    = substr( $pattern, $i + 1, $end - $i - 1 );
+				// Nested captures and special groups make lengths hard to compare.
+				if ( preg_match( '/(?<!\\\\)\(|^\?(?!:)/', $body ) ) {
+					$minimum = -1;
+				}
+				$i = $end;
+				continue;
+			}
+
+			$last = 1;
+			if ( '[' === $char ) {
+				$literal = false;
+				$i       = self::class_end( $pattern, $i );
+			} elseif ( '\\' === $char && $i + 1 < $length ) {
+				$char = $pattern[ ++$i ];
+				if ( ctype_alnum( $char ) ) {
+					$literal = false;
+					// Only these always consume one character.
+					$last = false !== strpos( 'dwshvDWSHV', $char ) ? 1 : 0;
+				}
+			} elseif ( false !== strpos( '.^$', $char ) ) {
+				$literal = false;
+				$last    = '.' === $char ? 1 : 0;
+			}
+			if ( $literal ) {
+				$prefix .= $char;
+			}
+			$minimum += $minimum >= 0 ? $last : 0;
+		}
+		return array( 'anchored' => $anchored, 'closed' => $closed, 'prefix' => $prefix, 'minimum' => $minimum );
+	}
+
+	private static function class_end( $pattern, $start ) {
+		$length = strlen( $pattern );
+		$i      = $start + 1;
+		if ( $i < $length && '^' === $pattern[ $i ] ) {
+			$i++;
+		}
+		// A leading ] is a literal.
+		for ( $first = true; $i < $length; $i++, $first = false ) {
+			if ( '\\' === $pattern[ $i ] ) {
+				$i++;
+			} elseif ( ']' === $pattern[ $i ] && ! $first ) {
+				break;
+			}
+		}
+		return $i;
+	}
+
+	private static function group_end( $pattern, $start ) {
+		$length = strlen( $pattern );
+		$depth  = 0;
+		for ( $i = $start; $i < $length; $i++ ) {
+			if ( '\\' === $pattern[ $i ] ) {
+				$i++;
+			} elseif ( '[' === $pattern[ $i ] ) {
+				$i = self::class_end( $pattern, $i );
+			} elseif ( '(' === $pattern[ $i ] ) {
+				$depth++;
+			} elseif ( ')' === $pattern[ $i ] && 0 === --$depth ) {
+				break;
+			}
+		}
+		return $i;
+	}
+
+	/** True when the target is always shorter than the URL it replaces, e.g. ^/(.*)\.html$ to /$1. */
+	private static function always_shortens( $pattern, $target ) {
+		$shape = self::regex_shape( $pattern );
+		$local = self::split_local( $target );
+		if ( ! $shape['anchored'] || ! $shape['closed'] || $shape['minimum'] < 0 || null === $local ) {
+			return false;
+		}
+		$captures = '/\$\{(\d+)\}|\$(\d{1,2})|\\\\(\d{1,2})/';
+		preg_match_all( $captures, $target, $found );
+		$used = array();
+		foreach ( array_keys( $found[0] ) as $i ) {
+			$used[] = (int) ( $found[1][ $i ] . $found[2][ $i ] . $found[3][ $i ] );
+		}
+		// $0 is the whole URL, and a repeated capture can outgrow it.
+		if ( in_array( 0, $used, true ) || count( $used ) !== count( array_unique( $used ) ) ) {
+			return false;
+		}
+		return strlen( preg_replace( $captures, '', self::local_string( $local ) ) ) < $shape['minimum'];
 	}
 
 	/** Does the stored rule say exactly what was requested? */
 	public static function matches_payload( $raw, $payload ) {
-		$item = self::normalize_item( $raw );
+		$item   = self::normalize_item( $raw );
+		$stored = isset( $raw['match_data']['source'] ) && is_array( $raw['match_data']['source'] ) ? $raw['match_data']['source'] : array();
+		foreach ( $payload['match_data']['source'] as $flag => $value ) {
+			if ( ! array_key_exists( $flag, $stored ) || $stored[ $flag ] !== $value ) {
+				return false;
+			}
+		}
 		return self::same_source( $item['url'], $payload['url'] )
 			&& $item['target_url'] === $payload['action_data']['url']
 			&& $item['status'] === $payload['status']

@@ -442,7 +442,7 @@ $loops = array(
 	'numeric regex self target'     => array( array(), array( 'url' => '^/p/(\\d+)$', 'target_url' => '/p/$1', 'flag_regex' => true ) ),
 	'existing regex closes loop'    => array( array( make_item( 1, '^/b.*', '/a', array( 'regex' => true ) + flags( array( 'flag_regex' => true ) ) ) ), array( 'url' => '/a', 'target_url' => '/b/c' ) ),
 	'existing ignore-query rule'    => array( array( make_item( 1, '/b', '/a', flags( array( 'flag_query' => 'ignore' ) ) ) ), array( 'url' => '/a', 'target_url' => '/b?x=1' ) ),
-	'existing pass-query rule'      => array( array( make_item( 1, '/b', '/a', flags( array( 'flag_query' => 'pass' ) ) ) ), array( 'url' => '/a', 'target_url' => '/b?x=1' ) ),
+	'existing pass-query rule'      => array( array( make_item( 1, '/b', '/a', flags( array( 'flag_query' => 'pass' ) ) ) ), array( 'url' => '/a', 'target_url' => '/b' ) ),
 	'encoded target'                => array( array(), array( 'url' => '/خدمات', 'target_url' => '/' . rawurlencode( 'خدمات' ) ) ),
 	'www alias of this site'        => array( array(), array( 'url' => '/a', 'target_url' => 'https://www.example.com/a' ) ),
 	'fragment only'                 => array( array(), array( 'url' => '/a', 'target_url' => '/a#top' ) ),
@@ -503,6 +503,78 @@ reset_state( array( make_item( 1, '/keep', '/k' ) ) );
 $GLOBALS['_test_get_fails_after_post'] = true;
 $err = create( array( 'url' => '/a', 'target_url' => '/b', 'confirm' => true ) );
 assert_true( 'wpcmcp_redirect_verification_failed' === error_code( $err ) && array() === $GLOBALS['_test_deleted'], 'unreadable list after create is an error and deletes nothing' );
+
+// 18. Cycles that depend on the visitor's query string or on captured text.
+$rx  = static function ( $id, $url, $target ) { return make_item( $id, $url, $target, array( 'regex' => true ) + flags( array( 'flag_regex' => true ) ) ); };
+$pass = flags( array( 'flag_query' => 'pass' ) );
+$cycles = array(
+	'proposed pass-query, exact return'  => array( array( make_item( 1, '/b?x=1', '/a?x=1' ) ), array( 'url' => '/a', 'target_url' => '/b', 'flag_query' => 'pass' ) ),
+	'existing pass-query return'         => array( array( make_item( 1, '/b', '/a', $pass ) ), array( 'url' => '/a?x=1', 'target_url' => '/b?x=1' ) ),
+	'pass-query through a third rule'    => array( array( make_item( 1, '/b', '/c', $pass ), make_item( 2, '/c?x=1', '/a?x=1' ) ), array( 'url' => '/a', 'target_url' => '/b', 'flag_query' => 'pass' ) ),
+	'pass-query into a regex'            => array( array( $rx( 1, '^/b\?x=(.*)$', '/a?x=$1' ) ), array( 'url' => '/a', 'target_url' => '/b', 'flag_query' => 'pass' ) ),
+	'captured alternative'               => array( array( make_item( 1, '/bar/b', '/foo/b' ) ), array( 'url' => '^/foo/(a|b)$', 'target_url' => '/bar/$1', 'flag_regex' => true ) ),
+	'capture in the query'               => array( array( make_item( 1, '/bar?id=b', '/foo/b' ) ), array( 'url' => '^/foo/(a|b)$', 'target_url' => '/bar?id=$1', 'flag_regex' => true ) ),
+	'two regex rules swapping'           => array( array( $rx( 1, '^/new/(.*)$', '/old/$1' ) ), array( 'url' => '^/old/(.*)$', 'target_url' => '/new/$1', 'flag_regex' => true ) ),
+	'existing regex, plain proposal'     => array( array( $rx( 1, '^/foo/(a|b)$', '/bar/$1' ) ), array( 'url' => '/bar/b', 'target_url' => '/foo/b' ) ),
+	'text after an open-ended regex'     => array( array( make_item( 1, '/new/x', '/old/x' ) ), array( 'url' => '^/old', 'target_url' => '/new', 'flag_regex' => true ) ),
+	'unanchored regex cannot be cleared' => array( array(), array( 'url' => '/old/(.*)', 'target_url' => '/new/$1', 'flag_regex' => true ) ),
+	'capture as the host'                => array( array(), array( 'url' => '^/(.*)$', 'target_url' => 'https://$1/', 'flag_regex' => true ) ),
+);
+foreach ( $cycles as $label => $case ) {
+	reset_state( $case[0] );
+	assert_same( 'wpcmcp_redirect_loop', error_code( create( $case[1] + array( 'dry_run' => true ) ) ), "blocks cycle: $label" );
+}
+$no_cycle = array(
+	'pass-query with no return'         => array( array( make_item( 1, '/z', '/y' ) ), array( 'url' => '/a', 'target_url' => '/b', 'flag_query' => 'pass' ) ),
+	'pass-query beside a sub-path rule' => array( array( $rx( 1, '^/b/(.*)$', '/a?p=$1' ) ), array( 'url' => '/a', 'target_url' => '/b', 'flag_query' => 'pass' ) ),
+	'pass-query, target fixes the param' => array( array( make_item( 1, '/b?x=1', '/a' ) ), array( 'url' => '/a', 'target_url' => '/b?x=2', 'flag_query' => 'pass' ) ),
+	'capture outside the regex'         => array( array( make_item( 1, '/bar/c', '/foo/c' ) ), array( 'url' => '^/foo/(a|b)$', 'target_url' => '/bar/$1', 'flag_regex' => true ) ),
+	'return that then ends'             => array( array( make_item( 1, '/new/x', '/old/y' ) ), array( 'url' => '^/old/(.*)$', 'target_url' => '/new/$1', 'flag_regex' => true ) ),
+	'passed query no longer matches'    => array( array( make_item( 1, '/b', '/a', $pass ) ), array( 'url' => '/a', 'target_url' => '/b?x=1' ) ),
+	'regex chain'                       => array( array( $rx( 1, '^/new/(.*)$', '/final/$1' ) ), array( 'url' => '^/old/(.*)$', 'target_url' => '/new/$1', 'flag_regex' => true ) ),
+	'dropping .html'                    => array( array(), array( 'url' => '^/(.*)\.html$', 'target_url' => '/$1', 'flag_regex' => true ) ),
+	'dropping /amp'                     => array( array(), array( 'url' => '^/(.+)/amp/?$', 'target_url' => '/$1/', 'flag_regex' => true ) ),
+	'dropping dates'                    => array( array(), array( 'url' => '^/\d{4}/\d{2}/(.*)$', 'target_url' => '/$1', 'flag_regex' => true ) ),
+);
+foreach ( $no_cycle as $label => $case ) {
+	reset_state( $case[0] );
+	assert_same( 'no-error', error_code( create( $case[1] + array( 'dry_run' => true ) ) ), "allows: $label" );
+}
+
+// 19. Stored match flags must equal the requested ones.
+foreach ( array( 'flag_case' => true, 'flag_trailing' => false, 'flag_query' => 'pass' ) as $flag => $value ) {
+	reset_state();
+	$GLOBALS['_test_tamper'] = flags( array() );
+	$err = create( array( 'url' => '/a', 'target_url' => '/b', 'confirm' => true, $flag => $value ) );
+	assert_same( 'wpcmcp_redirect_verification_failed', error_code( $err ), "stored $flag differs from request" );
+	assert_same( array(), $GLOBALS['_test_items'], "rule with wrong $flag removed" );
+	reset_state();
+	assert_same( 'no-error', error_code( create( array( 'url' => '/a', 'target_url' => '/b', 'confirm' => true, $flag => $value ) ) ), "matching $flag verifies" );
+}
+// Redirection forces regex rules to exact query matching.
+reset_state();
+$GLOBALS['_test_tamper'] = flags( array( 'flag_regex' => true ) );
+assert_same( 'no-error', error_code( create( array( 'url' => '^/a$', 'target_url' => '/b', 'confirm' => true, 'flag_regex' => true, 'flag_query' => 'pass' ) ) ), 'regex with a query flag verifies' );
+
+// 20. The state hash covers everything that changes how a rule behaves.
+$base = make_item( 1, '/s', '/t' );
+$hash = WPCMCP_Redirect_Support::compute_state_hash( array( $base ) );
+foreach ( array(
+	'flag_case'     => flags( array( 'flag_case' => true ) ),
+	'flag_trailing' => flags( array( 'flag_trailing' => false ) ),
+	'flag_query'    => flags( array( 'flag_query' => 'pass' ) ),
+	'match_type'    => array( 'match_type' => 'login' ),
+	'action_type'   => array( 'action_type' => 'error' ),
+	'position'      => array( 'position' => 3 ),
+	'conditional target' => array( 'action_data' => array( 'url' => '/t', 'url_from' => '/u' ) ),
+) as $label => $change ) {
+	assert_true( $hash !== WPCMCP_Redirect_Support::compute_state_hash( array( array_merge( $base, $change ) ) ), "state hash covers $label" );
+}
+assert_same( $hash, WPCMCP_Redirect_Support::compute_state_hash( array( array_merge( $base, array( 'hits' => 9, 'last_access' => 'today' ) ) ) ), 'visits do not change the state hash' );
+reset_state( array( $base ) );
+$seen = WPCMCP_Redirect_Abilities::list_redirects()['state_hash'];
+$GLOBALS['_test_items'][0] = array_merge( $base, flags( array( 'flag_case' => true ) ) );
+assert_same( 'wpcmcp_redirect_state_conflict', error_code( create( array( 'url' => '/a', 'target_url' => '/b', 'confirm' => true, 'expected_state_hash' => $seen ) ) ), 'changed flag makes a write stale' );
 
 $total = $GLOBALS['_passed'] + $GLOBALS['_failed'];
 echo "Redirects unit tests: {$GLOBALS['_passed']}/{$total} passed, {$GLOBALS['_failed']} failed.\n";

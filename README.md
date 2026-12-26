@@ -59,7 +59,7 @@ Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file an
 ## Phase 7 — Redirects (Redirection plugin)
 
 - `grenada-wp-control/redirect-list` — read-only paged listing via Redirection's internal REST API (`/redirection/v1/redirect`), returning `items`, `total`, `page`, `per_page`, and a SHA-256 `state_hash`.
-- `grenada-wp-control/redirect-create` — creates a redirect rule with `confirm=true` (or `dry_run=true`) and a fresh `expected_state_hash` from `redirect-list` or `dry_run`, duplicate and loop prevention (including regex rules, query flags and encoded URLs), private checkpoint (`wpcmcp_redir_cp`), post-create verification with removal of the new rule on mismatch, and an audit log entry. Sites with more than 5,000 redirects are refused.
+- `grenada-wp-control/redirect-create` — creates a redirect rule with `confirm=true` (or `dry_run=true`) and a fresh `expected_state_hash` from `redirect-list` or `dry_run`, duplicate and loop prevention (including regex rules, query flags and encoded URLs; a loop that cannot be ruled out is refused, so anchor regex sources with `^` and `$`; broad patterns such as `^/(.*)\.html$` may be refused when other regex rules exist), private checkpoint (`wpcmcp_redir_cp`), post-create verification with removal of the new rule on mismatch, and an audit log entry. Sites with more than 5,000 redirects are refused.
 
 Requires `manage_options` and an active Redirection plugin. Redirection's REST API is documented as unstable and redirect items do not expose `modified_gmt`, so `state_hash` / `expected_state_hash` is used instead.
 

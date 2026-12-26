@@ -101,6 +101,10 @@ final class WPCMCP_Redirect_Abilities {
 			return new WP_Error( 'wpcmcp_redirect_invalid_query_flag', __( 'Invalid flag_query value.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
 
+		if ( $flag_regex ) {
+			$flag_query = 'exact'; // Redirection forces this for regex rules.
+		}
+
 		$source_url = WPCMCP_Redirect_Support::validate_source_url( isset( $input['url'] ) ? $input['url'] : '', $flag_regex );
 		if ( is_wp_error( $source_url ) ) {
 			return $source_url;
@@ -158,7 +162,7 @@ final class WPCMCP_Redirect_Abilities {
 		if ( null !== $loop ) {
 			return new WP_Error(
 				'wpcmcp_redirect_loop',
-				sprintf( __( 'Creating this redirect would cause a redirect loop: %s', 'wp-control-mcp' ), implode( ' -> ', $loop ) ),
+				sprintf( __( 'This redirect could cause a redirect loop: %s. For a regex, anchor it with ^ and $ so it cannot match its own target.', 'wp-control-mcp' ), implode( ' -> ', $loop ) ),
 				array( 'status' => 409, 'cycle_path' => $loop )
 			);
 		}
