@@ -91,10 +91,17 @@ final class WPCMCP_Audit_Read {
 		return self::scan( $types, $paging['page'], $paging['per_page'], $row );
 	}
 
-	/* One audit entry as an output row, or null when it does not match the filters. Broken entries always match. */
+	/* One audit entry as an output row, or null when it does not match the filters. A broken entry skips the filters that it
+	 * cannot answer. Its post time is known, so the date range still applies. */
 	private static function audit_row( $post, $filters ) {
 		$data = self::decode_object( $post->post_content, array( 'id', 'timestamp', 'ability_name', 'status' ) );
+		if ( null !== $data && 1 !== preg_match( '/\A\d{4}-\d{2}-\d{2}T/', (string) $data['timestamp'] ) ) {
+			$data = null;
+		}
 		if ( null === $data ) {
+			if ( ! self::in_date_range( self::iso_time( $post->post_date_gmt ), $filters ) ) {
+				return null;
+			}
 			return array(
 				'post_id'        => (int) $post->ID,
 				'corrupt'        => true,
@@ -130,7 +137,7 @@ final class WPCMCP_Audit_Read {
 			'before_hash'    => self::text( $data, 'before_hash' ),
 			'after_hash'     => self::text( $data, 'after_hash' ),
 			'status'         => self::text( $data, 'status' ),
-			'error'          => self::text( $data, 'error' ),
+			'error'          => self::error_code( self::text( $data, 'error' ) ),
 			'checkpoint_id'  => $checkpoint > 0 ? $checkpoint : null,
 		);
 	}
@@ -148,17 +155,22 @@ final class WPCMCP_Audit_Read {
 		if ( null !== $filters['resource_id'] && $filters['resource_id'] !== self::text( $data, 'resource_id' ) ) {
 			return false;
 		}
-		if ( null !== $filters['date_from'] || null !== $filters['date_to'] ) {
-			// The timestamp is written in UTC, so its first ten characters are the UTC day.
-			$day = is_string( $timestamp ) && 1 === preg_match( '/\A\d{4}-\d{2}-\d{2}/', $timestamp ) ? substr( $timestamp, 0, 10 ) : '';
-			if ( '' === $day || ( null !== $filters['date_from'] && $day < $filters['date_from'] ) || ( null !== $filters['date_to'] && $day > $filters['date_to'] ) ) {
-				return false;
-			}
-		}
-		return true;
+		return self::in_date_range( $timestamp, $filters );
 	}
 
-	/* One checkpoint as metadata, or null when it does not match the filters. Broken records always match. */
+	/* The times are in UTC, so their first ten characters are the UTC day. */
+	private static function in_date_range( $time, $filters ) {
+		$day = substr( (string) $time, 0, 10 );
+		return ( null === $filters['date_from'] || $day >= $filters['date_from'] ) && ( null === $filters['date_to'] || $day <= $filters['date_to'] );
+	}
+
+	/* Some abilities log the WordPress message, which can hold SQL or a server path. Only an error code is returned. */
+	private static function error_code( $error ) {
+		return null === $error || 1 === preg_match( '/\A[A-Za-z0-9_-]{0,100}\z/', $error ) ? $error : 'wpcmcp_error_text_withheld';
+	}
+
+	/* One checkpoint as metadata, or null when it does not match the filters. A broken record skips only the filters that
+	 * it cannot answer. */
 	private static function checkpoint_row( $post, $filters ) {
 		$type = (string) $post->post_type;
 		$row  = array(
@@ -174,20 +186,20 @@ final class WPCMCP_Audit_Read {
 			// Code checkpoints keep their resource in post meta. Their code is in post_content and is never read.
 			$row['resource_type'] = self::meta_text( $post->ID, '_wpcmcp_resource_type' );
 			$row['resource_id']   = self::meta_text( $post->ID, '_wpcmcp_resource_id' );
-			$row['corrupt']       = null === $row['resource_type'] || null === $row['resource_id'];
+			$row['corrupt']       = null === $row['resource_type'] || null === $row['resource_id'] || null === self::meta_text( $post->ID, '_wpcmcp_sha256' );
 		} else {
 			$data = self::decode_object( get_post_meta( $post->ID, self::payload_key( $type ), true ), self::required_keys( $type ) );
-			if ( null === $data ) {
+			if ( null === $data || ! self::has_saved_data( $type, $data ) ) {
 				$row['corrupt'] = true;
+				// These types only ever hold one kind of resource.
+				$fixed                = array( 'wpcmcp_checkpoint' => 'page', 'wpcmcp_seo_ckpt' => 'page', 'wpcmcp_redir_cp' => 'redirect' );
+				$row['resource_type'] = isset( $fixed[ $type ] ) ? $fixed[ $type ] : null;
 			} else {
 				list( $row['resource_type'], $row['resource_id'], $row['ability_name'] ) = self::payload_fields( $type, $data );
 			}
 		}
-		if ( ! $row['corrupt'] ) {
-			if ( null !== $filters['resource_type'] && $filters['resource_type'] !== $row['resource_type'] ) {
-				return null;
-			}
-			if ( null !== $filters['resource_id'] && $filters['resource_id'] !== $row['resource_id'] ) {
+		foreach ( array( 'resource_type', 'resource_id' ) as $key ) {
+			if ( null !== $filters[ $key ] && $filters[ $key ] !== $row[ $key ] && ! ( $row['corrupt'] && null === $row[ $key ] ) ) {
 				return null;
 			}
 		}
@@ -222,7 +234,17 @@ final class WPCMCP_Audit_Read {
 		return array();
 	}
 
-	/* array( resource_type, resource_id, ability_name ) from a decoded payload. Only these keys are read. */
+	/* Whether the part that a restore needs is there. It is checked for presence and never copied out. */
+	private static function has_saved_data( $type, $data ) {
+		if ( 'wpcmcp_redir_cp' === $type ) {
+			return isset( $data['proposed_url'] );
+		}
+		$keys = array( 'wpcmcp_checkpoint' => 'elements', 'wpcmcp_seo_ckpt' => 'values' );
+		$key  = isset( $keys[ $type ] ) ? $keys[ $type ] : 'state';
+		return isset( $data[ $key ] ) && is_array( $data[ $key ] );
+	}
+
+	/* array( resource_type, resource_id, ability_name ) from a decoded payload. Only these keys are copied out. */
 	private static function payload_fields( $type, $data ) {
 		switch ( $type ) {
 			case 'wpcmcp_state_cp':
@@ -245,12 +267,14 @@ final class WPCMCP_Audit_Read {
 	/*
 	 * Walks the posts of the given types, newest first, and keeps the rows that $row returns. Stops once the page
 	 * and one more row are known, so has_more needs no full count.
+	 * A checkpoint can be large, so its meta is read for one row at a time and released after it.
 	 */
 	private static function scan( $post_types, $page, $per_page, $row ) {
 		$skip  = ( $page - 1 ) * $per_page;
 		$need  = $skip + $per_page + 1;
-		$found = array();
-		for ( $paged = 1; count( $found ) < $need; $paged++ ) {
+		$found = 0;
+		$items = array();
+		for ( $paged = 1; $found < $need; $paged++ ) {
 			$posts = get_posts(
 				array(
 					'post_type'      => $post_types,
@@ -259,15 +283,24 @@ final class WPCMCP_Audit_Read {
 					'paged'          => $paged,
 					'orderby'        => 'ID',
 					'order'          => 'DESC',
+					'cache_results'  => false,
+					'update_post_meta_cache' => false,
+					'update_post_term_cache' => false,
 				)
 			);
 			foreach ( $posts as $post ) {
 				$item = $row( $post );
-				if ( null !== $item ) {
-					$found[] = $item;
-					if ( count( $found ) >= $need ) {
-						break;
-					}
+				wp_cache_delete( $post->ID, 'post_meta' );
+				wp_cache_delete( $post->ID, 'posts' );
+				if ( null === $item ) {
+					continue;
+				}
+				$found++;
+				if ( $found >= $need ) {
+					break;
+				}
+				if ( $found > $skip ) {
+					$items[] = $item;
 				}
 			}
 			if ( count( $posts ) < self::BATCH ) {
@@ -275,21 +308,21 @@ final class WPCMCP_Audit_Read {
 			}
 		}
 		return array(
-			'items'    => array_values( array_slice( $found, $skip, $per_page ) ),
+			'items'    => $items,
 			'page'     => $page,
 			'per_page' => $per_page,
-			'has_more' => count( $found ) > $skip + $per_page,
+			'has_more' => $found >= $need,
 		);
 	}
 
-	/* The decoded JSON object, or null when the text is not valid JSON, is not an object, or lacks a required key. */
+	/* The decoded JSON object, or null when the text is not valid JSON, is not an object, or lacks a required value. */
 	private static function decode_object( $raw, $required ) {
 		$data = is_string( $raw ) ? json_decode( $raw, true ) : null;
 		if ( ! is_array( $data ) || array() === $data || isset( $data[0] ) ) {
 			return null;
 		}
 		foreach ( $required as $key ) {
-			if ( ! array_key_exists( $key, $data ) ) {
+			if ( null === self::text( $data, $key ) ) {
 				return null;
 			}
 		}

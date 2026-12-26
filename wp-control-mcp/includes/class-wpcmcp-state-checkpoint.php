@@ -19,7 +19,7 @@ final class WPCMCP_State_Checkpoint {
 				'show_in_rest'        => false,
 				'exclude_from_search' => true,
 				'supports'            => array( 'title' ),
-				'capability_type'     => 'post',
+				'capability_type'     => 'wpcmcp_record',
 				'map_meta_cap'        => true,
 			)
 		);

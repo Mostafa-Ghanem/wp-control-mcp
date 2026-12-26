@@ -6,6 +6,8 @@ load_module( 'audit-read' ); manifest_check( 'audit-read' );
 need( 'includes/class-wpcmcp-content-checkpoint.php' ); need( 'includes/class-wpcmcp-code-checkpoint.php' );
 need( 'includes/class-wpcmcp-elementor-checkpoint.php' ); need( 'includes/class-wpcmcp-redirect-support.php' ); need( 'includes/class-wpcmcp-seo-abilities.php' );
 
+$GLOBALS['cache_deleted'] = array();
+if ( ! function_exists( 'wp_cache_delete' ) ) { function wp_cache_delete( $key, $group = '' ) { $GLOBALS['cache_deleted'][] = "$group:$key"; return true; } }
 function items( $r ) { return is_array( $r ) && isset( $r['items'] ) ? $r['items'] : array(); }
 function field( $r, $key ) { return is_array( $r ) && array_key_exists( $key, $r ) ? $r[ $key ] : null; }
 function column( $rows, $key ) { return array_map( static function ( $row ) use ( $key ) { return $row[ $key ]; }, $rows ); }
@@ -165,6 +167,51 @@ WPCMCP_State_Checkpoint::create( 'page', '13', 'wordpress-update-page', array( '
 $only_13 = call( 'checkpoint-list', array( 'resource_type' => 'page', 'resource_id' => '13' ) );
 $first_13 = items( $only_13 );
 check( 'resource filter returns the matching checkpoint only', 1 === count( $first_13 ) && isset( $first_13[0] ) && '13' === $first_13[0]['resource_id'], $only_13 );
+
+/* Review: stored error text. Older abilities log the WordPress message, which can hold SQL or a server path. Only codes come back. */
+wps_reset();
+write_audit( 'wordpress-update-page', 'failed', 'page', '12', 0, 'Could not open "/home/site/wp-content/x.php"' );
+write_audit( 'page-update', 'failed', 'page', '12', 0, 'wpcmcp_write_failed' );
+$r = call( 'audit-list', array( 'status' => 'failed' ) );
+check( 'free error text is withheld and an error code is returned', array( 'wpcmcp_write_failed', 'wpcmcp_error_text_withheld' ) === column( items( $r ), 'error' ) && false === strpos( json_encode( $r ), 'home' ), $r );
+check( 'an entry whose text holds quotes is stored as valid JSON', array( false, false ) === column( items( $r ), 'corrupt' ), $r );
+
+/* Review: a broken row skips only the filters that cannot be checked. Its time and, for some types, its resource type are known. */
+wps_reset();
+$old_broken = raw_post( WPCMCP_Audit::POST_TYPE, 'private', '{' ); $GLOBALS['wps']['posts'][ $old_broken ]->post_date_gmt = '2025-01-05 10:00:00';
+$new_broken = raw_post( WPCMCP_Audit::POST_TYPE, 'private', '{' ); $GLOBALS['wps']['posts'][ $new_broken ]->post_date_gmt = '2026-03-05 10:00:00';
+$no_status = raw_audit( array( 'timestamp' => '2026-03-06T10:00:00+00:00', 'status' => array( 'x' ) ) ); $GLOBALS['wps']['posts'][ $no_status ]->post_date_gmt = '2026-03-06 10:00:00';
+$bad_time = raw_audit( array( 'timestamp' => 'yesterday' ) ); $GLOBALS['wps']['posts'][ $bad_time ]->post_date_gmt = '2026-03-07 10:00:00';
+$r = call( 'audit-list', array( 'date_from' => '2026-03-01', 'date_to' => '2026-03-31', 'status' => 'failed' ) );
+check( 'a broken entry outside the date range is left out, one inside is kept', array( $bad_time, $no_status, $new_broken ) === column( items( $r ), 'post_id' ) && array( true, true, true ) === column( items( $r ), 'corrupt' ), $r );
+$bad_redirect = raw_post( 'wpcmcp_redir_cp', 'private' );
+$bad_page = raw_post( 'wpcmcp_checkpoint', 'private' );
+$bad_plugin = raw_post( 'wpcmcp_code_cp', 'private' ); update_post_meta( $bad_plugin, '_wpcmcp_resource_type', 'plugin' );
+$bad_state = raw_post( 'wpcmcp_state_cp', 'private' );
+$r = call( 'checkpoint-list', array( 'resource_type' => 'page' ) );
+check( 'a broken checkpoint known to be of another resource type is left out', array( $bad_state, $bad_page ) === column( items( $r ), 'checkpoint_id' ), $r );
+
+/* Review: a checkpoint that lost its saved data cannot undo anything, so it is corrupt. Presence only; the data stays hidden. */
+wps_reset();
+$no_state = raw_post( 'wpcmcp_state_cp', 'private' ); update_post_meta( $no_state, '_wpcmcp_state', '{"created_at":"2026-01-01","resource_type":"page","resource_id":"12","ability":"x"}' );
+$no_elements = raw_post( 'wpcmcp_checkpoint', 'private' ); update_post_meta( $no_elements, '_wpcmcp_snapshot', '{"created_at":"2026-01-01","page_id":12,"ability_name":"x"}' );
+$no_hash = raw_post( 'wpcmcp_code_cp', 'private', 'eA==' ); update_post_meta( $no_hash, '_wpcmcp_resource_type', 'plugin' ); update_post_meta( $no_hash, '_wpcmcp_resource_id', 'demo/demo.php' );
+$r = call( 'checkpoint-list' );
+check( 'a checkpoint without its saved data is corrupt', array( true, true, true ) === column( items( $r ), 'corrupt' ), $r );
+
+/* Review: up to 100 large snapshots must not be loaded or kept in memory together. */
+wps_reset(); $GLOBALS['cache_deleted'] = array();
+$id = WPCMCP_State_Checkpoint::create( 'page', '12', 'x', array( 'a' => 1 ) );
+call( 'checkpoint-list' );
+$q = $GLOBALS['wps']['last_query'];
+check( 'payloads are read one at a time and released', isset( $q['update_post_meta_cache'] ) && false === $q['update_post_meta_cache'] && in_array( "post_meta:$id", $GLOBALS['cache_deleted'], true ), $q );
+
+/* Review: XML-RPC serves any registered type to a user who holds its edit capabilities, and the service role holds the post ones. */
+foreach ( array( 'WPCMCP_Audit', 'WPCMCP_State_Checkpoint', 'WPCMCP_Content_Checkpoint', 'WPCMCP_Code_Checkpoint', 'WPCMCP_Elementor_Checkpoint', 'WPCMCP_SEO_Abilities', 'WPCMCP_Redirect_Support' ) as $class ) {
+	call_user_func( array( $class, 'register_post_type' ) );
+	$type = get_post_type_object( defined( "$class::POST_TYPE" ) ? constant( "$class::POST_TYPE" ) : constant( "$class::CHECKPOINT_POST_TYPE" ) );
+	check( "$class records do not use the post capabilities", $type && 'wpcmcp_record' === $type->capability_type && true === $type->map_meta_cap && false === $type->show_in_rest, $type );
+}
 
 /* Both abilities only read. */
 foreach ( array( 'audit-list', 'checkpoint-list' ) as $name ) {

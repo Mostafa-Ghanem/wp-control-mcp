@@ -10,7 +10,7 @@ final class WPCMCP_Code_Checkpoint {
 		register_post_type( self::POST_TYPE, array(
 			'labels' => array( 'name' => __( 'MCP Code Checkpoints', 'wp-control-mcp' ) ),
 			'public' => false, 'publicly_queryable' => false, 'show_ui' => false, 'show_in_rest' => false,
-			'exclude_from_search' => true, 'supports' => array( 'title', 'editor' ), 'capability_type' => 'post', 'map_meta_cap' => true,
+			'exclude_from_search' => true, 'supports' => array( 'title', 'editor' ), 'capability_type' => 'wpcmcp_record', 'map_meta_cap' => true,
 		) );
 	}
 

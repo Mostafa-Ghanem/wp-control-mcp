@@ -33,6 +33,7 @@ Each item has these fields, always present:
 
 - `request_id` is the value that a guarded write returns as `audit_request_id`.
 - `checkpoint_id` is null when the write made no checkpoint.
+- `error` is an error code. Some older abilities log the WordPress message instead, which can hold SQL or a server path. Such text is returned as `wpcmcp_error_text_withheld`.
 - The log stores hashes of the state, never the state itself. The output does not add any content.
 
 ## checkpoint-list
@@ -56,16 +57,18 @@ Where each type keeps its metadata. A field the writer does not store is null.
 | `wpcmcp_seo_ckpt` | `class-wpcmcp-seo-abilities.php` | `_wpcmcp_snapshot` | `page` | payload `page_id` | null |
 | `wpcmcp_redir_cp` | `class-wpcmcp-redirect-support.php` | `_wpcmcp_snapshot` | `redirect` | null | payload `ability_name` |
 
-Never returned, for any type: the saved state, code, Elementor elements, SEO values, redirect URLs, or the stored code body (`post_content` of `wpcmcp_code_cp`, which is base64). From a payload, only the keys in the table are copied out. The keys that its writer always sets are checked for presence, which decides `corrupt`.
+`resource_id` of a code checkpoint is the plugin file, theme file or option name that the write ability was given, e.g. `demo/demo.php`. It is relative to the plugins or themes folder, never a full server path, and the audit log holds the same value.
+
+Never returned, for any type: the saved state, code, Elementor elements, SEO values, redirect URLs, or the stored code body (`post_content` of `wpcmcp_code_cp`, which is base64). From a payload, only the keys in the table are copied out. The keys that its writer always sets, and the saved data itself, are checked for presence, which decides `corrupt`. `corrupt: false` does not prove that a restore will work.
 
 Only private checkpoint posts are listed. That is the status the writers use.
 
 ## Corrupt entries
 
-- An audit entry is corrupt when its content is not a JSON object, or when it lacks `id`, `timestamp`, `ability_name` or `status`, which every write sets. A corrupt entry is returned with `corrupt: true`. Its other fields are null, except `timestamp`, which falls back to the post's GMT time. `post_id` always identifies the row.
-- A checkpoint is corrupt when its payload is not a JSON object, or lacks the keys that its writer always sets. It is returned with `corrupt: true` and null resource fields.
-- A code checkpoint with no resource type or no resource ID is returned with `corrupt: true`. The missing field is null, and the other one is returned if it was stored.
-- A corrupt row is always listed, whatever the filters, because its content cannot be matched against them. It is never skipped silently.
+- An audit entry is corrupt when its content is not a JSON object, or when it lacks `id`, `timestamp`, `ability_name` or `status`, which every write sets, or when `timestamp` is not a date. A corrupt entry is returned with `corrupt: true`. Its other fields are null, except `timestamp`, which falls back to the post's GMT time. `post_id` always identifies the row.
+- A checkpoint is corrupt when its payload is not a JSON object, or lacks the keys that its writer always sets or its saved data. It is returned with `corrupt: true` and null fields, except a `resource_type` that its post type fixes (`page` or `redirect`).
+- A code checkpoint with no resource type, resource ID or content hash is returned with `corrupt: true`. The missing field is null, and the other one is returned if it was stored.
+- A corrupt row skips the filters that it cannot answer, and is listed and flagged rather than hidden. Facts that are known still filter it: the post time against the date range, the checkpoint type, and any resource field that is not null. So a filtered result can hold rows with `corrupt: true`; check that field first.
 
 ## Order and paging
 
@@ -87,7 +90,8 @@ Only private checkpoint posts are listed. That is the status the writers use.
 
 These points come from the official `get_posts()` reference, read on the date of the task. They have not been checked on a live site.
 
-- The reference gives the default `post_status` as `publish` and says `orderby` accepts `ID` and `date`. It does not say whether a `private` post is visible to a caller without `read_private_posts`. The module queries `private` posts without `perm`, the same way the state checkpoint prune does. If the service role cannot see private audit posts on a real site, `audit-list` returns nothing. Check this first on a real site.
+- `WP_Query` in WordPress 6.9 applies `read_private_posts` only when `perm` is given or a single post is asked for. This module names the status `private` and gives no `perm`, so the service role sees the rows. `wpcmcp_view_audit` is therefore the only gate. This was read in the source, not seen on a site.
+- The audit and checkpoint post types use the capability type `wpcmcp_record`, which no role holds. With the earlier type `post`, XML-RPC `wp.getPosts` and `wp.editPost` would have let any user with the matching post capabilities, including the service role, read and change audit entries and read saved code without `wpcmcp_view_audit`.
 - The `WP_Query` reference page did not load during the check. The rule that `offset` takes precedence over `paged` comes from `docs/project-map.md` and was not checked against the page. This module does not pass `offset`.
 
 ## Limits

@@ -16,7 +16,8 @@ final class WPCMCP_Audit {
 				'show_in_rest'        => false,
 				'exclude_from_search' => true,
 				'supports'            => array( 'title', 'editor' ),
-				'capability_type'     => 'post',
+				// Nobody holds these capabilities. With 'post', XML-RPC would serve and edit the records for any editor.
+				'capability_type'     => 'wpcmcp_record',
 				'map_meta_cap'        => true,
 			)
 		);
@@ -44,7 +45,7 @@ final class WPCMCP_Audit {
 				'post_type'    => self::POST_TYPE,
 				'post_status'  => 'private',
 				'post_title'   => sprintf( '%s %s %s', strtoupper( $entry['operation_type'] ), $entry['resource_type'], $entry['resource_id'] ),
-				'post_content' => wp_json_encode( $entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ),
+				'post_content' => wp_slash( wp_json_encode( $entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) ),
 				'post_author'  => get_current_user_id(),
 			),
 			true
