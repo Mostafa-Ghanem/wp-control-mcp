@@ -4,7 +4,9 @@ defined( 'ABSPATH' ) || exit;
 
 /** Read-only link scans, processed in bounded WordPress cron steps. */
 final class WPCMCP_Link_Check {
-	const OPTION      = 'wpcmcp_link_scans';
+	const OPTION      = 'wpcmcp_link_scans';      // The ids of the kept scans, oldest first.
+	const SCAN_OPTION = 'wpcmcp_link_scan_';      // One option per scan, so a running step cannot overwrite another scan.
+	const KEEP_SCANS  = 3;
 	const CRON_HOOK   = 'wpcmcp_link_check_step';
 	const MAX_URLS    = 2000;
 	const STEP_URLS   = 20;
@@ -12,6 +14,17 @@ final class WPCMCP_Link_Check {
 	const REQUEST_TIMEOUT = 5;
 	const MAX_REDIRECTS = 5;
 	const RESULTS_PAGE = 100;
+	const HOST_URLS    = 2;    // URLs per host in one step.
+	const MAX_SOURCES  = 100;  // Posts named per URL. source_count gives the full number.
+	const STEP_SECONDS = 60;   // No new URL is started after this.
+	const RETRY_AFTER  = 300;  // When a step dies, the next one starts after this many seconds.
+	const MAX_ATTEMPTS = 3;
+
+	/** DNS lookup, with the arguments of dns_get_record(). Replaced only by the tests. */
+	public static $lookup = 'dns_get_record';
+
+	/** cURL options for the request in flight, or null. */
+	private static $curl_options = null;
 
 	public static function abilities() {
 		return array(
@@ -79,6 +92,7 @@ final class WPCMCP_Link_Check {
 
 	public static function boot() {
 		add_action( self::CRON_HOOK, array( __CLASS__, 'run_step' ), 10, 1 );
+		add_action( 'http_api_curl', array( __CLASS__, 'pin_connection' ), PHP_INT_MAX, 1 );
 	}
 
 	public static function start_scan( $input = array() ) {
@@ -120,8 +134,10 @@ final class WPCMCP_Link_Check {
 			'url_index'   => array(),
 			'next_index'  => 0,
 			'results'     => array(),
+			'truncated'   => false,
+			'attempts'    => 0,
 		);
-		self::store_scan( $scan );
+		self::add_scan( $scan );
 		if ( $post_ids ) {
 			self::schedule( $scan_id );
 		}
@@ -145,6 +161,7 @@ final class WPCMCP_Link_Check {
 			'unknown'     => $counts['unknown'],
 			'pending'     => max( 0, count( $scan['queue'] ) - $processed ),
 			'discovery_pending' => max( 0, count( $scan['post_ids'] ) - $scan['post_offset'] ),
+			'truncated'   => $scan['truncated'],
 			'created_at'  => $scan['created_at'],
 			'finished_at' => $scan['finished_at'],
 		);
@@ -157,16 +174,48 @@ final class WPCMCP_Link_Check {
 		}
 		$offset = isset( $input['offset'] ) ? max( 0, absint( $input['offset'] ) ) : 0;
 		$limit  = isset( $input['limit'] ) ? max( 1, min( self::RESULTS_PAGE, absint( $input['limit'] ) ) ) : self::RESULTS_PAGE;
-		$items  = array_values( $scan['results'] );
-		$total  = count( $items );
+		$total  = count( $scan['results'] );
+		$items  = array();
+		foreach ( array_slice( $scan['results'], $offset, $limit, true ) as $key => $result ) {
+			$entry   = $scan['queue'][ $scan['url_index'][ $key ] ];
+			$items[] = array(
+				'url'          => $entry['url'],
+				'status'       => $result['status'],
+				'final_url'    => $result['final_url'],
+				'source_count' => $entry['source_count'],
+				'sources'      => self::describe_sources( $entry['sources'] ),
+			);
+		}
 		return array(
 			'scan_id'    => $scan['scan_id'],
-			'items'      => array_slice( $items, $offset, $limit ),
+			'items'      => $items,
 			'total'      => $total,
 			'offset'     => $offset,
 			'limit'      => $limit,
 			'next_offset' => $offset + $limit < $total ? $offset + $limit : 0,
 		);
+	}
+
+	/** Titles are read now, not at scan time, so a post that is no longer public is not named. */
+	private static function describe_sources( $sources ) {
+		$out = array();
+		foreach ( $sources as $post_id => $type ) {
+			$post = get_post( $post_id );
+			if ( self::is_public_post( $post ) ) {
+				$out[] = array(
+					'post_id'     => (int) $post_id,
+					'title'       => (string) $post->post_title,
+					'permalink'   => (string) get_permalink( $post ),
+					'source_type' => $type,
+				);
+			}
+		}
+		return $out;
+	}
+
+	/** Password-protected posts are behind a login, so they are neither read nor named. */
+	private static function is_public_post( $post ) {
+		return $post && 'publish' === $post->post_status && '' === (string) $post->post_password;
 	}
 
 	/** Process one bounded cron step. Public so the scheduled callback and the acceptance harness use the same path. */
@@ -177,10 +226,22 @@ final class WPCMCP_Link_Check {
 			return;
 		}
 
+		// PHP can be stopped at any moment, so the next step is scheduled first and moved forward at the end.
+		self::schedule( $scan_id, self::RETRY_AFTER );
+		if ( $scan['attempts'] >= self::MAX_ATTEMPTS ) {
+			self::skip_current( $scan );
+		}
+		$scan['attempts']++;
+		$scan['status'] = 'running';
+		self::store_scan( $scan );
+
+		$started       = microtime( true );
 		$handled       = 0;
 		$posts_handled = 0;
-		while ( $handled < self::STEP_URLS ) {
-			if ( $scan['next_index'] >= count( $scan['queue'] ) ) {
+		$hosts         = array();
+		while ( $handled < self::STEP_URLS && microtime( true ) - $started < self::STEP_SECONDS ) {
+			$index = self::next_url( $scan, $hosts );
+			if ( null === $index ) {
 				if ( $scan['post_offset'] < count( $scan['post_ids'] ) && $posts_handled < self::STEP_POSTS ) {
 					self::discover_post( $scan );
 					$posts_handled++;
@@ -188,103 +249,136 @@ final class WPCMCP_Link_Check {
 				}
 				break;
 			}
-			$entry = $scan['queue'][ $scan['next_index'] ];
+			$handled++;
+			$entry = &$scan['queue'][ $index ];
 			try {
-				$result = self::check_url( $entry['url'] );
+				$result = self::check_url( $entry, $hosts );
 			} catch ( Throwable $e ) {
 				$result = self::result( 'unknown', $entry['url'] );
 			}
-			if ( ! empty( $result['_deferred'] ) ) {
-				self::store_scan( $scan );
-				self::schedule( $scan_id );
-				return;
+			if ( null !== $result ) {
+				$scan['results'][ hash( 'sha256', $entry['url'] ) ] = array( 'status' => $result['status'], 'final_url' => $result['final_url'] );
+				unset( $entry['at'], $entry['hops'], $entry['http'] );
 			}
-			$pause = ! empty( $result['_pause'] );
-			unset( $result['_pause'] );
-
-			$result['url']     = $entry['url'];
-			$result['sources'] = array_values( $entry['sources'] );
-			$key               = hash( 'sha256', $entry['url'] );
-			$scan['results'][ $key ] = $result;
-			$scan['next_index']++;
-			$scan['status'] = 'running';
-			$handled++;
+			unset( $entry );
+			$scan['attempts'] = 0;
 			self::store_scan( $scan );
 
-			// A timeout consumes this URL as unknown but yields immediately; the next cron event resumes at the next index.
-			if ( $pause ) {
-				self::schedule( $scan_id );
-				return;
+			// A timeout consumes this URL as unknown but yields immediately; the next cron event goes on with the next URL.
+			if ( ! empty( $result['_pause'] ) ) {
+				break;
 			}
 		}
 
-		if ( $scan['next_index'] >= count( $scan['queue'] ) && $scan['post_offset'] >= count( $scan['post_ids'] ) ) {
+		if ( count( $scan['results'] ) >= count( $scan['queue'] ) && $scan['post_offset'] >= count( $scan['post_ids'] ) ) {
 			$scan['status']      = 'complete';
 			$scan['finished_at'] = gmdate( 'Y-m-d H:i:s' );
-			self::store_scan( $scan );
-			return;
 		}
-		self::schedule( $scan_id );
+		$scan['attempts'] = 0;
+		self::store_scan( $scan );
+		wp_clear_scheduled_hook( self::CRON_HOOK, array( $scan_id ) );
+		if ( 'complete' !== $scan['status'] ) {
+			self::schedule( $scan_id, 1 );
+		}
+	}
+
+	/** The first unchecked URL whose host may still be asked in this step, or null. */
+	private static function next_url( &$scan, $hosts ) {
+		$count = count( $scan['queue'] );
+		while ( $scan['next_index'] < $count && isset( $scan['results'][ hash( 'sha256', $scan['queue'][ $scan['next_index'] ]['url'] ) ] ) ) {
+			$scan['next_index']++;
+		}
+		for ( $index = $scan['next_index']; $index < $count; $index++ ) {
+			$entry = $scan['queue'][ $index ];
+			if ( isset( $scan['results'][ hash( 'sha256', $entry['url'] ) ] ) ) {
+				continue;
+			}
+			$url  = isset( $entry['at'] ) ? $entry['at'] : $entry['url'];
+			$host = self::url_host( $url );
+			// An internal URL may need no request, so it is tried once even when its host is at the limit.
+			if ( ! isset( $hosts[ $host ] ) || $hosts[ $host ] < self::HOST_URLS || ( empty( $entry['http'] ) && self::internal_url( $url ) ) ) {
+				return $index;
+			}
+		}
+		return null;
+	}
+
+	/** Gives up the URL or post on which several steps in a row died. */
+	private static function skip_current( &$scan ) {
+		$index = self::next_url( $scan, array() );
+		if ( null !== $index ) {
+			$url = $scan['queue'][ $index ]['url'];
+			$scan['results'][ hash( 'sha256', $url ) ] = self::result( 'unknown', $url );
+		} elseif ( $scan['post_offset'] < count( $scan['post_ids'] ) ) {
+			$scan['post_offset']++;
+		}
+		$scan['attempts'] = 0;
 	}
 
 	private static function discover_post( &$scan ) {
 		$post_id = absint( $scan['post_ids'][ $scan['post_offset'] ] );
 		$scan['post_offset']++;
 		$post = $post_id ? get_post( $post_id ) : null;
-		if ( $post && 'publish' === $post->post_status ) {
+		if ( self::is_public_post( $post ) ) {
 			$permalink = (string) get_permalink( $post );
 			try {
 				$sources = self::extract_post_urls( $post );
 			} catch ( Throwable $e ) {
 				$sources = array();
 			}
+			$seen = array();
 			foreach ( $sources as $source ) {
 				$url = self::canonical_url( self::resolve_url( $source['url'], $permalink ) );
-				if ( '' === $url ) {
+				$key = hash( 'sha256', $url );
+				if ( '' === $url || isset( $seen[ $key ] ) ) {
 					continue;
 				}
-				$key = hash( 'sha256', $url );
+				$seen[ $key ] = true;
 				if ( ! isset( $scan['url_index'][ $key ] ) ) {
 					if ( count( $scan['queue'] ) >= self::MAX_URLS ) {
+						$scan['truncated'] = true;
 						continue;
 					}
 					$scan['url_index'][ $key ] = count( $scan['queue'] );
-					$scan['queue'][] = array( 'url' => $url, 'sources' => array() );
+					$scan['queue'][]           = array( 'url' => $url, 'sources' => array(), 'source_count' => 0 );
 				}
-				$index  = $scan['url_index'][ $key ];
-				$source = array(
-					'post_id'     => $post_id,
-					'title'       => (string) $post->post_title,
-					'permalink'   => $permalink,
-					'source_type' => $source['type'],
-				);
-				if ( ! isset( $scan['queue'][ $index ]['sources'][ $post_id ] ) ) {
-					$scan['queue'][ $index ]['sources'][ $post_id ] = $source;
+				$entry = &$scan['queue'][ $scan['url_index'][ $key ] ];
+				if ( ! isset( $entry['sources'][ $post_id ] ) ) {
+					$entry['source_count']++;
+					if ( count( $entry['sources'] ) < self::MAX_SOURCES ) {
+						$entry['sources'][ $post_id ] = $source['type'];
+					}
 				}
-				if ( isset( $scan['results'][ $key ] ) ) {
-					$scan['results'][ $key ]['sources'] = array_values( $scan['queue'][ $index ]['sources'] );
-				}
+				unset( $entry );
 			}
 		}
-		$scan['status'] = 'running';
+		$scan['attempts'] = 0;
 		self::store_scan( $scan );
 	}
 
-	private static function check_url( $url ) {
-		$current  = $url;
-		$visited  = array();
-		$redirect = false;
-		for ( $hop = 0; $hop <= self::MAX_REDIRECTS; $hop++ ) {
-			$key = hash( 'sha256', $current );
+	/**
+	 * Follows one URL to its end. Returns null when a host is at its limit for this step or busy: $entry then keeps the
+	 * place in the redirect chain, and a later step goes on from there.
+	 *
+	 * @param array<string, mixed> $entry Queue entry.
+	 * @param array<string, int>   $hosts URLs sent to each host in this step.
+	 * @return array<string, mixed>|null
+	 */
+	private static function check_url( &$entry, &$hosts ) {
+		$current = isset( $entry['at'] ) ? $entry['at'] : $entry['url'];
+		$visited = array();
+		$counted = array();
+		for ( $hop = isset( $entry['hops'] ) ? $entry['hops'] : 0; $hop <= self::MAX_REDIRECTS; $hop++ ) {
+			$redirect = $hop > 0;
+			$key      = hash( 'sha256', $current );
 			if ( isset( $visited[ $key ] ) ) {
 				return self::result( 'unknown', $current );
 			}
 			$visited[ $key ] = true;
-			if ( self::internal_url( $current ) ) {
+			if ( empty( $entry['http'] ) && self::internal_url( $current ) ) {
 				$post_id = function_exists( 'url_to_postid' ) ? absint( url_to_postid( $current ) ) : 0;
 				if ( $post_id ) {
-					$linked_post = get_post( $post_id );
-					if ( ! $linked_post || 'publish' !== $linked_post->post_status || '' !== (string) $linked_post->post_password ) {
+					if ( ! self::is_public_post( get_post( $post_id ) ) ) {
 						return self::result( 'unknown', $current );
 					}
 					return self::result( $redirect ? 'redirected' : 'ok', $current );
@@ -294,16 +388,27 @@ final class WPCMCP_Link_Check {
 				}
 			}
 
-			$safety = self::safe_to_request( $current );
+			$host = self::url_host( $current );
+			if ( ! isset( $counted[ $host ] ) && isset( $hosts[ $host ] ) && $hosts[ $host ] >= self::HOST_URLS ) {
+				return self::wait( $entry, $current, $hop );
+			}
+
+			$ip     = '';
+			$safety = self::safe_to_request( $current, $ip );
 			if ( 'safe' !== $safety ) {
 				return self::result( 'dns' === $safety ? 'broken' : 'unknown', $current );
 			}
-
-			$host = self::url_host( $current );
 			if ( ! self::acquire_host_lock( $host ) ) {
-				return self::result( 'unknown', $current, false, true );
+				$hosts[ $host ] = self::HOST_URLS;
+				return self::wait( $entry, $current, $hop );
 			}
+			if ( ! isset( $counted[ $host ] ) ) {
+				$counted[ $host ] = true;
+				$hosts[ $host ]   = isset( $hosts[ $host ] ) ? $hosts[ $host ] + 1 : 1;
+			}
+			$entry['http'] = false;
 			try {
+				self::set_pin( $current, $ip );
 				$args = array( 'timeout' => self::REQUEST_TIMEOUT, 'redirection' => 0, 'reject_unsafe_urls' => true );
 				$head = wp_safe_remote_head( $current, $args );
 				if ( is_wp_error( $head ) ) {
@@ -324,21 +429,18 @@ final class WPCMCP_Link_Check {
 					$response = $head;
 				}
 			} finally {
+				self::$curl_options = null;
 				self::release_host_lock( $host );
 			}
 
 			if ( self::is_redirect_code( $code ) ) {
 				$location = wp_remote_retrieve_header( $response, 'location' );
 				$location = is_string( $location ) ? trim( $location ) : '';
-				if ( '' === $location || $hop >= self::MAX_REDIRECTS ) {
+				$next     = '' === $location ? '' : self::canonical_url( self::resolve_url( $location, $current ) );
+				if ( '' === $next || $hop >= self::MAX_REDIRECTS ) {
 					return self::result( 'unknown', $current );
 				}
-				$next = self::resolve_url( $location, $current );
-				if ( '' === $next ) {
-					return self::result( 'unknown', $current );
-				}
-				$current  = self::canonical_url( $next );
-				$redirect = true;
+				$current = $next;
 				continue;
 			}
 
@@ -359,18 +461,50 @@ final class WPCMCP_Link_Check {
 		return self::result( 'unknown', $current );
 	}
 
-	private static function result( $status, $final_url, $pause = false, $deferred = false ) {
+	private static function wait( &$entry, $current, $hop ) {
+		$entry['at']   = $current;
+		$entry['hops'] = $hop;
+		$entry['http'] = true;
+		return null;
+	}
+
+	/** cURL must connect to the address that was checked. Without this, a second DNS lookup could give another one. */
+	private static function set_pin( $url, $ip ) {
+		$parts   = parse_url( $url );
+		$port    = isset( $parts['port'] ) ? (int) $parts['port'] : ( 'https' === $parts['scheme'] ? 443 : 80 );
+		$options = array( CURLOPT_PROXY => '', CURLOPT_FOLLOWLOCATION => false );
+		if ( $ip !== $parts['host'] ) {
+			$options[ CURLOPT_RESOLVE ] = array( $parts['host'] . ':' . $port . ':' . $ip );
+		}
+		self::$curl_options = $options;
+	}
+
+	/** Runs on http_api_curl. Requests of other code are left alone. */
+	public static function pin_connection( $handle ) {
+		if ( null !== self::$curl_options ) {
+			curl_setopt_array( $handle, self::$curl_options );
+		}
+	}
+
+	/** @return array<int, mixed>|null cURL options for the request in flight. */
+	public static function curl_options() {
+		return self::$curl_options;
+	}
+
+	private static function result( $status, $final_url, $pause = false ) {
 		$result = array( 'status' => $status, 'final_url' => $final_url );
 		if ( $pause ) {
 			$result['_pause'] = true;
 		}
-		if ( $deferred ) {
-			$result['_deferred'] = true;
-		}
 		return $result;
 	}
 
-	private static function safe_to_request( $url ) {
+	/** Returns safe, unsafe or dns. For safe, $address is the checked IP address to connect to. */
+	private static function safe_to_request( $url, &$address ) {
+		// Only cURL can be held to the checked address. A proxy does its own DNS lookup.
+		if ( ! function_exists( 'curl_init' ) || ! function_exists( 'curl_exec' ) || self::uses_proxy( $url ) ) {
+			return 'unsafe';
+		}
 		$parts = parse_url( $url );
 		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
 			return 'unsafe';
@@ -385,7 +519,12 @@ final class WPCMCP_Link_Check {
 
 		$host = strtolower( trim( $parts['host'], '[]' ) );
 		if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
-			return self::is_public_ip( $host ) ? ( false !== wp_http_validate_url( $url ) ? 'safe' : 'unsafe' ) : 'unsafe';
+			$address = $host;
+			return self::is_public_ip( $host ) && false !== wp_http_validate_url( $url ) ? 'safe' : 'unsafe';
+		}
+		// Plain host names only, so PHP and cURL cannot read the name in different ways.
+		if ( 1 !== preg_match( '/\A[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\z/', $host ) ) {
+			return 'unsafe';
 		}
 
 		$ips = self::resolve_host_ips( $host );
@@ -397,22 +536,28 @@ final class WPCMCP_Link_Check {
 				return 'unsafe';
 			}
 		}
+		$address = $ips[0];
 		return false !== wp_http_validate_url( $url ) ? 'safe' : 'unsafe';
 	}
 
-	private static function resolve_host_ips( $host ) {
-		if ( ! function_exists( 'dns_get_record' ) ) {
-			return new WP_Error( 'wpcmcp_link_dns_failed', 'DNS lookup failed.' );
+	private static function uses_proxy( $url ) {
+		if ( ! class_exists( 'WP_HTTP_Proxy' ) ) {
+			return false;
 		}
-		$records = @dns_get_record( $host, DNS_A | DNS_AAAA );
-		$ips     = array();
-		if ( is_array( $records ) ) {
-			foreach ( $records as $record ) {
-				if ( ! empty( $record['ip'] ) ) {
-					$ips[] = $record['ip'];
-				}
-				if ( ! empty( $record['ipv6'] ) ) {
-					$ips[] = $record['ipv6'];
+		$proxy = new WP_HTTP_Proxy();
+		return $proxy->is_enabled() && $proxy->send_through_proxy( $url );
+	}
+
+	/** IPv4 addresses come first, because more servers can reach them. Each type is asked alone, so one failure does not hide the other. */
+	private static function resolve_host_ips( $host ) {
+		$ips = array();
+		if ( is_callable( self::$lookup ) ) {
+			foreach ( array( DNS_A => 'ip', DNS_AAAA => 'ipv6' ) as $type => $field ) {
+				$records = @call_user_func( self::$lookup, $host, $type );
+				foreach ( is_array( $records ) ? $records : array() as $record ) {
+					if ( ! empty( $record[ $field ] ) ) {
+						$ips[] = $record[ $field ];
+					}
 				}
 			}
 		}
@@ -437,6 +582,7 @@ final class WPCMCP_Link_Check {
 				0 === $a || 10 === $a || 127 === $a || 224 <= $a ||
 				( 100 === $a && 64 <= $c && 127 >= $c ) ||
 				( 169 === $a && 254 === $c ) ||
+				'168.63.129.16' === inet_ntop( $packed ) || // Azure's platform address.
 				( 172 === $a && 16 <= $c && 31 >= $c ) ||
 				( 192 === $a && 168 === $c ) ||
 				( 192 === $a && 0 === $c && 0 === $d ) ||
@@ -455,11 +601,17 @@ final class WPCMCP_Link_Check {
 		if ( 16 === strlen( $packed ) && substr( $packed, 0, 10 ) === str_repeat( "\0", 10 ) && "\xff\xff" === substr( $packed, 10, 2 ) ) {
 			return self::is_public_ip( inet_ntop( substr( $packed, 12, 4 ) ) );
 		}
-		if ( 16 === strlen( $packed ) && ( "\x20\x02" === substr( $packed, 0, 2 ) || "\x20\x01\x00\x00" === substr( $packed, 0, 4 ) || "\x00\x64\xff\x9b" === substr( $packed, 0, 4 ) ) ) {
-			// 6to4, Teredo, and NAT64 can encode an otherwise private IPv4 destination.
+		// Of the rest, only global unicast (2000::/3) is public. Not in it: loopback, unique local, link-local, site-local, multicast and NAT64.
+		$b = array_values( unpack( 'C4', $packed ) );
+		if ( 0x20 !== ( $b[0] & 0xe0 ) ) {
 			return false;
 		}
-		return false !== filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
+		// 2001::/23 (Teredo and other special uses), 2001:db8::/32 and 3fff::/20 (documentation), 2002::/16 (6to4).
+		return ! (
+			( 0x20 === $b[0] && 0x01 === $b[1] && ( $b[2] < 2 || ( 0x0d === $b[2] && 0xb8 === $b[3] ) ) ) ||
+			( 0x20 === $b[0] && 0x02 === $b[1] ) ||
+			( 0x3f === $b[0] && 0xff === $b[1] && $b[2] < 0x10 )
+		);
 	}
 
 	private static function is_dns_error( $error ) {
@@ -513,6 +665,11 @@ final class WPCMCP_Link_Check {
 		if ( class_exists( 'WPCMCP_Elementor_Support' ) && metadata_exists( 'post', $post->ID, '_elementor_data' ) ) {
 			try {
 				$data = WPCMCP_Elementor_Support::get_raw_data( $post->ID );
+				if ( ! is_array( $data ) ) {
+					// Cron runs without a user, and Elementor then refuses the document. The post is public, so the saved data is read.
+					$saved = get_post_meta( $post->ID, '_elementor_data', true );
+					$data  = is_string( $saved ) ? json_decode( $saved, true ) : $saved;
+				}
 				if ( is_array( $data ) ) {
 					self::collect_elementor_urls( $data, $out );
 				}
@@ -527,7 +684,8 @@ final class WPCMCP_Link_Check {
 		if ( ! is_string( $srcset ) || '' === trim( $srcset ) ) {
 			return;
 		}
-		foreach ( explode( ',', $srcset ) as $candidate ) {
+		// A URL may contain commas, so only a comma before a space or after a descriptor (300w, 2x) splits.
+		foreach ( preg_split( '/,\s+|(?<=[0-9]w|[0-9]x),/', $srcset ) as $candidate ) {
 			$pieces = preg_split( '/\s+/', trim( $candidate ) );
 			if ( ! empty( $pieces[0] ) ) {
 				self::append_url( $out, $pieces[0], 'html' );
@@ -663,6 +821,9 @@ final class WPCMCP_Link_Check {
 		$home = parse_url( home_url( '/' ) );
 		$home_path = is_array( $home ) && isset( $home['path'] ) ? rtrim( rawurldecode( $home['path'] ), '/' ) : '';
 		$path = rawurldecode( $parts['path'] );
+		if ( false !== strpos( $path, '/.' ) || false !== strpos( $path, "\0" ) ) {
+			return false; // Servers usually refuse hidden files such as .env, so the file being there proves nothing.
+		}
 		if ( '' !== $home_path ) {
 			if ( $path === $home_path ) {
 				$path = '/';
@@ -714,33 +875,26 @@ final class WPCMCP_Link_Check {
 		}
 	}
 
-	private static function schedule( $scan_id ) {
-		if ( function_exists( 'wp_schedule_single_event' ) ) {
-			wp_schedule_single_event( time() + 1, self::CRON_HOOK, array( $scan_id ) );
-		}
+	private static function schedule( $scan_id, $seconds = 1 ) {
+		wp_schedule_single_event( time() + $seconds, self::CRON_HOOK, array( $scan_id ) );
 	}
 
+	private static function add_scan( $scan ) {
+		$ids   = get_option( self::OPTION, array() );
+		$ids   = is_array( $ids ) ? array_values( array_filter( $ids, 'is_string' ) ) : array();
+		$ids[] = $scan['scan_id'];
+		add_option( self::SCAN_OPTION . $scan['scan_id'], $scan, '', false );
+		while ( count( $ids ) > self::KEEP_SCANS ) {
+			$oldest = array_shift( $ids );
+			delete_option( self::SCAN_OPTION . $oldest );
+			wp_clear_scheduled_hook( self::CRON_HOOK, array( $oldest ) );
+		}
+		update_option( self::OPTION, $ids, false );
+	}
+
+	/** Changes the row of an existing scan. When another process removed the scan, WordPress updates no row and adds none. */
 	private static function store_scan( $scan ) {
-		$state = get_option( self::OPTION, array( 'order' => array(), 'items' => array() ) );
-		if ( ! is_array( $state ) ) {
-			$state = array( 'order' => array(), 'items' => array() );
-		}
-		if ( ! isset( $state['order'] ) || ! is_array( $state['order'] ) ) {
-			$state['order'] = array();
-		}
-		if ( ! isset( $state['items'] ) || ! is_array( $state['items'] ) ) {
-			$state['items'] = array();
-		}
-		if ( ! isset( $state['items'][ $scan['scan_id'] ] ) ) {
-			$state['order'][] = $scan['scan_id'];
-		}
-		$state['items'][ $scan['scan_id'] ] = $scan;
-		$state['order'] = array_values( array_unique( $state['order'] ) );
-		while ( count( $state['order'] ) > 3 ) {
-			$oldest = array_shift( $state['order'] );
-			unset( $state['items'][ $oldest ] );
-		}
-		update_option( self::OPTION, $state, false );
+		update_option( self::SCAN_OPTION . $scan['scan_id'], $scan, false );
 	}
 
 	private static function load_scan_from_input( $input ) {
@@ -753,8 +907,8 @@ final class WPCMCP_Link_Check {
 		if ( '' === $scan_id ) {
 			return null;
 		}
-		$state = get_option( self::OPTION, array() );
-		return is_array( $state ) && isset( $state['items'][ $scan_id ] ) && is_array( $state['items'][ $scan_id ] ) ? $state['items'][ $scan_id ] : null;
+		$scan = get_option( self::SCAN_OPTION . $scan_id, null );
+		return is_array( $scan ) && isset( $scan['scan_id'] ) && $scan_id === $scan['scan_id'] ? $scan : null;
 	}
 
 	private static function counts( $scan ) {
@@ -778,6 +932,7 @@ final class WPCMCP_Link_Check {
 			'unknown'     => array( 'type' => 'integer' ),
 			'pending'     => array( 'type' => 'integer' ),
 			'discovery_pending' => array( 'type' => 'integer' ),
+			'truncated'   => array( 'type' => 'boolean' ),
 			'created_at'  => array( 'type' => 'string' ),
 			'finished_at' => array( 'type' => 'string' ),
 		);
@@ -795,6 +950,7 @@ final class WPCMCP_Link_Check {
 			'url'       => array( 'type' => 'string' ),
 			'status'    => array( 'type' => 'string', 'enum' => array( 'ok', 'broken', 'redirected', 'unknown' ) ),
 			'final_url' => array( 'type' => 'string' ),
+			'source_count' => array( 'type' => 'integer' ),
 			'sources'   => array(
 				'type'  => 'array',
 				'items' => array( 'type' => 'object', 'properties' => $source_properties, 'required' => array_keys( $source_properties ), 'additionalProperties' => false ),

@@ -80,14 +80,43 @@ if ( ! function_exists( 'wp_remote_retrieve_header' ) ) {
 	function wp_remote_retrieve_header( $response, $name ) { $headers = isset( $response['headers'] ) ? $response['headers'] : array(); return isset( $headers[ strtolower( $name ) ] ) ? $headers[ strtolower( $name ) ] : ''; }
 }
 
+if ( ! function_exists( 'wp_clear_scheduled_hook' ) ) {
+	function wp_clear_scheduled_hook( $hook, $args = array() ) {
+		$GLOBALS['wpcmcp_link_scheduled'] = array_values( array_filter( $GLOBALS['wpcmcp_link_scheduled'], static function ( $e ) use ( $hook, $args ) { return $e['hook'] !== $hook || $e['args'] !== $args; } ) );
+		return 1;
+	}
+}
+/* The PHP here may have no cURL. The module needs only these names; the stub below records the options it sets. */
+foreach ( array( 'CURLOPT_RESOLVE' => 10203, 'CURLOPT_PROXY' => 10004, 'CURLOPT_FOLLOWLOCATION' => 52 ) as $name => $value ) { if ( ! defined( $name ) ) { define( $name, $value ); } }
+if ( ! function_exists( 'curl_init' ) ) {
+	function curl_init() { return new stdClass(); }
+	function curl_exec( $handle ) { return false; }
+	function curl_setopt_array( $handle, $options ) { $handle->options = $options; return true; }
+}
+
 function wpcmcp_link_fake_http( $method, $url, $args ) {
+	do_action( 'http_api_curl', curl_init(), $args, $url );
+	$GLOBALS['wpcmcp_link_curl'][] = method_exists( 'WPCMCP_Link_Check', 'curl_options' ) ? WPCMCP_Link_Check::curl_options() : null;
 	$GLOBALS['wpcmcp_link_requests'][] = array( 'method' => $method, 'url' => $url, 'args' => $args );
 	$key = $method . ' ' . $url;
 	if ( isset( $GLOBALS['wpcmcp_link_responses'][ $key ] ) ) { return $GLOBALS['wpcmcp_link_responses'][ $key ]; }
 	return array( 'response' => array( 'code' => 200 ), 'headers' => array(), 'body' => '' );
 }
+/* DNS answers for this test: host => list of addresses, or a missing host for a failed lookup. */
+function wpcmcp_link_dns( $host, $type ) {
+	$GLOBALS['wpcmcp_link_dns_calls'][] = $host;
+	$out = array();
+	foreach ( isset( $GLOBALS['wpcmcp_link_dns'][ $host ] ) ? $GLOBALS['wpcmcp_link_dns'][ $host ] : array() as $ip ) {
+		$v6 = false !== strpos( $ip, ':' );
+		if ( $type & ( $v6 ? DNS_AAAA : DNS_A ) ) { $out[] = $v6 ? array( 'ipv6' => $ip ) : array( 'ip' => $ip ); }
+	}
+	return $out;
+}
 function wpcmcp_link_reset_fixture() {
 	wps_reset();
+	$GLOBALS['wpcmcp_link_dns'] = array();
+	$GLOBALS['wpcmcp_link_curl'] = array();
+	if ( property_exists( 'WPCMCP_Link_Check', 'lookup' ) ) { WPCMCP_Link_Check::$lookup = 'wpcmcp_link_dns'; }
 	$GLOBALS['wpcmcp_link_requests'] = array();
 	$GLOBALS['wpcmcp_link_responses'] = array();
 	$GLOBALS['wpcmcp_link_post_ids'] = array();
@@ -225,7 +254,7 @@ check( 'password protected content is not checked behind its gate', 'unknown' ==
 /* Each cron step checks at most 20 URLs and applies the five-second timeout to each request. */
 wpcmcp_link_reset_fixture();
 $content = '';
-for ( $i = 0; $i < 2001; $i++ ) { $content .= '<a href="https://8.8.8.8/cap-' . $i . '">item</a>'; }
+for ( $i = 0; $i < 2001; $i++ ) { $content .= '<a href="https://8.8.' . ( $i % 200 ) . '.8/cap-' . $i . '">item</a>'; }
 $scan_id = wpcmcp_link_scan( array( 9 => $content ) );
 WPCMCP_Link_Check::run_step( $scan_id );
 check( 'one cron step checks at most 20 URLs', 20 === count( $GLOBALS['wpcmcp_link_requests'] ), $GLOBALS['wpcmcp_link_requests'] );
@@ -233,6 +262,129 @@ $timeouts = array_filter( $GLOBALS['wpcmcp_link_requests'], static function ( $r
 check( 'each request has a five-second timeout and manual redirect handling', 0 === count( $timeouts ), $timeouts );
 $status = call( 'link-scan-status', array( 'scan_id' => $scan_id ) );
 check( 'one scan is capped at 2,000 unique URLs', 2000 === ( $status['total'] ?? 0 ), $status );
+check( 'the status says that URLs over the cap were left out', true === ( $status['truncated'] ?? null ), $status );
+
+/* One step sends at most two URLs to one host, and the rest follow in later steps. */
+wpcmcp_link_reset_fixture();
+$content = '';
+for ( $i = 0; $i < 5; $i++ ) { $content .= '<a href="https://8.8.8.8/host-' . $i . '">a</a><a href="https://1.1.1.1/host-' . $i . '">b</a>'; }
+$scan_id = wpcmcp_link_scan( array( 11 => $content ) );
+$steps = array();
+for ( $i = 0; $i < 3; $i++ ) {
+	$GLOBALS['wpcmcp_link_requests'] = array();
+	WPCMCP_Link_Check::run_step( $scan_id );
+	$steps[] = array_count_values( array_map( static function ( $q ) { return parse_url( $q['url'], PHP_URL_HOST ); }, $GLOBALS['wpcmcp_link_requests'] ) );
+}
+check( 'a step checks at most 2 URLs per host', array( array( '8.8.8.8' => 2, '1.1.1.1' => 2 ), array( '8.8.8.8' => 2, '1.1.1.1' => 2 ), array( '8.8.8.8' => 1, '1.1.1.1' => 1 ) ) === $steps, $steps );
+check( 'all URLs of the two hosts are checked in the end', 10 === wpcmcp_link_results( $scan_id )['total'] && 'complete' === call( 'link-scan-status', array( 'scan_id' => $scan_id ) )['status'] );
+
+/* The limit also counts hosts reached through a redirect, and a waiting chain goes on without repeating its first hops. */
+wpcmcp_link_reset_fixture();
+$content = '';
+for ( $i = 1; $i < 5; $i++ ) {
+	$GLOBALS['wpcmcp_link_responses'][ "HEAD https://9.9.9.$i/go" ] = array( 'response' => array( 'code' => 302 ), 'headers' => array( 'location' => "https://1.1.1.1/t$i" ) );
+	$content .= "<a href=\"https://9.9.9.$i/go\">x</a>";
+}
+$scan_id = wpcmcp_link_scan( array( 12 => $content ) );
+WPCMCP_Link_Check::run_step( $scan_id );
+$to = count( array_filter( $GLOBALS['wpcmcp_link_requests'], static function ( $q ) { return 0 === strpos( $q['url'], 'https://1.1.1.1/' ); } ) );
+check( 'redirect targets count against the limit for their host', 2 === $to, $GLOBALS['wpcmcp_link_requests'] );
+wpcmcp_link_run_to_end( $scan_id );
+$item = wpcmcp_link_item( wpcmcp_link_results( $scan_id ), 'https://9.9.9.4/go' );
+check( 'a waiting redirect chain is finished later without a repeated request', 8 === count( $GLOBALS['wpcmcp_link_requests'] ) && 'redirected' === ( $item['status'] ?? '' ) && 'https://1.1.1.1/t4' === ( $item['final_url'] ?? '' ), $GLOBALS['wpcmcp_link_requests'] );
+
+/* DNS: the checked address is the one cURL connects to, so a second lookup cannot return another address. */
+wpcmcp_link_reset_fixture();
+$GLOBALS['wpcmcp_link_dns'] = array(
+	'public.test'  => array( '2606:4700::1111', '93.184.216.34' ),
+	'mixed.test'   => array( '93.184.216.34', '10.0.0.5' ),
+	'mixed6.test'  => array( '93.184.216.34', '::1' ),
+	'meta.test'    => array( '169.254.169.254' ),
+);
+$scan_id = wpcmcp_link_scan( array( 13 => '<a href="https://public.test/a">a</a><a href="http://mixed.test/">b</a><a href="http://mixed6.test/">c</a><a href="http://meta.test/">d</a><a href="http://nowhere.test/">e</a>' ) );
+wpcmcp_link_run_to_end( $scan_id );
+check( 'only the host whose every address is public is requested', array( 'https://public.test/a' ) === array_column( $GLOBALS['wpcmcp_link_requests'], 'url' ), $GLOBALS['wpcmcp_link_requests'] );
+$options = isset( $GLOBALS['wpcmcp_link_curl'][0] ) ? $GLOBALS['wpcmcp_link_curl'][0] : null;
+check( 'the connection is pinned to the checked address, without a proxy or automatic redirects', is_array( $options ) && array( 'public.test:443:93.184.216.34' ) === $options[ CURLOPT_RESOLVE ] && '' === $options[ CURLOPT_PROXY ] && false === $options[ CURLOPT_FOLLOWLOCATION ], $options );
+check( 'no pin is left for requests of other code', method_exists( 'WPCMCP_Link_Check', 'curl_options' ) && null === WPCMCP_Link_Check::curl_options() );
+check( 'the module listens to http_api_curl', has_filter( 'http_api_curl' ) );
+$results = wpcmcp_link_results( $scan_id );
+check( 'a host without an address is broken, a private one is unknown', 'broken' === ( wpcmcp_link_item( $results, 'http://nowhere.test/' )['status'] ?? '' ) && 'unknown' === ( wpcmcp_link_item( $results, 'http://meta.test/' )['status'] ?? '' ), $results );
+
+/* Special addresses that PHP's own filters let through, other ports, schemes and spellings. */
+wpcmcp_link_reset_fixture();
+$special = array( '168.63.129.16', '100.100.100.200', '192.0.0.192', '::7f00:1', '::10.0.0.1', '::ffff:0:10.0.0.1', 'fec0::1', 'ff02::1', '100::1', '2001:db8::1', '2001:20::1', '3fff::1', '5f00::1', 'fd00:ec2::254' );
+$content = '';
+foreach ( $special as $i => $ip ) { $GLOBALS['wpcmcp_link_dns'][ "s$i.test" ] = array( $ip ); $content .= "<a href=\"http://s$i.test/\">x</a>"; }
+$GLOBALS['wpcmcp_link_dns']['ports.test'] = array( '93.184.216.34' );
+$GLOBALS['wpcmcp_link_dns']['ports.test.'] = array( '93.184.216.34' );
+foreach ( array( 'http://ports.test:22/', 'http://ports.test:6379/', 'http://user:pw@ports.test/', 'http://ports.test./', 'http://2130706433/', 'http://0x7f.0.0.1/', 'http://127.1/', 'ftp://ports.test/', 'gopher://ports.test/', 'file:///etc/passwd' ) as $url ) { $content .= '<a href="' . $url . '">x</a>'; }
+$GLOBALS['wpcmcp_link_responses']['HEAD https://8.8.8.8/to-user'] = array( 'response' => array( 'code' => 302 ), 'headers' => array( 'location' => 'http://a:b@10.0.0.1/' ) );
+$GLOBALS['wpcmcp_link_responses']['HEAD https://8.8.8.8/to-file'] = array( 'response' => array( 'code' => 302 ), 'headers' => array( 'location' => 'file:///etc/passwd' ) );
+$scan_id = wpcmcp_link_scan( array( 14 => $content . '<a href="https://8.8.8.8/to-user">x</a><a href="https://8.8.8.8/to-file">x</a>' ) );
+wpcmcp_link_run_to_end( $scan_id );
+check( 'special addresses, ports, schemes, credentials and number hosts are never requested', array( 'https://8.8.8.8/to-user', 'https://8.8.8.8/to-file' ) === array_column( $GLOBALS['wpcmcp_link_requests'], 'url' ), array_column( $GLOBALS['wpcmcp_link_requests'], 'url' ) );
+$item = wpcmcp_link_item( wpcmcp_link_results( $scan_id ), 'https://8.8.8.8/to-user' );
+check( 'a redirect with credentials is unknown and names the last page', 'unknown' === ( $item['status'] ?? '' ) && 'https://8.8.8.8/to-user' === ( $item['final_url'] ?? '' ), $item );
+
+/* A process that dies in a step: the next step is already scheduled, and a URL that kills every step is given up. */
+wpcmcp_link_reset_fixture();
+$scan_id = wpcmcp_link_scan( array( 15 => '<a href="https://8.8.8.8/first">a</a><a href="https://1.1.1.1/kill">b</a><a href="https://9.9.9.9/last">c</a>' ) );
+$GLOBALS['wpcmcp_link_scheduled'] = array();
+$seen = null;
+$GLOBALS['wps_hooks']['http_api_curl'][99][] = array( static function ( $h, $a, $url ) use ( &$seen ) { if ( 'https://1.1.1.1/kill' === $url ) { $seen = $GLOBALS['wpcmcp_link_scheduled']; } }, 3 );
+WPCMCP_Link_Check::run_step( $scan_id );
+check( 'the next step is scheduled before the requests, so a killed step does not end the scan', array( array( 'hook' => 'wpcmcp_link_check_step', 'args' => array( $scan_id ) ) ) === $seen, $seen );
+unset( $GLOBALS['wps_hooks']['http_api_curl'][99] );
+check( 'a finished scan leaves no scheduled step', 'complete' === call( 'link-scan-status', array( 'scan_id' => $scan_id ) )['status'] && array() === $GLOBALS['wpcmcp_link_scheduled'], $GLOBALS['wpcmcp_link_scheduled'] );
+
+wpcmcp_link_reset_fixture();
+$scan_id = wpcmcp_link_scan( array( 16 => '<a href="https://1.1.1.1/kill">b</a><a href="https://9.9.9.9/last">c</a>' ) );
+/* The state after three steps that died on the first URL. */
+$name = 'wpcmcp_link_scan_' . $scan_id;
+if ( isset( $GLOBALS['wps']['options'][ $name ] ) ) {
+	$kill = 'https://1.1.1.1/kill';
+	$GLOBALS['wps']['options'][ $name ]['queue']       = array( array( 'url' => $kill, 'sources' => array( 16 => 'html' ), 'source_count' => 1 ) );
+	$GLOBALS['wps']['options'][ $name ]['url_index']   = array( hash( 'sha256', $kill ) => 0 );
+	$GLOBALS['wps']['options'][ $name ]['attempts']    = 3;
+}
+wpcmcp_link_run_to_end( $scan_id );
+check( 'a URL that ended three steps is given up as unknown, and the scan goes on', 0 === wpcmcp_link_requests_for( 'https://1.1.1.1/kill' ) && 1 === wpcmcp_link_requests_for( 'https://9.9.9.9/last' ) && 'unknown' === ( wpcmcp_link_item( wpcmcp_link_results( $scan_id ), 'https://1.1.1.1/kill' )['status'] ?? '' ), $GLOBALS['wpcmcp_link_requests'] );
+
+/* A scan that starts while another one is running is not lost. */
+wpcmcp_link_reset_fixture();
+$scan_id = wpcmcp_link_scan( array( 17 => '<a href="https://8.8.8.8/slow">a</a>' ) );
+$before  = $GLOBALS['wps']['options'];
+$second  = call( 'link-scan-start' );
+$shared  = array();
+foreach ( $before as $name => $value ) { if ( false !== strpos( $name, 'wpcmcp_link_scan' ) && is_array( $value ) && false !== strpos( json_encode( $value ), 'post_ids' ) ) { $shared[] = $name; } }
+check( 'each scan has its own option, so a running step cannot overwrite another scan', array( 'wpcmcp_link_scan_' . $scan_id ) === $shared, $shared );
+
+/* Password-protected content is behind a login: neither its links nor its title are read. */
+wpcmcp_link_reset_fixture();
+wps_post( 18, array( 'post_type' => 'post', 'post_status' => 'publish', 'post_password' => 'pw', 'post_content' => '<a href="https://8.8.8.8/secret">a</a>' ) );
+$scan = call( 'link-scan-start' );
+wpcmcp_link_run_to_end( $scan['scan_id'] );
+check( 'links in password-protected content are not read', 0 === wpcmcp_link_results( $scan['scan_id'] )['total'] && array() === $GLOBALS['wpcmcp_link_requests'], $GLOBALS['wpcmcp_link_requests'] );
+$scan_id = wpcmcp_link_scan( array( 19 => '<a href="https://8.8.8.8/later-private">a</a>' ) );
+wpcmcp_link_run_to_end( $scan_id );
+wps_post( 19, array( 'post_type' => 'post', 'post_status' => 'private', 'post_title' => 'Hidden title' ) );
+check( 'a source that is no longer public is not named', false === strpos( json_encode( wpcmcp_link_results( $scan_id ) ), 'Hidden title' ) );
+
+/* Cron has no user, so the support class refuses the Elementor document. The saved data is read instead. */
+wpcmcp_link_reset_fixture();
+wps_post( 20, array( 'post_type' => 'page', 'post_status' => 'publish', 'post_content' => '' ) );
+$GLOBALS['wps']['meta'][20]['_elementor_data'] = json_encode( array( array( 'settings' => array( 'link' => array( 'url' => 'https://8.8.8.8/from-elementor' ) ) ) ) );
+WPCMCP_Elementor_Support::$data[20] = new WP_Error( 'wpcmcp_elementor_document_forbidden', 'no user' );
+$scan = call( 'link-scan-start' );
+wpcmcp_link_run_to_end( $scan['scan_id'] );
+check( 'Elementor links are found when no user is signed in, as in cron', 1 === wpcmcp_link_requests_for( 'https://8.8.8.8/from-elementor' ), $GLOBALS['wpcmcp_link_requests'] );
+
+/* A comma inside an image URL is part of the URL. */
+wpcmcp_link_reset_fixture();
+$scan_id = wpcmcp_link_scan( array( 21 => '<img srcset="https://8.8.8.8/w_300,c_fill/a.jpg 300w, https://1.1.1.1/b.jpg 2x,https://9.9.9.9/c.jpg 3x">' ) );
+wpcmcp_link_run_to_end( $scan_id );
+check( 'srcset URLs keep their commas', array( 'https://8.8.8.8/w_300,c_fill/a.jpg', 'https://1.1.1.1/b.jpg', 'https://9.9.9.9/c.jpg' ) === array_column( $GLOBALS['wpcmcp_link_requests'], 'url' ), array_column( $GLOBALS['wpcmcp_link_requests'], 'url' ) );
 
 /* A host already in flight is deferred without advancing the scan cursor. */
 wpcmcp_link_reset_fixture();
@@ -271,5 +423,6 @@ $results = wpcmcp_link_results( $scan['scan_id'] );
 $item = wpcmcp_link_item( $results, $elementor_url );
 check( 'same URL in 50 posts is requested once', 1 === wpcmcp_link_requests_for( $elementor_url ), $GLOBALS['wpcmcp_link_requests'] );
 check( 'same URL reports all 50 post sources', is_array( $item ) && 50 === count( $item['sources'] ), $item );
+check( 'the number of sources is given', 50 === ( $item['source_count'] ?? 0 ), $item );
 
 finish();
