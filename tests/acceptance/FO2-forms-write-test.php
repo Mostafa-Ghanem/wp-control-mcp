@@ -108,6 +108,8 @@ class WPT_FO2_Contact_Form {
 class_alias( 'WPT_FO2_Contact_Form', 'WPCF7_ContactForm' );
 load_module( 'forms-write' );
 manifest_check( 'forms-write' );
+$fo2_restorers = apply_filters( 'wpcmcp_checkpoint_restorers', array() );
+check( 'Contact Form 7 update checkpoints register a restorer', isset( $fo2_restorers['contact-form-7-form'] ) && is_callable( $fo2_restorers['contact-form-7-form']['read'] ) && is_callable( $fo2_restorers['contact-form-7-form']['restore'] ) && is_callable( $fo2_restorers['contact-form-7-form']['same'] ), $fo2_restorers );
 
 function fo2_call( $name, $input = array() ) {
 	$input = array_merge( array( 'provider' => 'contact-form-7' ), $input );
@@ -137,7 +139,7 @@ check( 'a field update dry run keeps recipient changes empty', ! is_wp_error( $f
 $field_update = fo2_call( 'form-update', array_merge( $field_input, array( 'confirm' => true, 'expected_state_hash' => $field_dry['state_hash'] ) ) );
 check( 'one field can be updated', ! is_wp_error( $field_update ) && true === $field_update['applied'], $field_update );
 $updated_state = fo2_call( 'form-update', array( 'form_id' => (string) $form_id, 'dry_run' => true ) );
-check( 'updating one field leaves the other definition and mail properties unchanged', ! is_wp_error( $updated_state ) && $field_input['form'] === $updated_state['before']['properties']['form'] && 'owner@example.test' === $updated_state['before']['properties']['mail']['recipient'] && 'New contact' === $updated_state['before']['properties']['mail']['subject'] && false === $updated_state['before']['properties']['mail_2']['active'] && 'Sent' === $updated_state['before']['properties']['messages']['mail_sent_ok'], $updated_state );
+check( 'updating one field leaves the other definition and mail properties unchanged', ! is_wp_error( $updated_state ) && $field_input['form'] === $updated_state['before']['properties']['form'] && 'owner@example.test' === $updated_state['before']['properties']['mail']['recipient'] && 'New contact' === $updated_state['before']['properties']['mail']['subject'] && false === $updated_state['before']['properties']['mail_2']['active'] && 'Auto response' === $updated_state['before']['properties']['mail_2']['subject'] && 'Sent' === $updated_state['before']['properties']['messages']['mail_sent_ok'] && $read_back['before']['restricted_properties_hash'] === $updated_state['before']['restricted_properties_hash'], $updated_state );
 
 $recipient_change = array( 'form_id' => (string) $form_id, 'mail' => array( 'recipient' => 'support@example.test' ) );
 $no_recipient_confirm = fo2_call( 'form-update', $recipient_change );
@@ -165,12 +167,16 @@ WPT_FO2_Contact_Form::$forms[14] = array(
 	),
 );
 $before_failure = fo2_call( 'form-update', array( 'form_id' => '14', 'dry_run' => true ) );
+$GLOBALS['wps']['denied'] = array( 'wpcf7_edit_contact_form:14' );
+check( 'form update checks the Contact Form 7 object capability inside read', 'wpcmcp_forbidden' === code( fo2_call( 'form-update', array( 'form_id' => '14', 'dry_run' => true ) ) ) );
+$GLOBALS['wps']['denied'] = array();
 $failure_input = array( 'form_id' => '14', 'form' => '[text* modified-name]' );
 WPT_FO2_Contact_Form::$corrupt_next_save = true;
 $failed_update = fo2_call( 'form-update', array_merge( $failure_input, array( 'confirm' => true, 'expected_state_hash' => $before_failure['state_hash'] ) ) );
 check( 'verification failure reports a successful rollback', 'wpcmcp_write_failed' === code( $failed_update ) && true === err( $failed_update, 'rolled_back' ), $failed_update );
 $after_failure = fo2_call( 'form-update', array( 'form_id' => '14', 'dry_run' => true ) );
 check( 'verification failure restores the complete writable definition', ! is_wp_error( $after_failure ) && '[text* original-name]' === $after_failure['before']['properties']['form'] && 'old@example.test' === $after_failure['before']['properties']['mail']['recipient'] && 'Original subject' === $after_failure['before']['properties']['mail']['subject'] && false === $after_failure['before']['properties']['mail_2']['active'], $after_failure );
+check( 'verification failure restores the exact guarded state', ! is_wp_error( $after_failure ) && WPCMCP_Guard::state_hash( $before_failure['before'] ) === WPCMCP_Guard::state_hash( $after_failure['before'] ), $after_failure );
 
 check( 'the module provides no form delete ability', ! wp_has_ability( WPT_PREFIX . 'form-delete' ) && array( 'form-create', 'form-update' ) === array_values( array_intersect( array( 'form-create', 'form-update', 'form-delete' ), array_map( static function ( $name ) { return substr( $name, strlen( WPT_PREFIX ) ); }, array_keys( WPCMCP_Module_Registry::definitions() ) ) ) ) );
 
@@ -184,11 +190,11 @@ class WPT_FO2_Elementor_Ability {
 	public function get_name() { return 'elementor-pro/forms/update'; }
 	public function get_label() { return 'Update Elementor Form'; }
 	public function get_description() { return 'Update an Elementor form.'; }
-	public function get_input_schema() { return array( 'type' => 'object', 'properties' => array( 'form_id' => array( 'type' => 'string' ) ), 'required' => array( 'form_id' ), 'additionalProperties' => false ); }
+	public function get_input_schema() { return array( 'type' => 'object', 'properties' => array( 'form_id' => array( 'type' => 'string' ), 'mail' => array( 'type' => 'object', 'properties' => array( 'recipient' => array( 'type' => 'string' ) ), 'additionalProperties' => false ) ), 'required' => array( 'form_id' ), 'additionalProperties' => false ); }
 	public function get_output_schema() { return array( 'type' => 'object', 'properties' => array( 'updated' => array( 'type' => 'boolean' ) ), 'required' => array( 'updated' ), 'additionalProperties' => false ); }
 	public function get_meta() { return array(); }
 	public function check_permissions( $input = null ) { return true; }
-	public function execute( $input = array() ) { $GLOBALS['fo2_elementor_value'] = $input['form_id']; return array( 'updated' => true ); }
+	public function execute( $input = array() ) { $GLOBALS['fo2_elementor_value'] = $input['form_id']; if ( isset( $input['mail']['recipient'] ) ) { $GLOBALS['fo2_elementor_recipient'] = $input['mail']['recipient']; } return array( 'updated' => true ); }
 }
 $fo2_elementor_callback = new WPT_FO2_Elementor_Ability();
 wp_register_ability(
@@ -212,14 +218,22 @@ add_filter( 'wpcmcp_meta_resolve_tool', static function ( $resolved, $name ) use
 		'ability' => $fo2_elementor_ability,
 		'profile' => array(
 			'mode'    => 'write',
-			'state'   => static function () { return array( 'form_id' => $GLOBALS['fo2_elementor_value'] ?? '' ); },
-			'restore' => static function ( $state ) { $GLOBALS['fo2_elementor_value'] = $state['form_id']; return true; },
+			'state'   => static function () { return array( 'form_id' => $GLOBALS['fo2_elementor_value'] ?? '', 'mail' => array( 'recipient' => $GLOBALS['fo2_elementor_recipient'] ?? '' ) ); },
+			'restore' => static function ( $state ) { $GLOBALS['fo2_elementor_value'] = $state['form_id']; $GLOBALS['fo2_elementor_recipient'] = $state['mail']['recipient']; return true; },
 		),
 	);
 }, 1, 2 );
 $GLOBALS['fo2_elementor_value'] = '';
+$GLOBALS['fo2_elementor_recipient'] = 'old@example.test';
 $bridge_call = call( 'form-update', array( 'provider' => 'elementor-pro', 'bridge_ability' => 'elementor-pro/forms/update', 'bridge_arguments' => array( 'form_id' => '55' ), 'confirm' => true ) );
 check( 'Elementor update is executed through the available external bridge', ! is_wp_error( $bridge_call ) && '55' === $GLOBALS['fo2_elementor_value'] && isset( $bridge_call['bridge_result']['results'][0]['status'] ) && 'ok' === $bridge_call['bridge_result']['results'][0]['status'], $bridge_call );
+$bridge_recipient_input = array( 'provider' => 'elementor-pro', 'bridge_ability' => 'elementor-pro/forms/update', 'bridge_arguments' => array( 'form_id' => '55', 'mail' => array( 'recipient' => 'new@example.test' ) ) );
+$bridge_recipient_dry = call( 'form-update', array_merge( $bridge_recipient_input, array( 'dry_run' => true ) ) );
+check( 'Elementor dry run shows recipient changes separately', ! is_wp_error( $bridge_recipient_dry ) && 1 === count( $bridge_recipient_dry['recipient_changes'] ) && 'old@example.test' === $bridge_recipient_dry['recipient_changes'][0]['from'] && 'new@example.test' === $bridge_recipient_dry['recipient_changes'][0]['to'], $bridge_recipient_dry );
+$bridge_recipient_denied = call( 'form-update', array_merge( $bridge_recipient_input, array( 'confirm' => true ) ) );
+check( 'Elementor recipient change without confirm_recipient is refused', 'wpcmcp_recipient_confirmation_required' === code( $bridge_recipient_denied ), $bridge_recipient_denied );
+$bridge_recipient_saved = call( 'form-update', array_merge( $bridge_recipient_input, array( 'confirm' => true, 'confirm_recipient' => 'new@example.test' ) ) );
+check( 'Elementor recipient change is confirmed before the bridge executes', ! is_wp_error( $bridge_recipient_saved ) && 'new@example.test' === $GLOBALS['fo2_elementor_recipient'], $bridge_recipient_saved );
 
 $GLOBALS['wps']['denied'] = array( 'manage_options' );
 check( 'form writes require manage_options', 'ability_invalid_permissions' === code( fo2_call( 'form-update', array( 'form_id' => (string) $form_id, 'dry_run' => true ) ) ) );
