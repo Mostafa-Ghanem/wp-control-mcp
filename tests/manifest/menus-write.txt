@@ -1,0 +1,5 @@
+menu-create
+menu-item-save
+menu-item-delete
+menu-reorder
+menu-location-assign
