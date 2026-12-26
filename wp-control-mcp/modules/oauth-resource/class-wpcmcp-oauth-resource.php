@@ -7,9 +7,11 @@ final class WPCMCP_OAuth_Resource {
 	const TOKEN_OPTION_PREFIX = 'wpcmcp_oauth_token_';
 	const TOKEN_TTL            = 3600;
 	const PREFIX               = 'grenada-wp-control/';
+	const METADATA_PATH        = '/.well-known/oauth-protected-resource';
+	/* Older abilities without a mode. They are annotated as normal writes, but they put PHP code live. */
+	const CODE_ABILITIES       = array( 'grenada-wp-control/plugin-activate', 'grenada-wp-control/plugin-update-managed-file' );
 
 	private static $active_token = null;
-	private static $active_user_id = 0;
 	private static $invalid_bearer = false;
 
 	public static function abilities() {
@@ -21,8 +23,9 @@ final class WPCMCP_OAuth_Resource {
 		add_filter( 'determine_current_user', array( __CLASS__, 'determine_current_user' ), 50, 1 );
 		add_filter( 'rest_authentication_errors', array( __CLASS__, 'rest_authentication_errors' ), 100, 1 );
 		add_filter( 'rest_pre_dispatch', array( __CLASS__, 'rest_pre_dispatch' ), 10, 3 );
-		add_filter( 'wp_ability_permission_result', array( __CLASS__, 'ability_permission_result' ), 10, 4 );
-		add_filter( 'user_has_cap', array( __CLASS__, 'user_has_cap' ), 99, 4 );
+		add_filter( 'rest_post_dispatch', array( __CLASS__, 'rest_post_dispatch' ), 10, 1 );
+		add_filter( 'wp_register_ability_args', array( __CLASS__, 'limit_ability' ), PHP_INT_MAX, 2 );
+		add_filter( 'wp_ability_permission_result', array( __CLASS__, 'ability_permission_result' ), PHP_INT_MAX, 2 );
 		return true;
 	}
 
@@ -35,18 +38,18 @@ final class WPCMCP_OAuth_Resource {
 		return function_exists( 'rest_url' ) ? rest_url( $path ) : home_url( '/wp-json/' . $path );
 	}
 
-	public static function metadata_url() {
-		return home_url( '/.well-known/oauth-protected-resource' );
+	/** RFC 9728 puts the path of the resource after the well-known path. Without an endpoint: the root document. */
+	public static function metadata_url( $endpoint = '' ) {
+		return home_url( self::METADATA_PATH . ( '' === $endpoint ? '' : (string) parse_url( self::endpoint_url( $endpoint ), PHP_URL_PATH ) ) );
 	}
 
 	/**
-	 * Root-level RFC 9728 metadata. Tokens still bind to an exact endpoint URL;
-	 * resource_endpoints documents both supported audiences for clients.
+	 * "resource" is one exact endpoint URL: clients send it back as the audience of the token they ask for,
+	 * and tokens are only issued for an endpoint. resource_endpoints is our own addition.
 	 */
-	public static function metadata_document() {
-		$api_resource = function_exists( 'rest_url' ) ? rest_url( 'wp-control-mcp/' ) : home_url( '/wp-json/wp-control-mcp/' );
+	public static function metadata_document( $endpoint = 'mcp' ) {
 		return array(
-			'resource'                 => $api_resource,
+			'resource'                 => self::endpoint_url( $endpoint ),
 			'authorization_servers'    => array( home_url( '/' ) ),
 			'resource_endpoints'       => array( self::endpoint_url( 'mcp' ), self::endpoint_url( 'meta' ) ),
 			'scopes_supported'         => array( 'read', 'write', 'danger' ),
@@ -54,20 +57,23 @@ final class WPCMCP_OAuth_Resource {
 		);
 	}
 
-	/** Serve the root-level metadata without requiring rewrite-rule flushing. */
+	/** Serve the metadata without requiring rewrite-rule flushing. */
 	public static function maybe_serve_metadata( $wp ) {
-		$request_uri = self::server_value( 'REQUEST_URI' );
-		$request_path = '' !== $request_uri ? parse_url( $request_uri, PHP_URL_PATH ) : '';
-		$metadata_path = parse_url( self::metadata_url(), PHP_URL_PATH );
-		if ( ! is_string( $request_path ) || ! is_string( $metadata_path ) || self::normalize_path( $request_path ) !== self::normalize_path( $metadata_path ) ) {
+		$path     = parse_url( self::server_value( 'REQUEST_URI' ), PHP_URL_PATH );
+		$path     = is_string( $path ) ? self::normalize_path( $path ) : '';
+		$endpoint = '';
+		foreach ( array( self::metadata_url() => 'mcp', self::metadata_url( 'mcp' ) => 'mcp', self::metadata_url( 'meta' ) => 'meta' ) as $url => $name ) {
+			if ( $path === self::normalize_path( parse_url( $url, PHP_URL_PATH ) ) ) { $endpoint = $name; }
+		}
+		if ( '' === $endpoint ) {
 			return;
 		}
 
 		$method = self::server_value( 'REQUEST_METHOD' );
 		$method = '' !== $method ? strtoupper( $method ) : 'GET';
-		if ( 'GET' !== $method ) {
+		if ( ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
 			if ( function_exists( 'status_header' ) ) { status_header( 405 ); }
-			header( 'Allow: GET' );
+			header( 'Allow: GET, HEAD' );
 			header( 'Content-Type: application/json; charset=UTF-8' );
 			echo wp_json_encode( array( 'error' => 'method_not_allowed' ) );
 			exit;
@@ -76,7 +82,7 @@ final class WPCMCP_OAuth_Resource {
 		if ( function_exists( 'status_header' ) ) { status_header( 200 ); }
 		if ( function_exists( 'nocache_headers' ) ) { nocache_headers(); }
 		header( 'Content-Type: application/json; charset=UTF-8' );
-		echo wp_json_encode( self::metadata_document(), JSON_UNESCAPED_SLASHES );
+		echo wp_json_encode( self::metadata_document( $endpoint ), JSON_UNESCAPED_SLASHES );
 		exit;
 	}
 
@@ -141,13 +147,16 @@ final class WPCMCP_OAuth_Resource {
 		return true;
 	}
 
-	/** Resolve the current user only when a Bearer token targets /mcp or /meta. */
+	/**
+	 * Resolve the current user only when a Bearer token targets /mcp or /meta.
+	 * Before WordPress serves the REST request the route is not final, so nobody is signed in;
+	 * WP_REST_Server::serve_request() then asks again, as it does for Application Passwords.
+	 */
 	public static function determine_current_user( $user_id ) {
 		self::$active_token = null;
-		self::$active_user_id = 0;
 		self::$invalid_bearer = false;
 
-		$endpoint = self::endpoint_from_server_request();
+		$endpoint = self::current_endpoint();
 		$authorization = self::authorization_header();
 		if ( '' === $endpoint || ! $authorization['bearer'] ) {
 			return $user_id;
@@ -171,33 +180,37 @@ final class WPCMCP_OAuth_Resource {
 		}
 
 		self::$active_token = $record;
-		self::$active_user_id = (int) $record['user_id'];
-		return self::$active_user_id;
+		return (int) $record['user_id'];
 	}
 
 	/** Return one generic 401 challenge for absent, expired, revoked, unknown or wrong-resource tokens. */
 	public static function rest_authentication_errors( $result ) {
-		if ( '' === self::endpoint_from_server_request() || ( ! self::$invalid_bearer && null !== self::$active_token ) ) {
+		if ( '' === self::current_endpoint() || ( ! self::$invalid_bearer && null !== self::$active_token ) ) {
 			return $result;
 		}
-		if ( ! self::$invalid_bearer && function_exists( 'is_user_logged_in' ) && is_user_logged_in() ) {
+		if ( ! self::$invalid_bearer && ( is_wp_error( $result ) || ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() ) ) ) {
 			return $result;
 		}
 
 		return new WP_Error(
 			'wpcmcp_oauth_unauthorized',
 			__( 'Authentication is required for this MCP endpoint.', 'wp-control-mcp' ),
-			array(
-				'status'  => 401,
-				'headers' => array( 'WWW-Authenticate' => self::unauthorized_challenge() ),
-			)
+			array( 'status' => 401 )
 		);
+	}
+
+	/** Name the metadata in every 401 of our endpoints. WordPress does not send headers that are in the data of a WP_Error. */
+	public static function rest_post_dispatch( $response ) {
+		$endpoint = self::current_endpoint();
+		if ( '' !== $endpoint && is_object( $response ) && is_callable( array( $response, 'get_status' ) ) && is_callable( array( $response, 'header' ) ) && 401 === (int) $response->get_status() ) {
+			$response->header( 'WWW-Authenticate', 'Bearer ' . ( self::$invalid_bearer ? 'error="invalid_token", ' : '' ) . 'resource_metadata="' . self::metadata_url( $endpoint ) . '"' );
+		}
+		return $response;
 	}
 
 	/**
 	 * Enforce scopes before the MCP Adapter dispatches its JSON-RPC tool call.
-	 * This path works on WordPress 6.9 and 7.0, where the Abilities API has no
-	 * wp_ability_permission_result filter yet.
+	 * This gives the HTTP 403; limit_ability() is the check that no call can go around.
 	 */
 	public static function rest_pre_dispatch( $result, $server, $request ) {
 		if ( null !== $result || null === self::$active_token || ! is_object( $request ) || ! is_callable( array( $request, 'get_route' ) ) ) {
@@ -208,48 +221,41 @@ final class WPCMCP_OAuth_Resource {
 			return $result;
 		}
 
-		foreach ( self::requested_ability_names( $endpoint, $request ) as $ability_name ) {
+		foreach ( self::requested_ability_names( $request ) as $ability_name ) {
 			$mode = self::mode_for_ability( $ability_name );
 			if ( null !== $mode && 'meta' !== $mode && ! self::scope_allows( self::$active_token['scope'], $mode ) ) {
-				return self::insufficient_scope_response( $mode, $request );
+				return self::insufficient_scope_response( $mode, $request, $endpoint );
 			}
 		}
 
 		return $result;
 	}
 
-	/** Add a structured scope error where WordPress 7.1+ supports it. */
-	public static function ability_permission_result( $permission, $ability_name, $input = null, $ability = null ) {
+	/** Put the scope check in front of the permission callback of every ability, also of other plugins. */
+	public static function limit_ability( $args, $name ) {
+		if ( ! is_array( $args ) || ! isset( $args['permission_callback'] ) || ! is_callable( $args['permission_callback'] ) ) {
+			return $args;
+		}
+		$callback = $args['permission_callback'];
+		$args['permission_callback'] = static function ( ...$input ) use ( $callback, $name ) {
+			$allowed = WPCMCP_OAuth_Resource::ability_permission_result( true, $name );
+			return true === $allowed ? call_user_func_array( $callback, $input ) : $allowed;
+		};
+		return $args;
+	}
+
+	/** WordPress 7.1 and later also call this directly, for abilities without a permission callback. */
+	public static function ability_permission_result( $permission, $ability_name ) {
 		if ( true !== $permission || null === self::$active_token ) {
 			return $permission;
 		}
 		$mode = self::mode_for_ability( $ability_name );
-		if ( null === $mode ) {
-			return $permission;
-		}
-		if ( 'meta' === $mode || self::scope_allows( self::$active_token['scope'], $mode ) ) {
-			return $permission;
-		}
-		return self::insufficient_scope_error( $mode );
-	}
-
-	/** Fallback denial for permission checks on WordPress 6.9 and 7.0. */
-	public static function user_has_cap( $allcaps, $caps, $args, $user ) {
-		if ( null === self::$active_token || ! is_array( $allcaps ) ) {
-			return $allcaps;
-		}
-		$ability_name = self::ability_from_backtrace();
-		if ( null === $ability_name ) {
-			return $allcaps;
-		}
-		$mode = self::mode_for_ability( $ability_name );
-		if ( null === $mode || 'meta' === $mode || self::scope_allows( self::$active_token['scope'], $mode ) ) {
-			return $allcaps;
-		}
-		foreach ( (array) $caps as $capability ) {
-			$allcaps[ $capability ] = false;
-		}
-		return $allcaps;
+		$mode = null === $mode ? 'danger' : $mode;
+		return 'meta' === $mode || self::scope_allows( self::$active_token['scope'], $mode ) ? $permission : new WP_Error(
+			'insufficient_scope',
+			__( 'The access token does not have the required scope.', 'wp-control-mcp' ),
+			array( 'status' => 403, 'scope' => $mode )
+		);
 	}
 
 	private static function normalize_scopes( $scopes ) {
@@ -361,43 +367,21 @@ final class WPCMCP_OAuth_Resource {
 		return array( 'bearer' => true, 'token' => $match[1] );
 	}
 
-	private static function endpoint_from_server_request() {
-		$route = self::rest_route_from_server();
-		$endpoint = self::endpoint_from_rest_route( $route );
-		if ( '' !== $endpoint ) {
-			return $endpoint;
+	/**
+	 * The endpoint WordPress is about to run, or ''. Only the parsed route counts: a posted rest_route
+	 * replaces the one in the URL, so the URL can name /mcp while another route runs.
+	 */
+	private static function current_endpoint() {
+		if ( ! function_exists( 'wp_is_serving_rest_request' ) || ! wp_is_serving_rest_request() ) {
+			return '';
 		}
-		$request_uri = self::server_value( 'REQUEST_URI' );
-		$request_path = '' !== $request_uri ? parse_url( $request_uri, PHP_URL_PATH ) : '';
-		if ( ! is_string( $request_path ) ) { return ''; }
-		foreach ( array( 'mcp', 'meta' ) as $name ) {
-			$endpoint_path = parse_url( self::endpoint_url( $name ), PHP_URL_PATH );
-			if ( is_string( $endpoint_path ) && self::normalize_path( $request_path ) === self::normalize_path( $endpoint_path ) ) {
-				return $name;
-			}
-		}
-		return '';
-	}
-
-	private static function rest_route_from_server() {
-		if ( isset( $_GET['rest_route'] ) && is_string( $_GET['rest_route'] ) ) {
-			return function_exists( 'wp_unslash' ) ? wp_unslash( $_GET['rest_route'] ) : $_GET['rest_route'];
-		}
-		if ( isset( $GLOBALS['wp']->query_vars['rest_route'] ) && is_string( $GLOBALS['wp']->query_vars['rest_route'] ) ) {
-			return $GLOBALS['wp']->query_vars['rest_route'];
-		}
-		return '';
+		return self::endpoint_from_rest_route( $GLOBALS['wp']->query_vars['rest_route'] ?? null );
 	}
 
 	private static function endpoint_from_rest_route( $route ) {
-		if ( ! is_string( $route ) ) { return ''; }
-		$route = self::normalize_path( $route );
-		if ( 0 === strpos( $route, 'wp-json/' ) ) {
-			$route = substr( $route, strlen( 'wp-json/' ) );
-		}
-		if ( 'wp-control-mcp/mcp' === $route ) { return 'mcp'; }
-		if ( 'wp-control-mcp/meta' === $route ) { return 'meta'; }
-		return '';
+		$routes = array( '/wp-control-mcp/mcp' => 'mcp', '/wp-control-mcp/meta' => 'meta' );
+		$route  = is_string( $route ) ? rtrim( $route, '/' ) : '';
+		return isset( $routes[ $route ] ) ? $routes[ $route ] : '';
 	}
 
 	private static function normalize_path( $path ) {
@@ -409,14 +393,14 @@ final class WPCMCP_OAuth_Resource {
 		return function_exists( 'wp_unslash' ) ? wp_unslash( $_SERVER[ $key ] ) : $_SERVER[ $key ];
 	}
 
-	private static function requested_ability_names( $endpoint, $request ) {
-		if ( ! is_callable( array( $request, 'get_json_params' ) ) ) { return array(); }
-		try {
-			$body = $request->get_json_params();
-		} catch ( Throwable $e ) {
-			return array();
-		}
-		if ( ! is_array( $body ) ) { return array(); }
+	/** The MCP Adapter reads the raw body whatever the content type is; get_json_params() would miss a call sent as text. */
+	private static function request_body( $request ) {
+		$body = is_callable( array( $request, 'get_body' ) ) ? json_decode( (string) $request->get_body(), true ) : null;
+		return is_array( $body ) ? $body : array();
+	}
+
+	private static function requested_ability_names( $request ) {
+		$body = self::request_body( $request );
 		$messages = isset( $body['method'] ) ? array( $body ) : $body;
 		$names = array();
 		foreach ( $messages as $message ) {
@@ -424,7 +408,7 @@ final class WPCMCP_OAuth_Resource {
 			$params = $message['params'];
 			$tool_name = isset( $params['name'] ) && is_string( $params['name'] ) ? self::normalize_tool_name( $params['name'] ) : '';
 			$arguments = isset( $params['arguments'] ) && is_array( $params['arguments'] ) ? $params['arguments'] : array();
-			if ( 'meta' === $endpoint && self::PREFIX . 'tools-execute' === $tool_name ) {
+			if ( self::PREFIX . 'tools-execute' === $tool_name ) {
 				$calls = isset( $arguments['calls'] ) && is_array( $arguments['calls'] ) ? $arguments['calls'] : array();
 				foreach ( $calls as $call ) {
 					if ( is_array( $call ) && isset( $call['name'] ) && is_string( $call['name'] ) ) { $names[] = self::normalize_tool_name( $call['name'] ); }
@@ -445,6 +429,7 @@ final class WPCMCP_OAuth_Resource {
 		return self::PREFIX . $name;
 	}
 
+	/** Null only for a name that is not registered. An ability whose mode is not known needs danger. */
 	private static function mode_for_ability( $ability_name ) {
 		if ( ! is_string( $ability_name ) || '' === $ability_name ) { return null; }
 		if ( class_exists( 'WPCMCP_Module_Registry' ) ) {
@@ -453,13 +438,16 @@ final class WPCMCP_OAuth_Resource {
 				return $definitions[ $ability_name ]['mode'];
 			}
 		}
-		if ( function_exists( 'wp_has_ability' ) && wp_has_ability( $ability_name ) ) {
+		$registered = function_exists( 'wp_has_ability' ) && wp_has_ability( $ability_name );
+		// Only our own abilities may state their mode; for other plugins the bridge profile decides.
+		if ( $registered && 0 === strpos( $ability_name, self::PREFIX ) ) {
 			$ability = wp_get_ability( $ability_name );
 			$meta = is_object( $ability ) && is_callable( array( $ability, 'get_meta' ) ) ? $ability->get_meta() : array();
 			if ( isset( $meta['wpcmcp']['mode'] ) && in_array( $meta['wpcmcp']['mode'], array( 'read', 'write', 'danger', 'meta' ), true ) ) {
 				return $meta['wpcmcp']['mode'];
 			}
-			if ( 0 === strpos( $ability_name, self::PREFIX ) && isset( $meta['annotations'] ) && is_array( $meta['annotations'] ) ) {
+			if ( in_array( $ability_name, self::CODE_ABILITIES, true ) ) { return 'danger'; }
+			if ( isset( $meta['annotations'] ) && is_array( $meta['annotations'] ) ) {
 				if ( ! empty( $meta['annotations']['readonly'] ) ) { return 'read'; }
 				return ! empty( $meta['annotations']['destructive'] ) ? 'danger' : 'write';
 			}
@@ -470,9 +458,9 @@ final class WPCMCP_OAuth_Resource {
 				return $resolved['profile']['mode'];
 			}
 		} catch ( Throwable $e ) {
-			return null;
+			return $registered ? 'danger' : null;
 		}
-		return null;
+		return $registered ? 'danger' : null;
 	}
 
 	private static function scope_allows( $scopes, $mode ) {
@@ -485,59 +473,21 @@ final class WPCMCP_OAuth_Resource {
 		return (bool) array_intersect( $required[ $mode ], $scopes );
 	}
 
-	private static function ability_from_backtrace() {
-		foreach ( debug_backtrace( DEBUG_BACKTRACE_PROVIDE_OBJECT, 16 ) as $frame ) {
-			if ( isset( $frame['class'], $frame['function'], $frame['object'] ) && 'WP_Ability' === $frame['class'] && 'check_permissions' === $frame['function'] && is_object( $frame['object'] ) && is_callable( array( $frame['object'], 'get_name' ) ) ) {
-				return $frame['object']->get_name();
-			}
-		}
-		return null;
-	}
-
-	private static function unauthorized_challenge() {
-		return 'Bearer resource_metadata="' . self::metadata_url() . '"';
-	}
-
-	private static function insufficient_scope_header( $mode ) {
-		return 'Bearer error="insufficient_scope", scope="' . $mode . '", resource_metadata="' . self::metadata_url() . '"';
-	}
-
-	private static function insufficient_scope_error( $mode ) {
-		return new WP_Error(
-			'insufficient_scope',
-			__( 'The access token does not have the required scope.', 'wp-control-mcp' ),
+	private static function insufficient_scope_response( $mode, $request, $endpoint ) {
+		$id = self::request_body( $request )['id'] ?? null;
+		return new WP_REST_Response(
 			array(
-				'status'  => 403,
-				'headers' => array( 'WWW-Authenticate' => self::insufficient_scope_header( $mode ) ),
-			)
-		);
-	}
-
-	private static function insufficient_scope_response( $mode, $request ) {
-		$id = null;
-		if ( is_object( $request ) && is_callable( array( $request, 'get_json_params' ) ) ) {
-			try {
-				$request_body = $request->get_json_params();
-				if ( is_array( $request_body ) && ( is_string( $request_body['id'] ?? null ) || is_int( $request_body['id'] ?? null ) ) ) { $id = $request_body['id']; }
-			} catch ( Throwable $e ) {
-				$id = null;
-			}
-		}
-		$body = array(
-			'jsonrpc' => '2.0',
-			'id'      => $id,
-			'error'   => array(
-				'code'    => -32003,
-				'message' => __( 'The access token does not have the required scope.', 'wp-control-mcp' ),
-				'data'    => array( 'error' => 'insufficient_scope', 'scope' => $mode ),
+				'jsonrpc' => '2.0',
+				'id'      => is_string( $id ) || is_int( $id ) ? $id : null,
+				'error'   => array(
+					'code'    => -32003,
+					'message' => __( 'The access token does not have the required scope.', 'wp-control-mcp' ),
+					'data'    => array( 'error' => 'insufficient_scope', 'scope' => $mode ),
+				),
 			),
+			403,
+			array( 'WWW-Authenticate' => 'Bearer error="insufficient_scope", scope="' . $mode . '", resource_metadata="' . self::metadata_url( $endpoint ) . '"' )
 		);
-		$headers = array( 'WWW-Authenticate' => self::insufficient_scope_header( $mode ) );
-		if ( class_exists( 'WP_REST_Response' ) ) {
-			return new WP_REST_Response( $body, 403, $headers );
-		}
-		$error = self::insufficient_scope_error( $mode );
-		return $error;
 	}
 
 	private static function error( $code, $message, $status ) {
