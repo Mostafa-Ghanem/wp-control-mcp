@@ -7,6 +7,11 @@ final class WPCMCP_Forms_Write {
 	const CAPABILITY  = 'manage_options';
 	const ID_PATTERN  = '/\A[1-9][0-9]{0,17}\z/';
 	const PROVIDERS   = array( 'contact-form-7', 'elementor-pro' );
+	/* A form-tag whose type is a payment service, or that carries a key. */
+	const LOCKED_TAGS = array(
+		'/\[\/?(?:[a-z0-9]+[_-])*(?:stripe|paypal|payments?|checkout|square|razorpay|mollie|braintree)(?:[_-][a-z0-9_-]*)?\*?(?:\s[^\]]*)?\]/i',
+		'/\[[^\]]*\b(?:api|secret|site|private|access|license)[_-]?(?:key|token)\s*[:=][^\]]*\]/i',
+	);
 	const MAIL_FIELDS = array( 'active', 'subject', 'sender', 'recipient', 'body', 'additional_headers', 'attachments', 'use_html', 'exclude_blank' );
 
 	public static function abilities() {
@@ -26,7 +31,7 @@ final class WPCMCP_Forms_Write {
 							'form'              => array( 'type' => 'string', 'maxLength' => 20000, 'description' => 'Contact Form 7 form template using HTML and form-tags.' ),
 							'mail'              => self::mail_property(),
 							'mail_2'            => self::mail_property(),
-							'confirm_recipient' => array( 'type' => 'string', 'description' => 'Exact new recipient address or mail-tag shown in recipient_changes.' ),
+							'confirm_recipient' => array( 'type' => 'string', 'description' => 'The exact "to" value of recipient_changes in the dry run.' ),
 						)
 					)
 				),
@@ -50,7 +55,7 @@ final class WPCMCP_Forms_Write {
 							'form'              => array( 'type' => 'string', 'maxLength' => 20000, 'description' => 'The full Contact Form 7 form template.' ),
 							'mail'              => self::mail_property(),
 							'mail_2'            => self::mail_property(),
-							'confirm_recipient' => array( 'type' => 'string', 'description' => 'Exact new recipient address or mail-tag shown in recipient_changes.' ),
+							'confirm_recipient' => array( 'type' => 'string', 'description' => 'The exact "to" value of recipient_changes in the dry run.' ),
 						)
 					)
 				),
@@ -100,6 +105,10 @@ final class WPCMCP_Forms_Write {
 		if ( is_wp_error( $template ) ) {
 			return $template;
 		}
+		$default_state = self::state_from_form( $template );
+		if ( is_wp_error( $default_state ) ) {
+			return $default_state;
+		}
 		$properties = self::prepare_properties( $template->get_properties(), $input );
 		if ( is_wp_error( $properties ) ) {
 			return $properties;
@@ -110,7 +119,7 @@ final class WPCMCP_Forms_Write {
 		if ( is_wp_error( $requested_state ) ) {
 			return $requested_state;
 		}
-		$recipient_changes = self::recipient_changes( array(), $requested_state['properties'] );
+		$recipient_changes = self::recipient_changes( array(), $requested_state['properties'], $default_state['properties'] );
 		if ( ! self::is_dry_run( $input ) ) {
 			$confirmation = self::confirm_recipient_changes( $recipient_changes, $input );
 			if ( is_wp_error( $confirmation ) ) {
@@ -215,7 +224,7 @@ final class WPCMCP_Forms_Write {
 		if ( is_wp_error( $requested_state ) ) {
 			return $requested_state;
 		}
-		$recipient_changes = self::recipient_changes( $before_state['properties'], $requested_state['properties'] );
+		$recipient_changes = self::recipient_changes( $before_state['properties'], $requested_state['properties'], $before_state['properties'] );
 		if ( ! self::is_dry_run( $input ) ) {
 			if ( ! self::has_update_fields( $input ) ) {
 				return self::error( 'wpcmcp_form_update_empty', __( 'Provide a form field or mail setting to update.', 'wp-control-mcp' ), 400 );
@@ -294,7 +303,7 @@ final class WPCMCP_Forms_Write {
 				'recipient'          => array( 'type' => 'string', 'maxLength' => 1000 ),
 				'body'               => array( 'type' => 'string', 'maxLength' => 10000 ),
 				'additional_headers' => array( 'type' => 'string', 'maxLength' => 4000, 'description' => 'Only Reply-To, Cc and Bcc headers are accepted. A changed Cc or Bcc recipient also needs confirm_recipient.' ),
-				'attachments'        => array( 'type' => 'string', 'maxLength' => 4000 ),
+				'attachments'        => array( 'type' => 'string', 'maxLength' => 4000, 'description' => 'Mail-tags of uploaded files. A new server file path is refused.' ),
 				'use_html'           => array( 'type' => 'boolean' ),
 				'exclude_blank'      => array( 'type' => 'boolean' ),
 			),
@@ -424,6 +433,7 @@ final class WPCMCP_Forms_Write {
 		if ( ! is_array( $raw ) ) {
 			return self::error( 'wpcmcp_form_read_failed', __( 'The Contact Form 7 definition could not be read.', 'wp-control-mcp' ), 500 );
 		}
+		$raw    = self::normalize_newlines( $raw );
 		$mail   = isset( $raw['mail'] ) && is_array( $raw['mail'] ) ? $raw['mail'] : array();
 		$mail_2 = isset( $raw['mail_2'] ) && is_array( $raw['mail_2'] ) ? $raw['mail_2'] : array();
 		$hidden = $raw;
@@ -440,12 +450,21 @@ final class WPCMCP_Forms_Write {
 			'title'   => (string) $form->title(),
 			'properties' => array(
 				'form'     => isset( $raw['form'] ) ? (string) $raw['form'] : '',
-				'mail'     => self::public_mail( $mail ),
+				// Contact Form 7 always sends the main mail and does not look at its "active" value.
+				'mail'     => array_merge( self::public_mail( $mail ), array( 'active' => true ) ),
 				'mail_2'   => self::public_mail( $mail_2 ),
 				'messages' => isset( $raw['messages'] ) && is_array( $raw['messages'] ) ? $raw['messages'] : array(),
 			),
 			'restricted_properties_hash' => $hidden_hash,
 		);
+	}
+
+	/** Contact Form 7 saves every property with \n line ends, so a different line end is not a different definition. */
+	private static function normalize_newlines( $value ) {
+		if ( is_array( $value ) ) {
+			return array_map( array( __CLASS__, 'normalize_newlines' ), $value );
+		}
+		return is_string( $value ) ? str_replace( array( "\r\n", "\r" ), "\n", $value ) : $value;
 	}
 
 	private static function public_mail( $mail ) {
@@ -476,6 +495,9 @@ final class WPCMCP_Forms_Write {
 			} catch ( Throwable $error ) {
 				return self::error( 'wpcmcp_form_definition_invalid', __( 'Contact Form 7 could not sanitize the form template.', 'wp-control-mcp' ), 400 );
 			}
+			if ( self::locked_tags( $next['form'] ) !== self::locked_tags( isset( $current['form'] ) ? $current['form'] : '' ) ) {
+				return self::form_payment_locked();
+			}
 		}
 		foreach ( array( 'mail', 'mail_2' ) as $slot ) {
 			if ( ! array_key_exists( $slot, $input ) ) {
@@ -491,10 +513,41 @@ final class WPCMCP_Forms_Write {
 			if ( ! is_array( $clean ) ) {
 				return self::error( 'wpcmcp_mail_settings_invalid', __( 'Contact Form 7 could not sanitize the mail settings.', 'wp-control-mcp' ), 400 );
 			}
+			if ( 'mail' === $slot ) {
+				$clean['active'] = true; // As wpcf7_save_contact_form() does.
+			}
+			if ( array_diff( self::attached_files( isset( $clean['attachments'] ) ? $clean['attachments'] : '' ), self::attached_files( isset( $existing['attachments'] ) ? $existing['attachments'] : '' ) ) ) {
+				return self::error( 'wpcmcp_mail_attachment_invalid', __( 'Only uploaded files, named by their mail-tag, can be added to the attachments. A server file cannot be attached.', 'wp-control-mcp' ), 400 );
+			}
 			$unknown      = array_diff_key( $existing, array_fill_keys( self::MAIL_FIELDS, true ) );
 			$next[ $slot ] = array_merge( $unknown, $clean );
 		}
 		return $next;
+	}
+
+	/** Contact Form 7 reads an attachment line that does not start with [ as a file below wp-content. */
+	private static function attached_files( $attachments ) {
+		$files = array();
+		foreach ( preg_split( '/[\r\n]+/', (string) $attachments ) as $line ) {
+			$line = trim( $line );
+			if ( '' !== $line && '[' !== $line[0] ) {
+				$files[] = $line;
+			}
+		}
+		return $files;
+	}
+
+	private static function locked_tags( $form ) {
+		$tags = array();
+		foreach ( self::LOCKED_TAGS as $pattern ) {
+			preg_match_all( $pattern, self::normalize_newlines( (string) $form ), $matches );
+			$tags[] = $matches[0];
+		}
+		return $tags;
+	}
+
+	private static function form_payment_locked() {
+		return self::error( 'wpcmcp_form_payment_locked', __( 'Payment settings, API keys and passwords in a form cannot be changed here.', 'wp-control-mcp' ), 400 );
 	}
 
 	public static function restore_form_state( $form_id, $before ) {
@@ -548,23 +601,17 @@ final class WPCMCP_Forms_Write {
 			if ( ! isset( $input[ $slot ] ) || ! is_array( $input[ $slot ] ) ) {
 				continue;
 			}
+			if ( 'mail' === $slot && isset( $input[ $slot ]['active'] ) && in_array( $input[ $slot ]['active'], array( false, 0, '0', 'false', 'FALSE', '' ), true ) ) {
+				return self::error( 'wpcmcp_mail_active_invalid', __( 'Contact Form 7 always sends the main mail, so it cannot be switched off here.', 'wp-control-mcp' ), 400 );
+			}
 			foreach ( array( 'subject', 'sender', 'recipient' ) as $field ) {
 				if ( isset( $input[ $slot ][ $field ] ) && is_string( $input[ $slot ][ $field ] ) && preg_match( '/[\x00-\x1F\x7F]/', $input[ $slot ][ $field ] ) ) {
 					return self::mail_header_invalid();
 				}
 			}
 			if ( isset( $input[ $slot ]['additional_headers'] ) && is_string( $input[ $slot ]['additional_headers'] ) ) {
-				$headers = str_replace( "\r\n", "\n", $input[ $slot ]['additional_headers'] );
-				if ( false !== strpos( $headers, "\r" ) || false !== strpos( $headers, "\0" ) ) {
+				if ( ! self::valid_additional_headers( $input[ $slot ]['additional_headers'] ) ) {
 					return self::mail_header_invalid();
-				}
-				foreach ( explode( "\n", $headers ) as $line ) {
-					if ( '' === trim( $line ) ) {
-						continue;
-					}
-					if ( ! preg_match( '/\A\s*(Reply-To|Cc|Bcc)\s*:\s*[^\r\n]*\z/i', $line ) ) {
-						return self::mail_header_invalid();
-					}
 				}
 			}
 		}
@@ -575,43 +622,94 @@ final class WPCMCP_Forms_Write {
 		return self::error( 'wpcmcp_mail_header_invalid', __( 'The mail subject or address contains a header control character, or an additional header is not supported.', 'wp-control-mcp' ), 400 );
 	}
 
-	private static function recipient_changes( $before, $after ) {
-		$before = is_array( $before ) ? self::recipient_targets( $before ) : array();
-		$after  = is_array( $after ) ? self::recipient_targets( $after ) : array();
-		$keys   = array_unique( array_merge( array_keys( $before ), array_keys( $after ) ) );
-		sort( $keys, SORT_STRING );
+	/**
+	 * Every address that gets other data than before. $baseline is the definition the input was merged into:
+	 * an inactive Mail (2) sends nothing, but a new address in it must not wait there unseen.
+	 */
+	private static function recipient_changes( $before, $after, $baseline ) {
 		$changes = array();
-		foreach ( $keys as $key ) {
-			$from = isset( $before[ $key ] ) ? $before[ $key ] : '';
-			$to   = isset( $after[ $key ] ) ? $after[ $key ] : '';
-			if ( $from !== $to ) {
-				$changes[] = array( 'location' => $key, 'from' => $from, 'to' => $to );
+		foreach ( array( 'mail', 'mail_2' ) as $slot ) {
+			$old = self::is_sent( $before, $slot ) ? self::recipient_targets( $before, $slot ) : array();
+			$new = self::is_sent( $after, $slot ) ? self::recipient_targets( $after, $slot ) : array();
+			if ( ! self::is_sent( $after, $slot ) ) {
+				$stored = self::recipient_targets( $baseline, $slot, false );
+				foreach ( self::recipient_targets( $after, $slot, false ) as $key => $to ) {
+					if ( $to !== ( isset( $stored[ $key ] ) ? $stored[ $key ] : '' ) ) {
+						$old[ $key ] = isset( $stored[ $key ] ) ? $stored[ $key ] : '';
+						$new[ $key ] = $to;
+					}
+				}
+			}
+			$keys = array_keys( $old + $new );
+			sort( $keys, SORT_STRING );
+			foreach ( $keys as $key ) {
+				$from = isset( $old[ $key ] ) ? $old[ $key ] : '';
+				$to   = isset( $new[ $key ] ) ? $new[ $key ] : '';
+				if ( $from !== $to ) {
+					$changes[] = array( 'location' => $key, 'from' => $from, 'to' => $to );
+				}
 			}
 		}
 		return $changes;
 	}
 
-	private static function recipient_targets( $properties ) {
+	private static function is_sent( $properties, $slot ) {
+		return isset( $properties[ $slot ] ) && ( 'mail' === $slot || ! empty( $properties[ $slot ]['active'] ) );
+	}
+
+	private static function recipient_targets( $properties, $slot, $with_form = true ) {
+		$mail    = isset( $properties[ $slot ] ) && is_array( $properties[ $slot ] ) ? $properties[ $slot ] : array();
+		$form    = $with_form && isset( $properties['form'] ) ? (string) $properties['form'] : '';
 		$targets = array();
-		foreach ( array( 'mail', 'mail_2' ) as $slot ) {
-			$mail = isset( $properties[ $slot ] ) && is_array( $properties[ $slot ] ) ? $properties[ $slot ] : array();
-			if ( empty( $mail['active'] ) ) {
-				continue;
+		if ( isset( $mail['recipient'] ) ) {
+			$targets[ $slot . '.recipient' ] = self::with_form_addresses( (string) $mail['recipient'], $form );
+		}
+		foreach ( self::header_recipients( isset( $mail['additional_headers'] ) ? $mail['additional_headers'] : '' ) as $name => $value ) {
+			$targets[ $slot . '.headers.' . $name ] = self::with_form_addresses( $value, $form );
+		}
+		return $targets;
+	}
+
+	/** Cc and Bcc lines as "cc.1" => value. */
+	private static function header_recipients( $headers ) {
+		$counts = array( 'cc' => 0, 'bcc' => 0 );
+		$found  = array();
+		foreach ( explode( "\n", self::normalize_newlines( (string) $headers ) ) as $line ) {
+			if ( preg_match( '/\A\s*(Cc|Bcc)\s*:\s*(.*?)\s*\z/i', $line, $matches ) ) {
+				$name = strtolower( $matches[1] );
+				++$counts[ $name ];
+				$found[ $name . '.' . $counts[ $name ] ] = (string) $matches[2];
 			}
-			if ( isset( $mail['recipient'] ) ) {
-				$targets[ $slot . '.recipient' ] = (string) $mail['recipient'];
-			}
-			$headers = isset( $mail['additional_headers'] ) ? str_replace( "\r\n", "\n", (string) $mail['additional_headers'] ) : '';
-			$counts  = array( 'cc' => 0, 'bcc' => 0 );
-			foreach ( explode( "\n", $headers ) as $line ) {
-				if ( preg_match( '/\A\s*(Cc|Bcc)\s*:\s*(.*?)\s*\z/i', $line, $matches ) ) {
-					$name = strtolower( $matches[1] );
-					++$counts[ $name ];
-					$targets[ $slot . '.headers.' . $name . '.' . $counts[ $name ] ] = (string) $matches[2];
+		}
+		return $found;
+	}
+
+	/**
+	 * A recipient like [your-recipient] takes its address from a form-tag, for example [select your-recipient "Sales|sales@…"].
+	 * Add the fixed addresses of that form-tag, so that a change in the form template shows up as a changed recipient.
+	 */
+	private static function with_form_addresses( $recipient, $form ) {
+		if ( '' === $form || ! preg_match_all( '/\[(?:_raw_|_format_)?([A-Za-z][-A-Za-z0-9_:]*)[^\]]*\]/', $recipient, $names ) ) {
+			return $recipient;
+		}
+		$addresses = array();
+		foreach ( array_unique( $names[1] ) as $name ) {
+			preg_match_all( '/\[([a-z][a-z0-9_-]*)\*?\s+' . preg_quote( $name, '/' ) . '(?=[\s\]])([^\]]*)\](?:([^\[]*)\[\/\1\*?\])?/i', $form, $tags, PREG_SET_ORDER );
+			foreach ( $tags as $tag ) {
+				$is_text = in_array( strtolower( $tag[1] ), array( 'text', 'email', 'url', 'tel', 'textarea' ), true );
+				if ( $is_text && preg_match( '/\s(?:placeholder|watermark)(?:\s|\z)/', $tag[2] ) ) {
+					continue; // Only a hint: the visitor's own value is sent.
+				}
+				preg_match_all( '/"([^"]*@[^"]*)"|\'([^\']*@[^\']*)\'/', $tag[2], $values, PREG_SET_ORDER );
+				foreach ( $values as $value ) {
+					$addresses[] = trim( '' !== $value[1] ? $value[1] : $value[2] );
+				}
+				if ( isset( $tag[3] ) && false !== strpos( $tag[3], '@' ) ) {
+					$addresses[] = trim( $tag[3] );
 				}
 			}
 		}
-		return $targets;
+		return $addresses ? $recipient . ' = ' . implode( ', ', $addresses ) : $recipient;
 	}
 
 	private static function confirm_recipient_changes( $changes, $input ) {
@@ -632,32 +730,44 @@ final class WPCMCP_Forms_Write {
 		return true;
 	}
 
-	private static function validate_bridge_mail_values( $value, $key = '' ) {
-		if ( is_object( $value ) ) {
-			$value = get_object_vars( $value );
-		}
+	/** Header injection, payment settings and keys in the arguments of an Elementor ability. */
+	private static function validate_bridge_values( $value, $key = '' ) {
 		if ( is_array( $value ) ) {
 			foreach ( $value as $child_key => $child ) {
-				$valid = self::validate_bridge_mail_values( $child, (string) $child_key );
+				$valid = self::validate_bridge_values( $child, is_int( $child_key ) ? $key : self::snake_key( $child_key ) );
 				if ( is_wp_error( $valid ) ) {
 					return $valid;
 				}
 			}
 			return true;
 		}
+		if ( preg_match( '/(?:\A|_)(?:api_?key|access_?key|private_?key|license_?key|secret|password|token|stripe|paypal|payments?)(?:_|\z)/', $key ) ) {
+			return self::form_payment_locked();
+		}
 		if ( ! is_string( $value ) ) {
 			return true;
 		}
-		$key = strtolower( str_replace( '-', '_', (string) $key ) );
 		if ( 'additional_headers' === $key ) {
 			return self::valid_additional_headers( $value ) ? true : self::mail_header_invalid();
 		}
-		if ( 'subject' === $key || 'sender' === $key || self::is_bridge_recipient_key( $key ) ) {
-			if ( preg_match( '/[\x00-\x1F\x7F]/', $value ) ) {
-				return self::mail_header_invalid();
-			}
+		$is_header = self::is_bridge_recipient_key( $key ) || preg_match( '/(?:\A|_)(?:subject|sender|from|from_name|reply_to)(?:_[0-9]+)?\z/', $key );
+		return $is_header && preg_match( '/[\x00-\x1F\x7F]/', $value ) ? self::mail_header_invalid() : true;
+	}
+
+	/** Objects and JSON text as arrays, so that nothing in them is missed. */
+	private static function bridge_values( $value ) {
+		if ( is_object( $value ) ) {
+			$value = get_object_vars( $value );
+		} elseif ( is_string( $value ) && preg_match( '/\A\s*[\[{]/', $value ) ) {
+			$decoded = json_decode( $value, true );
+			$value   = is_array( $decoded ) ? $decoded : $value;
 		}
-		return true;
+		return is_array( $value ) ? array_map( array( __CLASS__, 'bridge_values' ), $value ) : $value;
+	}
+
+	/** emailTo and email-to become email_to. */
+	private static function snake_key( $key ) {
+		return strtolower( str_replace( '-', '_', preg_replace( '/([a-z0-9])([A-Z])/', '$1_$2', (string) $key ) ) );
 	}
 
 	private static function valid_additional_headers( $headers ) {
@@ -673,52 +783,82 @@ final class WPCMCP_Forms_Write {
 		return true;
 	}
 
+	/** Elementor uses email_to, email_to_2, email_to_cc and email_to_bcc, and webhooks for another server. */
 	private static function is_bridge_recipient_key( $key ) {
-		$key = strtolower( str_replace( '-', '_', (string) $key ) );
-		return in_array( $key, array( 'to', 'cc', 'bcc' ), true ) || 1 === preg_match( '/(?:recipient|mail_to|email_to)\z/', $key );
+		return ! preg_match( '/(?:reply|redirect)_to/', $key )
+			&& 1 === preg_match( '/(?:\A|_)(?:to|cc|bcc|recipients?|webhooks?)(?:_(?:[0-9]+|emails?|address(?:es)?|urls?))*\z/', $key );
 	}
 
 	private static function bridge_recipient_changes( $operation, $before, $arguments ) {
-		$old_targets = 'create' === $operation ? array() : self::bridge_recipient_targets( $before );
-		$new_targets = self::bridge_recipient_targets( $arguments );
+		$before      = 'create' === $operation ? array() : self::bridge_values( $before );
+		$arguments   = self::bridge_values( $arguments );
+		$old_targets = self::bridge_recipient_targets( $before );
 		$changes     = array();
-		foreach ( $new_targets as $path => $to ) {
-			$from = isset( $old_targets[ $path ] ) ? $old_targets[ $path ] : '';
+		$known       = strtolower( serialize( $before ) );
+		foreach ( self::bridge_recipient_targets( $arguments ) as $path => $to ) {
+			$from   = isset( $old_targets[ $path ] ) ? $old_targets[ $path ] : '';
+			$known .= ' ' . strtolower( $to );
 			if ( $from !== $to ) {
-				$changes[] = array( 'location' => $path, 'from' => $from, 'to' => $to );
+				$changes[] = array( 'location' => (string) $path, 'from' => $from, 'to' => $to );
+			}
+		}
+		// An address in a field this module does not know may be a recipient too.
+		foreach ( self::bridge_other_addresses( $arguments ) as $path => $addresses ) {
+			$new = array();
+			foreach ( $addresses as $address ) {
+				if ( ! preg_match( '/(?<![a-z0-9._%+-])' . preg_quote( strtolower( $address ), '/' ) . '(?![a-z0-9.-]*[a-z0-9])/', $known ) ) {
+					$new[] = $address;
+				}
+			}
+			if ( $new ) {
+				$changes[] = array( 'location' => (string) $path, 'from' => '', 'to' => implode( ', ', array_unique( $new ) ) );
 			}
 		}
 		return $changes;
 	}
 
 	private static function bridge_recipient_targets( $value, $path = '' ) {
-		if ( is_object( $value ) ) {
-			$value = get_object_vars( $value );
-		}
-		if ( ! is_array( $value ) ) {
-			return array();
-		}
 		$targets = array();
-		foreach ( $value as $key => $child ) {
-			$part      = (string) $key;
-			$child_path = '' === $path ? $part : $path . '.' . $part;
-			$key_name  = strtolower( str_replace( '-', '_', $part ) );
-			if ( 'additional_headers' === $key_name && is_string( $child ) ) {
-				$counts = array( 'cc' => 0, 'bcc' => 0 );
-				foreach ( explode( "\n", str_replace( "\r\n", "\n", $child ) ) as $line ) {
-					if ( preg_match( '/\A\s*(Cc|Bcc)\s*:\s*(.*?)\s*\z/i', $line, $matches ) ) {
-						$header = strtolower( $matches[1] );
-						++$counts[ $header ];
-						$targets[ $child_path . '.' . $header . '.' . $counts[ $header ] ] = (string) $matches[2];
-					}
+		foreach ( is_array( $value ) ? $value : array() as $key => $child ) {
+			$child_path = '' === $path ? (string) $key : $path . '.' . $key;
+			$name       = self::snake_key( $key );
+			if ( 'additional_headers' === $name && is_string( $child ) ) {
+				foreach ( self::header_recipients( $child ) as $header => $to ) {
+					$targets[ $child_path . '.' . $header ] = $to;
 				}
-			} elseif ( is_string( $child ) && self::is_bridge_recipient_key( $key_name ) ) {
-				$targets[ $child_path ] = $child;
-			} elseif ( is_array( $child ) || is_object( $child ) ) {
-				$targets = array_merge( $targets, self::bridge_recipient_targets( $child, $child_path ) );
+			} elseif ( ! is_int( $key ) && self::is_bridge_recipient_key( $name ) ) {
+				$strings = array();
+				$list    = array( $child );
+				array_walk_recursive( $list, static function ( $item ) use ( &$strings ) {
+					if ( is_string( $item ) ) {
+						$strings[] = $item;
+					}
+				} );
+				if ( $strings ) {
+					$targets[ $child_path ] = implode( ', ', $strings );
+				}
+			} elseif ( is_array( $child ) ) {
+				$targets += self::bridge_recipient_targets( $child, $child_path );
 			}
 		}
 		return $targets;
+	}
+
+	private static function bridge_other_addresses( $value, $path = '' ) {
+		$found = array();
+		foreach ( is_array( $value ) ? $value : array() as $key => $child ) {
+			$child_path = '' === $path ? (string) $key : $path . '.' . $key;
+			$name       = self::snake_key( $key );
+			if ( ! is_int( $key ) && ( self::is_bridge_recipient_key( $name ) || preg_match( '/(?:\A|_)(?:sender|from|reply_to)(?:_[0-9]+)?\z/', $name ) ) ) {
+				continue; // A recipient is listed already; a sender receives nothing.
+			}
+			if ( is_array( $child ) ) {
+				$found += self::bridge_other_addresses( $child, $child_path );
+			} elseif ( is_string( $child ) && preg_match_all( '/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/', $child, $matches ) ) {
+				$found[ $child_path ] = $matches[0];
+			}
+		}
+		return $found;
 	}
 
 	private static function has_update_fields( $input ) {
@@ -749,9 +889,9 @@ final class WPCMCP_Forms_Write {
 		}
 		$schema = $schema_result['items'][0];
 		$arguments = isset( $input['bridge_arguments'] ) && is_array( $input['bridge_arguments'] ) ? $input['bridge_arguments'] : array();
-		$headers_valid = self::validate_bridge_mail_values( $arguments );
-		if ( is_wp_error( $headers_valid ) ) {
-			return $headers_valid;
+		$valid     = self::validate_bridge_values( self::bridge_values( $arguments ) );
+		if ( is_wp_error( $valid ) ) {
+			return $valid;
 		}
 		$before_state = array();
 		if ( $arguments ) {
@@ -760,17 +900,12 @@ final class WPCMCP_Forms_Write {
 				if ( ! $permitted ) {
 					return self::error( 'wpcmcp_forbidden', __( 'You cannot edit this Elementor form.', 'wp-control-mcp' ), 403 );
 				}
-				if ( 'update' === $operation ) {
-					$before_state = call_user_func( $tool['profile']['state'], $arguments );
-				}
+				$before_state = call_user_func( $tool['profile']['state'], $arguments );
 			} catch ( Throwable $error ) {
 				return self::error( 'wpcmcp_elementor_bridge_read_failed', __( 'The Elementor form state could not be read through the bridge.', 'wp-control-mcp' ), 500 );
 			}
-			if ( is_wp_error( $before_state ) || ! is_array( $before_state ) ) {
-				if ( 'update' === $operation ) {
-					return self::error( 'wpcmcp_elementor_bridge_read_failed', __( 'The Elementor form state could not be read through the bridge.', 'wp-control-mcp' ), 500 );
-				}
-				$before_state = array();
+			if ( ! is_array( $before_state ) ) {
+				return self::error( 'wpcmcp_elementor_bridge_read_failed', __( 'The Elementor form state could not be read through the bridge.', 'wp-control-mcp' ), 500 );
 			}
 		}
 		$recipient_changes = self::bridge_recipient_changes( $operation, $before_state, $arguments );
@@ -778,7 +913,7 @@ final class WPCMCP_Forms_Write {
 			return array(
 				'applied'           => false,
 				'dry_run'           => true,
-				'state_hash'        => '',
+				'state_hash'        => $arguments ? WPCMCP_Guard::state_hash( $before_state ) : '',
 				'checkpoint_id'     => 0,
 				'audit_request_id'  => '',
 				'before'            => array(),
@@ -794,7 +929,7 @@ final class WPCMCP_Forms_Write {
 		if ( ! isset( $input['confirm'] ) || true !== $input['confirm'] ) {
 			return self::error( 'wpcmcp_confirmation_required', __( 'Set confirm to true to execute the Elementor form ability through the bridge.', 'wp-control-mcp' ), 400 );
 		}
-		if ( ! isset( $input['bridge_arguments'] ) || ! is_array( $input['bridge_arguments'] ) ) {
+		if ( ! $arguments ) {
 			return self::error( 'wpcmcp_elementor_bridge_arguments_required', __( 'Provide arguments matching the enabled Elementor ability schema.', 'wp-control-mcp' ), 400 );
 		}
 		if ( 'create' === $operation && ! $recipient_changes ) {
@@ -804,19 +939,31 @@ final class WPCMCP_Forms_Write {
 		if ( is_wp_error( $confirmation ) ) {
 			return $confirmation;
 		}
+		if ( ! isset( $input['expected_state_hash'] ) || '' === $input['expected_state_hash'] ) {
+			return self::error( 'wpcmcp_state_hash_required', __( 'The expected state hash is required.', 'wp-control-mcp' ), 400 );
+		}
+		$state_hash = WPCMCP_Guard::state_hash( $before_state );
+		if ( $input['expected_state_hash'] !== $state_hash ) {
+			return self::error( 'wpcmcp_edit_conflict', __( 'The resource changed after it was read. Read it again before writing.', 'wp-control-mcp' ), 409, array( 'current_state_hash' => $state_hash ) );
+		}
 		$execution = WPCMCP_Meta_Tools::tools_execute(
 			array(
-				'calls'         => array( array( 'name' => $name, 'arguments' => $input['bridge_arguments'], 'confirm' => true ) ),
+				'calls'         => array( array( 'name' => $name, 'arguments' => $arguments, 'confirm' => true ) ),
 				'stop_on_error' => true,
 			)
 		);
 		if ( ! is_array( $execution ) || 1 !== (int) ( $execution['executed'] ?? 0 ) || ! empty( $execution['failed'] ) || empty( $execution['results'][0]['data'] ) ) {
-			return self::error( 'wpcmcp_elementor_bridge_write_failed', __( 'The Elementor form ability did not complete through the external bridge.', 'wp-control-mcp' ), 500 );
+			// The message of the other plugin stays out; what the caller needs to know is whether the form was put back.
+			$failure = isset( $execution['results'][0]['error'] ) && is_array( $execution['results'][0]['error'] ) ? $execution['results'][0]['error'] : array();
+			$details = isset( $failure['data'] ) && is_array( $failure['data'] ) ? $failure['data'] : array();
+			$extra   = array_intersect_key( $details, array_fill_keys( array( 'rolled_back', 'checkpoint_id', 'audit_request_id', 'outcome', 'retry' ), true ) );
+			$extra['cause'] = isset( $failure['code'] ) ? sanitize_key( (string) $failure['code'] ) : 'unknown';
+			return self::error( 'wpcmcp_elementor_bridge_write_failed', __( 'The Elementor form ability did not complete through the external bridge. Check the form before trying again.', 'wp-control-mcp' ), 500, $extra );
 		}
 		$data = $execution['results'][0]['data'];
 		return array(
-			'applied'           => true,
-			'dry_run'           => false,
+			'applied'           => empty( $data['dry_run'] ),
+			'dry_run'           => ! empty( $data['dry_run'] ),
 			'state_hash'        => isset( $data['state_hash'] ) ? (string) $data['state_hash'] : '',
 			'checkpoint_id'     => isset( $data['checkpoint_id'] ) ? (int) $data['checkpoint_id'] : 0,
 			'audit_request_id'  => isset( $data['audit_request_id'] ) ? (string) $data['audit_request_id'] : '',
@@ -850,18 +997,14 @@ final class WPCMCP_Forms_Write {
 		return 1 === count( $candidates ) ? $candidates[0] : null;
 	}
 
+	/** Whole words only: "platform" and "transform" are not forms. */
 	private static function matches_elementor_form_operation( $name, $operation ) {
-		$name = strtolower( (string) $name );
-		if ( false === strpos( $name, 'elementor' ) || false === strpos( $name, 'form' ) ) {
-			return false;
-		}
+		$words = preg_split( '/[^a-z0-9]+/', strtolower( (string) $name ) );
 		$verbs = 'create' === $operation ? array( 'create', 'add', 'new' ) : array( 'update', 'edit', 'save' );
-		foreach ( $verbs as $verb ) {
-			if ( false !== strpos( $name, $verb ) ) {
-				return true;
-			}
-		}
-		return false;
+		return in_array( 'elementor', $words, true )
+			&& array_intersect( array( 'form', 'forms' ), $words )
+			&& array_intersect( $verbs, $words )
+			&& ! array_intersect( array( 'delete', 'remove', 'trash', 'submission', 'submissions', 'entry', 'entries' ), $words );
 	}
 
 	private static function bridge_form_id( $input ) {
@@ -887,10 +1030,16 @@ final class WPCMCP_Forms_Write {
 	}
 
 	private static function as_array( $value ) {
-		if ( is_array( $value ) ) {
-			return $value;
+		$value = is_object( $value ) ? get_object_vars( $value ) : $value;
+		if ( ! is_array( $value ) ) {
+			return array();
 		}
-		return is_object( $value ) ? get_object_vars( $value ) : array();
+		foreach ( array( 'mail', 'mail_2', 'bridge_arguments' ) as $key ) {
+			if ( isset( $value[ $key ] ) && is_object( $value[ $key ] ) ) {
+				$value[ $key ] = get_object_vars( $value[ $key ] );
+			}
+		}
+		return $value;
 	}
 
 	private static function canonicalize( $value ) {

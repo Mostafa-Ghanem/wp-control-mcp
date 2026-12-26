@@ -10,13 +10,29 @@ Start with a `dry_run: true` call. For `form-update`, omit all change fields to 
 
 The guarded state contains the title, form template, both mail templates and messages. It fingerprints Contact Form 7's additional settings and any unexposed custom properties as `restricted_properties_hash`; those values are not returned or changed. A successful update writes a state checkpoint. A failed verification restores the writable definition, and the checkpoint restorer can restore an existing form. If verification of a new form fails, the same call removes only the form it just created as rollback cleanup.
 
+What counts as a recipient change:
+
+- The recipient, `Cc` and `Bcc` of the main mail, always. Contact Form 7 sends the main mail whatever its `active` value is, so `active: false` for `mail` is refused with `wpcmcp_mail_active_invalid`, and the state always shows it as active.
+- The same fields of Mail (2) when it is active or becomes active, and also a new address in an inactive Mail (2).
+- An address in the form template, when a recipient is a mail-tag such as `[your-recipient]` and its form-tag holds the address (`"Sales|sales@example.com"`). The `to` value is then `[your-recipient] = Sales|sales@example.com`; repeat that exact text in `confirm_recipient`.
+
+`Reply-To` is not a recipient and is not listed. A rollback of a checkpoint restores the old recipients too and does not ask for `confirm_recipient`.
+
+Payment form-tags (for example `[stripe …]`) and form-tags with a key cannot be added, changed or removed: `wpcmcp_form_payment_locked`. New `attachments` lines must be mail-tags of uploaded files. Contact Form 7 reads any other line as a file below `wp-content`, so a new one is refused with `wpcmcp_mail_attachment_invalid`; a line that is already there can stay.
+
+Line ends are compared and returned as `\n`, because Contact Form 7 stores them that way. If someone changed the additional settings after a checkpoint, a rollback to that checkpoint cannot be verified and fails.
+
 Mail subjects, sender and recipient fields reject control characters. Additional headers accept one `Reply-To`, `Cc` or `Bcc` line per header; a changed `Cc` or `Bcc` destination is treated as a recipient change. Other additional header names are refused. This limits changes that can redirect submitted data.
 
 ## Elementor Pro
 
 Set `provider: "elementor-pro"`, provide `bridge_arguments` matching the Elementor ability schema, and pass `bridge_ability` with the exact ability name returned by `tools-search`. If omitted, FO2 uses a matching create or update ability only when exactly one is registered. FO2 calls it through `tools-execute` only when the external bridge has an enabled `write` profile with callable state and restore callbacks. Otherwise it returns `wpcmcp_elementor_bridge_unavailable` with status 409.
 
-An Elementor dry run returns the selected ability schema and any visible recipient changes from its bridge state callback. Recipient fields named `recipient`, `mail_to`, `email_to`, `to`, `cc` or `bcc` must be confirmed with `confirm_recipient` before a changed route is executed. The bridge applies its own checkpoint and rollback rules; the outer FO2 `expected_state_hash` is not used for this provider.
+An Elementor dry run returns the selected ability schema, the `state_hash` of the bridge state (when `bridge_arguments` are given) and the recipient changes. The write needs `confirm: true` and that hash as `expected_state_hash`. The bridge then applies its own checkpoint and rollback rules; after a failure the error data has `cause`, `rolled_back` and `checkpoint_id`.
+
+Recipient fields are those whose name ends in `to`, `cc`, `bcc`, `recipient` or `webhook`, also with a number or a plural (`email_to_2`, `email_to_bcc`, `webhooks`), in objects, lists and JSON text. A new e-mail address in any other field, except sender and reply-to, is listed too. Each needs `confirm_recipient`. Names of payment services, API keys, tokens and passwords are refused with `wpcmcp_form_payment_locked`.
+
+At the moment no profile in this plugin lists an Elementor form ability, so every Elementor call returns the unavailable error.
 
 ## Contact Form 7 documentation
 
