@@ -267,12 +267,12 @@ if ( '' === $x04_phase ) {
 
 	// The variables of the host that change how WP-CLI reads its arguments do not reach it.
 	putenv( 'WP_CLI_STRICT_ARGS_MODE=1' );
-	$result = call( 'code-run-wpcli', x04_input( array( '-r', 'echo var_export( getenv( "WP_CLI_STRICT_ARGS_MODE" ), true );' ) ) );
+	$result = call( 'code-run-wpcli', x04_input( array( '-r', 'echo var_export( getenv( "WP_CLI_STRICT_ARGS_MODE" ), true );', 'x' ) ) );
 	check( 'strict argument mode cannot hide the fixed --path', is_array( $result ) && 'false' === $result['output'] && '1' === getenv( 'WP_CLI_STRICT_ARGS_MODE' ), $result );
 	putenv( 'WP_CLI_STRICT_ARGS_MODE' );
 
 	// The gate keeps 64 KB, so what the caller must know may not be at the end of a long output.
-	$result = call( 'code-run-wpcli', x04_input( array( '-r', 'echo str_repeat( "x", 200000 ); fwrite( STDERR, "Error: it failed" ); exit( 1 );' ) ) );
+	$result = call( 'code-run-wpcli', x04_input( array( '-r', 'echo str_repeat( "x", 200000 ); fwrite( STDERR, "Error: it failed" ); exit( 1 );', 'x' ) ) );
 	check( 'a long output keeps the error message and says it was cut', is_array( $result ) && 'failed' === $result['exit_state'] && false !== strpos( $result['output'], 'Error: it failed' ) && false !== strpos( $result['output'], 'truncated' ), is_array( $result ) ? array( strlen( $result['output'] ), substr( $result['output'], -60 ) ) : $result );
 
 	// db query has the statement rules of code-run-sql.
