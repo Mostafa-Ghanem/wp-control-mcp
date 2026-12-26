@@ -147,6 +147,30 @@ final class WPCMCP_OAuth_Resource {
 		return true;
 	}
 
+	/** Remove expired, non-autoloaded bearer-token options in bounded batches. */
+	public static function cleanup_expired_tokens( $limit = 500 ) {
+		global $wpdb;
+		if ( ! is_object( $wpdb ) || empty( $wpdb->options ) || ! is_callable( array( $wpdb, 'get_col' ) ) || ! is_callable( array( $wpdb, 'prepare' ) ) || ! is_callable( array( $wpdb, 'esc_like' ) ) ) {
+			return 0;
+		}
+		$limit = max( 1, min( 1000, (int) $limit ) );
+		$pattern = $wpdb->esc_like( self::TOKEN_OPTION_PREFIX ) . '%';
+		$sql = $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s ORDER BY option_id ASC LIMIT %d", $pattern, $limit );
+		$names = $wpdb->get_col( $sql );
+		$deleted = 0;
+		foreach ( is_array( $names ) ? $names : array() as $name ) {
+			if ( ! is_string( $name ) || 0 !== strpos( $name, self::TOKEN_OPTION_PREFIX ) ) {
+				continue;
+			}
+			$record = get_option( $name, false );
+			if ( is_array( $record ) && isset( $record['expires_at'] ) && is_int( $record['expires_at'] ) && $record['expires_at'] <= time() ) {
+				delete_option( $name );
+				$deleted++;
+			}
+		}
+		return $deleted;
+	}
+
 	/**
 	 * Resolve the current user only when a Bearer token targets /mcp or /meta.
 	 * Before WordPress serves the REST request the route is not final, so nobody is signed in;
