@@ -117,7 +117,7 @@ $w = &$GLOBALS['wps'];
 $w['menus'] = array( 1 => (object) array( 'term_id' => 1, 'name' => 'Main', 'slug' => 'main', 'count' => 5 ) );
 $w['menu_items'] = array( 1 => array(
 	n02_seed_item( 11, array( 'title' => 'One', 'menu_order' => 1 ) ),
-	n02_seed_item( 12, array( 'title' => 'Parent', 'menu_order' => 2 ) ),
+	n02_seed_item( 12, array( 'title' => 'Parent', 'menu_order' => 2, 'post_status' => 'draft' ) ),
 	n02_seed_item( 13, array( 'title' => 'Child', 'menu_order' => 3, 'menu_item_parent' => '12' ) ),
 	n02_seed_item( 14, array( 'title' => 'Four', 'menu_order' => 4 ) ),
 	n02_seed_item( 15, array( 'title' => 'Five', 'menu_order' => 5 ) ),
@@ -181,22 +181,24 @@ $w['fail_menu_update_at'] = $w['menu_updates'] + 3;
 $r = n02_write( 'menu-reorder', array( 'items' => $good_reorder ), $reorder_menu );
 check( 'third of five reorder updates failing restores order and item status', is_wp_error( $r ) && true === err( $r, 'rolled_back' ) && $original_order === n02_order( $reorder_menu ) && 'draft' === get_post_status( 201 ), $r );
 
-$delete_before = n02_state( 1 );
 $deleted_id = 12;
 $r = n02_write( 'menu-item-delete', array( 'item_id' => $deleted_id ) );
 $after_delete = n02_state( 1 );
 check( 'deleting an item moves children to its parent', ! is_wp_error( $r ) && 0 === ( n02_item_by_title( 1, 'Child' )['parent_id'] ?? -1 ) && ! in_array( $deleted_id, array_column( $after_delete['items'], 'id' ), true ), $after_delete );
 $restorers = apply_filters( 'wpcmcp_checkpoint_restorers', array() );
 $menu_restorer = isset( $restorers['menu'] ) ? $restorers['menu'] : array();
-$restore_info = isset( $menu_restorer['restore'] ) ? call_user_func( $menu_restorer['restore'], 1, $delete_before ) : new WP_Error( 'missing_menu_restorer', 'no restorer' );
+$checkpoint_state = ! is_wp_error( $r ) ? WPCMCP_State_Checkpoint::load( $r['checkpoint_id'], 'menu', '1' ) : new WP_Error( 'missing_menu_checkpoint', 'no checkpoint' );
+$restore_info = isset( $menu_restorer['restore'] ) && ! is_wp_error( $checkpoint_state ) ? call_user_func( $menu_restorer['restore'], 1, $checkpoint_state ) : new WP_Error( 'missing_menu_restorer', 'no restorer' );
 $restored_parent = n02_item_by_title( 1, 'Parent' );
 $restored_child = n02_item_by_title( 1, 'Child' );
 $changes = is_array( $restore_info ) && isset( $restore_info['id_changes'] ) ? $restore_info['id_changes'] : array();
-check( 'deleted item restore recreates it, remaps its ID and restores child parent', ! is_wp_error( $restore_info ) && isset( $changes[ $deleted_id ] ) && $changes[ $deleted_id ] === $restored_parent['id'] && $restored_parent['id'] !== $deleted_id && $restored_parent['id'] === $restored_child['parent_id'], $restore_info );
+check( 'deleted item restore recreates its ID, parent link and draft status', ! is_wp_error( $restore_info ) && isset( $changes[ $deleted_id ] ) && $changes[ $deleted_id ] === $restored_parent['id'] && $restored_parent['id'] !== $deleted_id && $restored_parent['id'] === $restored_child['parent_id'] && 'draft' === get_post_status( $restored_parent['id'] ), $restore_info );
 
 $before = n02_state( 1 );
 $r = n02_write( 'menu-location-assign', array( 'location' => 'not-registered' ) );
 check( 'an unregistered location is refused without changing the menu', is_wp_error( $r ) && $before === n02_state( 1 ), $r );
+$r = n02_write( 'menu-location-assign', array( 'location' => 'primary' ) );
+check( 'a registered location is assigned to the menu', ! is_wp_error( $r ) && 1 === (int) ( get_nav_menu_locations()['primary'] ?? 0 ) && in_array( 'primary', n02_state( 1 )['menu']['locations'], true ), $r );
 $r = call( 'menu-item-save', array( 'menu_id' => 1, 'item' => array( 'id' => 11, 'title' => 'Stale' ), 'confirm' => true, 'expected_state_hash' => 'stale-hash' ) );
 check( 'a stale hash returns wpcmcp_edit_conflict', 'wpcmcp_edit_conflict' === code( $r ) );
 $w['denied'] = array( 'wpcmcp_manage_menus' );
