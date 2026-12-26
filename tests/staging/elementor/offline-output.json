@@ -1,0 +1,149 @@
+{
+    "evidence": "in-memory WordPress/Elementor stubs; not an Elementor MCP invocation",
+    "versions": {
+        "wordpress": "stubs",
+        "elementor_core": "4.4.4 target constant only",
+        "elementor_pro": "not installed"
+    },
+    "checks": {
+        "same_v3_widget": {
+            "ours_saved_data": [
+                {
+                    "id": "container-main",
+                    "elType": "container",
+                    "settings": {
+                        "gap": "20",
+                        "container_width": "boxed"
+                    },
+                    "elements": [
+                        {
+                            "id": "widget-v3",
+                            "elType": "widget",
+                            "widgetType": "heading",
+                            "settings": {
+                                "title": "After",
+                                "size": "large",
+                                "align": "center",
+                                "__globals__": {
+                                    "title_color": "globals/colors?id=primary"
+                                }
+                            },
+                            "elements": []
+                        },
+                        {
+                            "id": "widget-sibling",
+                            "elType": "widget",
+                            "widgetType": "button",
+                            "settings": {
+                                "text": "Keep me"
+                            },
+                            "elements": []
+                        }
+                    ]
+                }
+            ],
+            "manage_elements_stub_saved_data": [
+                {
+                    "id": "container-main",
+                    "elType": "container",
+                    "settings": {
+                        "gap": "20",
+                        "container_width": "boxed"
+                    },
+                    "elements": [
+                        {
+                            "id": "widget-v3",
+                            "elType": "widget",
+                            "widgetType": "heading",
+                            "settings": {
+                                "title": "After",
+                                "size": "large",
+                                "align": "center",
+                                "__globals__": {
+                                    "title_color": "globals/colors?id=primary"
+                                }
+                            },
+                            "elements": []
+                        },
+                        {
+                            "id": "widget-sibling",
+                            "elType": "widget",
+                            "widgetType": "button",
+                            "settings": {
+                                "text": "Keep me"
+                            },
+                            "elements": []
+                        }
+                    ]
+                }
+            ],
+            "equal": true
+        },
+        "preserved_fixture_data": {
+            "container": {
+                "gap": "20",
+                "container_width": "boxed"
+            },
+            "sibling_widget": {
+                "id": "widget-sibling",
+                "elType": "widget",
+                "widgetType": "button",
+                "settings": {
+                    "text": "Keep me"
+                },
+                "elements": []
+            },
+            "global_reference": {
+                "title_color": "globals/colors?id=primary"
+            }
+        },
+        "published_page": {
+            "without_confirm_code": "wpcmcp_elementor_live_confirmation_required",
+            "with_confirm_applied": true,
+            "saved_title": "Published after"
+        },
+        "atomic_nested_types": {
+            "type_tags_before": [
+                "string",
+                "object",
+                "string",
+                "object",
+                "size",
+                "unit",
+                "object",
+                "array",
+                "variable"
+            ],
+            "type_tags_after": [
+                "string",
+                "object",
+                "string",
+                "object",
+                "size",
+                "unit",
+                "object",
+                "array",
+                "variable"
+            ],
+            "updated_value": "Atomic after"
+        },
+        "staged_change": {
+            "error_code": "wpcmcp_elementor_staged_changes",
+            "status": 409,
+            "save_calls_before": 3,
+            "save_calls_after": 3
+        },
+        "large_page": {
+            "elements": 240,
+            "elapsed_ms": 0.534,
+            "php_peak_memory_delta_bytes": 0
+        }
+    },
+    "site_checks": {
+        "wordpress_elementor_pro_versions": "not run",
+        "registered_abilities": "not run",
+        "editor_open": "not run",
+        "html_after_css_regeneration": "not run",
+        "screenshots": "not captured"
+    }
+}
