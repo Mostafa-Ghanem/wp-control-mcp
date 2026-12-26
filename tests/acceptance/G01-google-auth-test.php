@@ -165,6 +165,7 @@ if ( 'openssl-missing' === $mode ) {
 	$dir = g01_make_temp_dir();
 	$key = $dir . DIRECTORY_SEPARATOR . 'sa.json';
 	file_put_contents( $key, json_encode( array( 'type' => 'service_account', 'client_email' => 'bot@proj.iam.gserviceaccount.com', 'private_key' => "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n" ) ) );
+	chmod( $key, 0600 );
 	define( 'WPCMCP_GOOGLE_KEY_FILE', $key );
 	$res = WPCMCP_Google_Auth::get_access_token( 'https://www.googleapis.com/auth/webmasters.readonly' );
 	g01_cleanup_dir( $dir );
@@ -177,10 +178,48 @@ if ( 'invalid-json' === $mode ) {
 	$dir = g01_make_temp_dir();
 	$key = $dir . DIRECTORY_SEPARATOR . 'bad.json';
 	file_put_contents( $key, json_encode( array( 'type' => 'authorized_user', 'client_id' => 'x' ) ) );
+	chmod( $key, 0600 );
 	define( 'WPCMCP_GOOGLE_KEY_FILE', $key );
 	$res = WPCMCP_Google_Auth::load_service_account();
 	g01_cleanup_dir( $dir );
 	check( 'non-service-account JSON is refused', is_wp_error( $res ) && 'wpcmcp_google_key_invalid' === code( $res ), $res );
+	finish();
+}
+
+/* Paths: a link inside the web root is served by the web server even when the file it points to is elsewhere. */
+if ( in_array( $mode, array( 'linked-key', 'dotdot-key', 'relative-key', 'world-readable-key' ), true ) ) {
+	load_module( 'google-auth' );
+	$dir = g01_make_temp_dir();
+	$key = $dir . DIRECTORY_SEPARATOR . 'sa.json';
+	file_put_contents( $key, json_encode( array( 'type' => 'service_account', 'client_email' => 'bot@proj.iam.gserviceaccount.com', 'private_key' => "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n" ) ) );
+	chmod( $key, 'world-readable-key' === $mode ? 0644 : 0600 );
+	$link = ABSPATH . 'g01-link-' . getmypid();
+	$want = '';
+	$path = $key;
+	if ( 'linked-key' === $mode ) {
+		if ( ! @symlink( $dir, $link ) ) { exec( 'mklink /J ' . escapeshellarg( str_replace( '/', '\\', $link ) ) . ' ' . escapeshellarg( $dir ) ); }
+		check( 'the link into the key folder works', is_file( $link . '/sa.json' ) );
+		$path = $link . '/sa.json';
+		$want = 'wpcmcp_google_key_in_webroot';
+	} elseif ( 'relative-key' === $mode ) {
+		chdir( $dir );
+		$path = 'sa.json';
+		$want = 'wpcmcp_google_key_invalid';
+	} elseif ( 'dotdot-key' === $mode ) {
+		// define( ..., __DIR__ . '/../keys/x.json' ) starts with the web root as text, but is outside it.
+		$up   = dirname( ABSPATH ) . '/g01-keys-' . getmypid();
+		mkdir( $up, 0700 );
+		rename( $key, $up . '/sa.json' );
+		$path = ABSPATH . '../' . basename( $up ) . '/sa.json';
+	} else {
+		$want = 'wpcmcp_google_key_permissions';
+	}
+	define( 'WPCMCP_GOOGLE_KEY_FILE', $path );
+	$res = WPCMCP_Google_Auth::load_service_account();
+	if ( isset( $up ) ) { g01_cleanup_dir( $up ); }
+	if ( 'linked-key' === $mode && ! @rmdir( $link ) ) { @unlink( $link ); }
+	g01_cleanup_dir( $dir );
+	check( "$mode gives " . ( $want ? $want : 'an account' ), '' === $want ? ! is_wp_error( $res ) : $want === code( $res ), is_wp_error( $res ) ? $res : 'accepted' );
 	finish();
 }
 
@@ -194,6 +233,9 @@ check( 'only google-connection-status is registered', array_keys( $defs ) === ar
 check( 'google-connection-status is read mode', 'read' === $defs[ WPT_PREFIX . 'google-connection-status' ]['mode'] );
 
 /* Unconfigured status check. */
+set_transient( 'wpcmcp_google_last_error', 'wpcmcp_google_api_error: old', 100 );
+$status = call( 'google-connection-status', array() );
+check( 'a missing constant is reported instead of an older error', 0 === strpos( (string) $status['last_error'], 'wpcmcp_google_not_configured' ), $status );
 $status = call( 'google-connection-status', array() );
 check( 'unconfigured status has expected shape', is_array( $status ) && false === $status['configured'] && null === $status['service_email'] && is_array( $status['scopes'] ), $status );
 
@@ -240,11 +282,24 @@ $rc  = 0;
 exec( "$php $self invalid-json 2>&1", $out, $rc );
 check( 'subprocess invalid-json passed', 0 === $rc, implode( "\n", $out ) );
 
-/* Missing openssl check (isolated subprocess with -n so openssl is guaranteed absent). */
+foreach ( array( 'linked-key', 'dotdot-key', 'relative-key', 'world-readable-key' ) as $path_mode ) {
+	if ( 'world-readable-key' === $path_mode && '\\' === DIRECTORY_SEPARATOR ) { continue; } // No POSIX mode bits on Windows.
+	$out = array();
+	$rc  = 0;
+	exec( "$php $self $path_mode 2>&1", $out, $rc );
+	check( "subprocess $path_mode passed", 0 === $rc, implode( "\n", $out ) );
+}
+
+/* Missing openssl check (isolated subprocess with -n). A PHP with openssl compiled in cannot run it. */
 $out = array();
 $rc  = 0;
-exec( "$php -n $self openssl-missing 2>&1", $out, $rc );
-check( 'subprocess openssl-missing passed', 0 === $rc, implode( "\n", $out ) );
+exec( "$php -n -r \"exit( extension_loaded( 'openssl' ) ? 1 : 0 );\"", $out, $rc );
+if ( 0 === $rc ) {
+	exec( "$php -n $self openssl-missing 2>&1", $out, $rc );
+	check( 'subprocess openssl-missing passed', 0 === $rc, implode( "\n", $out ) );
+} else {
+	echo "NOTE: openssl is compiled into this PHP, so the openssl-missing check was not run\n";
+}
 
 /* OpenSSL-dependent crypto/token/refresh/error tests. */
 if ( ! extension_loaded( 'openssl' ) ) {
@@ -424,6 +479,37 @@ $rerr = WPCMCP_Google_Auth::request( 'POST', 'https://analyticsdata.googleapis.c
 check( 'Google error returns code and message', is_wp_error( $rerr ) && 403 === err( $rerr, 'google_code' ) && false !== strpos( $rerr->get_error_message(), 'User lacks permission' ), $rerr );
 $err_dump = wp_json_encode( array( $rerr->get_error_code(), $rerr->get_error_message(), $rerr->get_error_data(), call( 'google-connection-status', array() ), audits() ) );
 check( 'token never appears in error, status, or audit', false === strpos( $err_dump, $leaked_tok ) && false === strpos( $err_dump, 'PRIVATE KEY' ) );
+
+/* Secrets in every field Google controls: first and second token, JWT, error code. */
+function g01_answers( $token_answers, $api_answers ) {
+	g01_reset_runtime();
+	$GLOBALS['g01_http_handler'] = function ( $url, $args ) use ( &$token_answers, &$api_answers ) {
+		$next = 'https://oauth2.googleapis.com/token' === $url ? array_shift( $token_answers ) : array_shift( $api_answers );
+		$body = is_callable( $next[1] ) ? call_user_func( $next[1], $args ) : $next[1];
+		return array( 'response' => array( 'code' => $next[0] ), 'headers' => array(), 'body' => json_encode( $body ) );
+	};
+	return WPCMCP_Google_Auth::request( 'GET', 'https://searchconsole.googleapis.com/webmasters/v3/sites', null, 'https://www.googleapis.com/auth/webmasters.readonly' );
+}
+function g01_dump( $r ) { return json_encode( array( $r->get_error_code(), $r->get_error_message(), $r->get_error_data(), $GLOBALS['g01_transients']['wpcmcp_google_last_error'] ?? null, call( 'google-connection-status', array() ), audits() ) ); }
+$tok = function ( $t ) { return array( 200, array( 'access_token' => $t, 'expires_in' => 3600 ) ); };
+
+$r = g01_answers( array( $tok( 'opaque-first-token' ), $tok( 'opaque-second-token' ) ), array( array( 401, array() ), array( 401, array( 'error' => array( 'code' => 401, 'message' => 'Old opaque-first-token, new opaque-second-token' ) ) ) ) );
+check( 'after a refresh neither token is in the error', is_wp_error( $r ) && false === strpos( g01_dump( $r ), 'opaque-' ), $r );
+$r = g01_answers( array( $tok( 'opaque-first-token' ) ), array( array( 400, array( 'error' => array( 'code' => 'bad opaque-first-token', 'message' => 'Bad' ) ) ) ) );
+check( 'the token is not in google_code', is_wp_error( $r ) && false === strpos( g01_dump( $r ), 'opaque-' ), $r );
+$sent = '';
+$r = g01_answers( array( array( 400, function ( $args ) use ( &$sent ) { parse_str( $args['body'], $p ); $sent = $p['assertion']; return array( 'error' => "invalid_grant $sent", 'error_description' => "Bad assertion $sent" ); } ) ), array() );
+check( 'the JWT is not in the error, the code or the status', '' !== $sent && is_wp_error( $r ) && 0 === strpos( (string) err( $r, 'google_code' ), 'invalid_grant' ) && false === strpos( g01_dump( $r ), substr( $sent, 0, 40 ) ), $r );
+$r = g01_answers( array( $tok( 'opaque-first-token' ) ), array( array( 403, array( 'error' => array( 'code' => 403, 'message' => 'x' . str_repeat( "\u{0635}", 400 ) ) ) ) ) );
+check( 'a long message in Arabic is cut on a character, so the reply is valid JSON', is_wp_error( $r ) && 1 === preg_match( '/^.{300}$/us', $r->get_error_message() ) && false !== g01_dump( $r ), strlen( $r->get_error_message() ) );
+$r = g01_answers( array( $tok( 'opaque-first-token' ) ), array( array( 302, array() ) ) );
+check( 'a redirect answer is an error, not a result', is_wp_error( $r ) && 302 === err( $r, 'google_code' ) && 502 === err( $r, 'status' ), $r );
+
+/* The status names the present problem, not an older one. */
+set_transient( 'wpcmcp_google_last_error', 'wpcmcp_google_api_error: old', 100 );
+unlink( $key_file );
+$status = call( 'google-connection-status', array() );
+check( 'a missing key file is reported instead of an older error', false === $status['configured'] && 0 === strpos( (string) $status['last_error'], 'wpcmcp_google_key_unreadable' ), $status );
 
 g01_cleanup_dir( $dir );
 finish();

@@ -75,7 +75,8 @@ final class WPCMCP_Google_Auth {
 		$email      = $configured ? $account['client_email'] : null;
 		$last_error = self::get_last_error();
 
-		if ( ! $configured && null === $last_error ) {
+		// What stops the connection now matters more than an error from an earlier call.
+		if ( ! $configured ) {
 			$last_error = $account->get_error_code() . ': ' . $account->get_error_message();
 		}
 
@@ -123,19 +124,21 @@ final class WPCMCP_Google_Auth {
 			return $token;
 		}
 
-		$response = self::send_authorized_request( $method, $valid_url, $body, $token, $account );
+		$response = self::send_authorized_request( $method, $valid_url, $body, $token );
 		if ( is_wp_error( $response ) ) {
 			return $response;
 		}
 
-		$status = (int) wp_remote_retrieve_response_code( $response );
+		$secrets = array( $token, $account['private_key'] );
+		$status  = (int) wp_remote_retrieve_response_code( $response );
 		if ( 401 === $status ) {
 			self::delete_cached_token( $account['client_email'], $normalized_scope );
 			$token = self::get_access_token( $normalized_scope, true, $account );
 			if ( is_wp_error( $token ) ) {
 				return $token;
 			}
-			$response = self::send_authorized_request( $method, $valid_url, $body, $token, $account );
+			$secrets[] = $token;
+			$response  = self::send_authorized_request( $method, $valid_url, $body, $token );
 			if ( is_wp_error( $response ) ) {
 				return $response;
 			}
@@ -143,8 +146,8 @@ final class WPCMCP_Google_Auth {
 		}
 
 		$raw_body = (string) wp_remote_retrieve_body( $response );
-		if ( $status < 200 || $status >= 400 ) {
-			return self::google_error_from_response( $status, $raw_body, array( $token, $account['private_key'] ) );
+		if ( $status < 200 || $status >= 300 ) {
+			return self::google_error_from_response( $status, $raw_body, $secrets );
 		}
 
 		self::clear_last_error();
@@ -228,8 +231,8 @@ final class WPCMCP_Google_Auth {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			$message = self::redact_secrets( 'Google token request failed.', array( $jwt, $account['private_key'] ) );
-			return self::fail( 'wpcmcp_google_token_request_failed', $message, 502 );
+			// The transport message is dropped: it can quote the request.
+			return self::fail( 'wpcmcp_google_token_request_failed', 'Google token request failed.', 502 );
 		}
 
 		$status   = (int) wp_remote_retrieve_response_code( $response );
@@ -336,12 +339,17 @@ final class WPCMCP_Google_Auth {
 			return self::fail( 'wpcmcp_google_key_invalid', 'The configured Google key path is invalid.', 500 );
 		}
 
+		// A relative path would depend on the folder PHP was started in.
+		if ( ! preg_match( '#^(/|\\\\|[A-Za-z]:[/\\\\])#', $configured_path ) ) {
+			return self::fail( 'wpcmcp_google_key_invalid', 'The configured Google key path must be absolute.', 500 );
+		}
+
 		$real_path = realpath( $configured_path );
 		if ( false === $real_path || ! is_file( $real_path ) || ! is_readable( $real_path ) ) {
 			return self::fail( 'wpcmcp_google_key_unreadable', 'The configured Google key file could not be read.', 500 );
 		}
 
-		if ( self::is_inside_web_root( $real_path ) ) {
+		if ( self::is_inside_web_root( $real_path ) || self::is_inside_web_root( self::lexical_path( $configured_path ) ) ) {
 			return self::fail( 'wpcmcp_google_key_in_webroot', 'The Google key file must be stored outside the web root.', 500 );
 		}
 
@@ -463,10 +471,9 @@ final class WPCMCP_Google_Auth {
 	 * @param string                     $url
 	 * @param array|object|string|null   $body
 	 * @param string                     $token
-	 * @param array<string, string>      $account
 	 * @return array<string, mixed>|WP_Error
 	 */
-	private static function send_authorized_request( $method, $url, $body, $token, $account ) {
+	private static function send_authorized_request( $method, $url, $body, $token ) {
 		$headers = array(
 			'Authorization' => 'Bearer ' . $token,
 			'Accept'        => 'application/json',
@@ -491,8 +498,7 @@ final class WPCMCP_Google_Auth {
 
 		$response = wp_remote_request( $url, $args );
 		if ( is_wp_error( $response ) ) {
-			$message = self::redact_secrets( 'Google API request failed.', array( $token, $account['private_key'] ) );
-			return self::fail( 'wpcmcp_google_request_failed', $message, 502 );
+			return self::fail( 'wpcmcp_google_request_failed', 'Google API request failed.', 502 );
 		}
 
 		return $response;
@@ -525,9 +531,9 @@ final class WPCMCP_Google_Auth {
 			}
 		}
 
-		$safe_message = self::redact_secrets( $message, $secrets );
-		if ( strlen( $safe_message ) > 300 ) {
-			$safe_message = substr( $safe_message, 0, 300 );
+		$safe_message = self::shorten( self::redact_secrets( $message, $secrets ), 300 );
+		if ( is_string( $google_code ) ) {
+			$google_code = self::shorten( self::redact_secrets( $google_code, $secrets ), 100 );
 		}
 
 		self::set_last_error( 'wpcmcp_google_api_error', $safe_message );
@@ -536,7 +542,7 @@ final class WPCMCP_Google_Auth {
 			'wpcmcp_google_api_error',
 			$safe_message,
 			array(
-				'status'      => $status > 0 ? $status : 502,
+				'status'      => $status >= 400 ? $status : 502,
 				'google_code' => $google_code,
 			)
 		);
@@ -558,11 +564,35 @@ final class WPCMCP_Google_Auth {
 			$clean = str_replace( WPCMCP_GOOGLE_KEY_FILE, '[redacted]', $clean );
 		}
 		$clean = preg_replace( '/ya29\.[A-Za-z0-9._\-]+/', '[redacted]', $clean );
+		$clean = preg_replace( '/eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]*)?/', '[redacted]', $clean );
 		$clean = preg_replace( '/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/', '[redacted]', $clean );
 		return is_string( $clean ) ? $clean : 'Google API error.';
 	}
 
-	private static function is_inside_web_root( $real_path ) {
+	/* Cuts on a character. Half a character would make the reply invalid JSON. */
+	private static function shorten( $text, $length ) {
+		return preg_match( '/^.{0,' . (int) $length . '}/us', $text, $match ) ? $match[0] : 'Google API error.';
+	}
+
+	/*
+	 * The configured path as text, with "." and ".." removed and links kept. A link inside the web root is served by the
+	 * web server even when the file it points to is outside, so this path is checked as well as the real one.
+	 */
+	private static function lexical_path( $path ) {
+		$out = array();
+		foreach ( explode( '/', str_replace( '\\', '/', $path ) ) as $i => $part ) {
+			if ( '..' === $part ) {
+				if ( count( $out ) > 1 ) {
+					array_pop( $out );
+				}
+			} elseif ( 0 === $i || ( '' !== $part && '.' !== $part ) ) {
+				$out[] = $part;
+			}
+		}
+		return implode( DIRECTORY_SEPARATOR, $out );
+	}
+
+	private static function is_inside_web_root( $path ) {
 		$roots = array();
 		if ( defined( 'ABSPATH' ) && is_string( ABSPATH ) && '' !== ABSPATH ) {
 			$roots[] = ABSPATH;
@@ -570,17 +600,33 @@ final class WPCMCP_Google_Auth {
 		if ( defined( 'WP_CONTENT_DIR' ) && is_string( WP_CONTENT_DIR ) && '' !== WP_CONTENT_DIR ) {
 			$roots[] = WP_CONTENT_DIR;
 		}
+		foreach ( array( 'WP_PLUGIN_DIR', 'WPMU_PLUGIN_DIR' ) as $constant ) {
+			if ( defined( $constant ) && is_string( constant( $constant ) ) && '' !== constant( $constant ) ) {
+				$roots[] = constant( $constant );
+			}
+		}
+		if ( function_exists( 'wp_get_upload_dir' ) ) {
+			$uploads = wp_get_upload_dir();
+			if ( ! empty( $uploads['basedir'] ) && is_string( $uploads['basedir'] ) ) {
+				$roots[] = $uploads['basedir'];
+			}
+		}
 		if ( ! empty( $_SERVER['DOCUMENT_ROOT'] ) && is_string( $_SERVER['DOCUMENT_ROOT'] ) ) {
 			$roots[] = $_SERVER['DOCUMENT_ROOT'];
 		}
 
-		$norm_path = str_replace( array( '/', '\\' ), DIRECTORY_SEPARATOR, $real_path );
+		$norm_path = str_replace( array( '/', '\\' ), DIRECTORY_SEPARATOR, $path );
+		$prefixes  = array();
 		foreach ( $roots as $root ) {
-			$real_root = realpath( $root );
-			if ( false === $real_root ) {
-				continue;
+			// The root can be a link too, and realpath() can fail under open_basedir, so both forms count.
+			$prefixes[] = self::lexical_path( $root );
+			$real_root  = realpath( $root );
+			if ( false !== $real_root ) {
+				$prefixes[] = $real_root;
 			}
-			$prefix = rtrim( str_replace( array( '/', '\\' ), DIRECTORY_SEPARATOR, $real_root ), DIRECTORY_SEPARATOR ) . DIRECTORY_SEPARATOR;
+		}
+		foreach ( $prefixes as $prefix ) {
+			$prefix = rtrim( str_replace( array( '/', '\\' ), DIRECTORY_SEPARATOR, $prefix ), DIRECTORY_SEPARATOR ) . DIRECTORY_SEPARATOR;
 			if ( DIRECTORY_SEPARATOR === '\\' ) {
 				if ( 0 === strpos( strtolower( $norm_path ), strtolower( $prefix ) ) || strtolower( $norm_path ) === strtolower( rtrim( $prefix, DIRECTORY_SEPARATOR ) ) ) {
 					return true;
@@ -629,11 +675,7 @@ final class WPCMCP_Google_Auth {
 
 	private static function set_last_error( $code, $message ) {
 		if ( function_exists( 'set_transient' ) ) {
-			$entry = self::redact_secrets( $code . ': ' . $message, array() );
-			if ( strlen( $entry ) > 320 ) {
-				$entry = substr( $entry, 0, 320 );
-			}
-			set_transient( self::LAST_ERROR_TRANSIENT, $entry, 86400 );
+			set_transient( self::LAST_ERROR_TRANSIENT, self::shorten( self::redact_secrets( $code . ': ' . $message, array() ), 320 ), 86400 );
 		}
 	}
 
