@@ -43,3 +43,7 @@ Lifecycle: `plugin-list`, `plugin-get-info`, `plugin-create-managed`, `plugin-ru
 Managed code: `plugin-update-managed-file`, `theme-create-child-theme`, `theme-get-managed-file`, `theme-update-managed-file`, `theme-check-template-errors`.
 
 Rules: only `grenada-managed-*` plugins/themes; only the plugin main PHP file and theme `style.css`/`theme.json`; plugin must be inactive before its source changes; every write requires `expected_sha256`, `confirm=true`, passes a preflight (PHP tokenizer / JSON), checkpoints the old source, writes atomically, re-reads and verifies the hash, rolls back on failure, and audits hashes only. Nothing auto-activates and no arbitrary PHP/shell/SQL/path writer exists. All extension tools require the custom `wpcmcp_manage_extensions` capability.
+
+## Phase 7 — SEO meta
+
+`seo-get-meta` and `seo-update-meta` read and write a page's SEO title, meta description and canonical URL in Rank Math or Yoast SEO (exactly one must be active). Updates require `confirm=true`, plus `expected_modified_gmt` and `expected_seo_hash` from `seo-get-meta`; an empty string removes the override. The service user needs `rank_math_onpage_general` (title, description) and `rank_math_onpage_advanced` (canonical) on Rank Math, or `wpseo_edit_advanced_metadata` for the Yoast canonical while Yoast restricts advanced settings. Test: `php tests/test-seo-abilities.php`.

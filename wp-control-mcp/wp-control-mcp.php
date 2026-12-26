@@ -28,5 +28,6 @@ require_once WPCMCP_DIR.'includes/class-wpcmcp-managed-code-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-diagnostic-support.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-diagnostic-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-seo-abilities.php';WPCMCP_SEO_Abilities::boot();
 require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin.php';
 WPCMCP_Plugin::instance()->boot();
