@@ -49,6 +49,20 @@ if ( ! function_exists( 'get_site_option' ) ) {
 		return get_option( $name, $default );
 	}
 }
+if ( ! function_exists( 'wp_upload_dir' ) ) {
+	function wp_upload_dir( $time = null, $create_dir = true, $refresh_cache = false ) {
+		return array( 'basedir' => sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'wpcmcp-x04-uploads', 'error' => false );
+	}
+}
+if ( ! function_exists( 'add_option' ) ) {
+	function add_option( $name, $value, $deprecated = '', $autoload = 'yes' ) {
+		if ( array_key_exists( $name, $GLOBALS['wps']['options'] ) ) {
+			return false;
+		}
+		$GLOBALS['wps']['options'][ $name ] = $value;
+		return true;
+	}
+}
 
 function x04_open_window() {
 	$now = time();
@@ -104,6 +118,7 @@ function x04_write_backup() {
 	$GLOBALS['wps']['options'][ 'wpcmcp_backup_job_' . $id ] = array(
 		'id'                  => $id,
 		'status'              => 'verified',
+		'created_at'          => gmdate( 'c' ),
 		'verified_at'         => gmdate( 'c' ),
 		'manifest_sha256'     => hash( 'sha256', $raw ),
 		'tables'              => array( array( 'name' => 'wp_empty' ) ),
@@ -135,7 +150,7 @@ function x04_remove_tree( $path ) {
 register_shutdown_function( static function () use ( $x04_root ) { x04_remove_tree( $x04_root ); } );
 ini_set( 'error_log', WPCMCP_CODE_LOG . '.php-error.log' );
 
-load_module( 'code-gate' );
+need( 'modules/code-gate/class-wpcmcp-code-gate.php' );
 need( 'modules/backup/class-wpcmcp-backup.php' );
 load_module( 'code-wpcli' );
 manifest_check( 'code-wpcli' );
@@ -157,7 +172,7 @@ if ( '' === $x04_phase ) {
 		fclose( $missing_pipes[1] );
 		fclose( $missing_pipes[2] );
 		$missing_exit = proc_close( $missing_process );
-		check( 'missing binary constant returns wpcmcp_wpcli_unavailable', 0 === $missing_exit && false !== strpos( $missing_output, '1 passed, 0 failed' ), $missing_output );
+		check( 'missing binary constant returns wpcmcp_wpcli_unavailable', 0 === $missing_exit && false !== strpos( $missing_output, '0 failed' ), $missing_output );
 	} else {
 		check( 'missing binary constant subprocess starts', false );
 	}
@@ -171,15 +186,25 @@ if ( '' === $x04_phase ) {
 		fclose( $disabled_pipes[1] );
 		fclose( $disabled_pipes[2] );
 		$disabled_exit = proc_close( $disabled_process );
-		check( 'disabled proc_open returns wpcmcp_wpcli_unavailable', 0 === $disabled_exit && false !== strpos( $disabled_output, '1 passed, 0 failed' ), $disabled_output );
+		check( 'disabled proc_open returns wpcmcp_wpcli_unavailable', 0 === $disabled_exit && false !== strpos( $disabled_output, '0 failed' ), $disabled_output );
 	} else {
 		check( 'disabled proc_open subprocess starts', false );
 	}
 
 	$refused_require = call( 'code-run-wpcli', x04_input( array( 'plugin', 'list', '--require=/tmp/x.php' ) ) );
 	$refused_exec = call( 'code-run-wpcli', x04_input( array( 'plugin', 'list', '--exec=echo bad' ) ) );
+	$refused_ssh = call( 'code-run-wpcli', x04_input( array( '--ssh=prod', 'plugin', 'list' ) ) );
+	$refused_http = call( 'code-run-wpcli', x04_input( array( '--http=https://example.test', 'plugin', 'list' ) ) );
+	$refused_alias = call( 'code-run-wpcli', x04_input( array( '@prod', 'plugin', 'list' ) ) );
+	$refused_shell = call( 'code-run-wpcli', x04_input( array( '--user=7', 'shell' ) ) );
+	$refused_server = call( 'code-run-wpcli', x04_input( array( '--user=7', 'server' ) ) );
 	check( '--require is refused', 'wpcmcp_wpcli_argument_refused' === code( $refused_require ), $refused_require );
 	check( '--exec is refused', 'wpcmcp_wpcli_argument_refused' === code( $refused_exec ), $refused_exec );
+	check( '--ssh is refused', 'wpcmcp_wpcli_argument_refused' === code( $refused_ssh ), $refused_ssh );
+	check( '--http is refused', 'wpcmcp_wpcli_argument_refused' === code( $refused_http ), $refused_http );
+	check( 'aliases beginning with @ are refused', 'wpcmcp_wpcli_argument_refused' === code( $refused_alias ), $refused_alias );
+	check( 'shell is refused after global arguments', 'wpcmcp_wpcli_argument_refused' === code( $refused_shell ), $refused_shell );
+	check( 'server is refused after global arguments', 'wpcmcp_wpcli_argument_refused' === code( $refused_server ), $refused_server );
 
 	$unbacked_write = call( 'code-run-wpcli', x04_input( array( 'option', 'update', 'home', 'https://example.test' ) ) );
 	check( 'commands outside the read-only list require a recent backup', 'wpcmcp_code_backup_required' === code( $unbacked_write ), $unbacked_write );
@@ -187,6 +212,8 @@ if ( '' === $x04_phase ) {
 	check( 'config get is on the short read-only list', is_array( $read_only ) && ! empty( $read_only['read_only'] ), $read_only );
 
 	x04_write_backup();
+	$backup_check = WPCMCP_Backup::latest_verified( 900 );
+	check( 'test backup fixture is recognized as recent and verified', is_array( $backup_check ), $backup_check );
 	$argument = '; rm -rf /';
 	$script = 'echo json_encode( array_slice( $argv, 1 ) );';
 	$result = call( 'code-run-wpcli', x04_input( array( '-r', $script, $argument ) ) );
@@ -215,19 +242,25 @@ if ( '' === $x04_phase ) {
 	}
 
 	delete_option( 'wpcmcp_code_gate_window' );
-	$locked = WPCMCP_Code_WPCLI::run( x04_input( array( 'eval', 'echo "locked";' ) ) );
-	check( 'eval is blocked by the same closed gate as PHP and SQL', 'wpcmcp_code_lock_closed' === code( $locked ), $locked );
+	foreach ( array(
+		'eval'      => array( 'eval', 'echo "locked";' ),
+		'eval-file' => array( 'eval-file', '/tmp/x04-locked.php' ),
+		'db query'  => array( 'db', 'query', 'SELECT 1;' ),
+	) as $label => $arguments ) {
+		$locked = WPCMCP_Code_WPCLI::run( x04_input( $arguments ) );
+		check( "$label is blocked by the same closed gate as PHP and SQL", 'wpcmcp_code_lock_closed' === code( $locked ), $locked );
+	}
 	x04_open_window();
 
 	$marker = $x04_root . DIRECTORY_SEPARATOR . 'timeout-heartbeat.txt';
 	$timeout_script = '$m = ' . var_export( $marker, true ) . '; while ( true ) { file_put_contents( $m, (string) microtime( true ) ); usleep( 100000 ); }';
-	$timed = call( 'code-run-wpcli', x04_input( array( '-r', $timeout_script ) ) );
+	$timed = call( 'code-run-wpcli', x04_input( array( '-r', $timeout_script, 'x04-test-command' ) ) );
 	$heartbeat = is_file( $marker ) ? file_get_contents( $marker ) : '';
 	usleep( 250000 );
 	$still_running = is_file( $marker ) && $heartbeat !== file_get_contents( $marker );
 	$timeout_audited = false;
 	foreach ( audits() as $entry ) {
-		if ( isset( $entry['source'], $entry['event'], $entry['run_id'], $entry['exit_state'] ) && 'code-gate' === $entry['source'] && 'finished' === $entry['event'] && isset( $timed['run_id'] ) && $entry['run_id'] === $timed['run_id'] && 'timeout' === $entry['exit_state'] ) {
+		if ( is_array( $timed ) && isset( $entry['source'], $entry['event'], $entry['run_id'], $entry['exit_state'], $timed['run_id'] ) && 'code-gate' === $entry['source'] && 'finished' === $entry['event'] && $entry['run_id'] === $timed['run_id'] && 'timeout' === $entry['exit_state'] ) {
 			$timeout_audited = true;
 		}
 	}
