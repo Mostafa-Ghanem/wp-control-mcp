@@ -134,6 +134,28 @@ n03_header( 106, 'publish', array( 'include/singular/page' ) );
 $r = call( 'header-get' );
 check( 'Two published headers: source is elementor and both are items', 'elementor' === n03_field( $r, 'source' ) && 2 === count( n03_field( $r, 'items' ) ?? array() ), $r );
 
+/* Elementor Pro 4.4.2, Conditions_Manager::get_location_templates(): an exclude only removes a template, so without an include it is never shown. */
+n03_reset();
+register_post_type( 'elementor_library', array( 'public' => false ) );
+n03_header( 107, 'publish', array( 'exclude/singular/page' ) );
+$r = call( 'header-get' );
+check( 'Published header with only exclude conditions: not elementor', 'classic' === n03_field( $r, 'source' ), $r );
+check( 'Published header with only exclude conditions: a note names it', n03_note( $r, '107', 'no include condition' ), $r );
+
+n03_reset();
+register_post_type( 'elementor_library', array( 'public' => false ) );
+n03_header( 108, 'publish', array( 'include/singular/page', 'exclude/singular/page/12' ) );
+$r = call( 'header-get' );
+check( 'Header for some pages only: a note gives its conditions', n03_note( $r, '108', 'include/singular/page, exclude/singular/page/12' ), $r );
+check( 'Header for some pages only: a note says the others use the theme header', n03_note( $r, 'other pages', 'header of the theme' ), $r );
+n03_header( 109, 'publish', array( 'include/general' ) );
+check( 'Header for the entire site: no such note', ! n03_note( call( 'header-get' ), 'other pages', 'header of the theme' ) );
+
+n03_header( 110, 'draft' );
+$GLOBALS['wps']['denied'] = array( 'edit_post:109', 'edit_post:110' );
+$titles = array_column( n03_field( call( 'header-get' ), 'items' ) ?? array(), 'title', 'id' );
+check( 'The title of a draft the user cannot edit is empty, a published one is shown', '' === ( $titles['110'] ?? null ) && 'Header 109' === ( $titles['109'] ?? null ), $titles );
+
 n03_reset();
 $GLOBALS['wps']['denied'] = array( 'wpcmcp_manage_menus' );
 check( 'header-get needs wpcmcp_manage_menus', 'ability_invalid_permissions' === code( call( 'header-get' ) ) );

@@ -30,23 +30,33 @@ final class WPCMCP_Header_Read {
 	}
 
 	public static function get_header( $input = array() ) {
-		$pro_notes = array();
-		$headers   = self::elementor_headers( $pro_notes );
-		$live      = array();
-		$skipped   = array();
+		$pro_notes   = array();
+		$headers     = self::elementor_headers( $pro_notes );
+		$live        = array();
+		$skipped     = array();
+		$entire_site = false;
 		foreach ( $headers as $header ) {
 			if ( 'publish' !== $header['status'] ) {
 				$skipped[] = sprintf( 'Elementor header %s has status %s, so it is not treated as the site header.', $header['id'], $header['status'] );
 			} elseif ( array() === $header['conditions'] ) {
 				$skipped[] = sprintf( 'Elementor header %s is published but has no conditions, so it is not treated as the site header.', $header['id'] );
+			} elseif ( ! self::has_include( $header['conditions'] ) ) {
+				$skipped[] = sprintf( 'Elementor header %s is published but has no include condition, so Elementor never shows it.', $header['id'] );
 			} else {
-				$live[] = $header;
+				$live[]      = $header;
+				$entire_site = $entire_site || in_array( 'include/general', $header['conditions'], true );
 			}
 		}
 		$notes = array_merge( $pro_notes, $skipped );
 
 		if ( array() !== $live ) {
 			$elementor_notes = array( 'The Elementor Pro theme builder shows this header on the pages that its conditions match. Change it in the Elementor theme builder.' );
+			foreach ( $live as $header ) {
+				$elementor_notes[] = sprintf( 'Elementor header %s has these conditions: %s.', $header['id'], implode( ', ', $header['conditions'] ) );
+			}
+			if ( ! $entire_site ) {
+				$elementor_notes[] = 'No Elementor header covers the entire site (include/general), so other pages show the header of the theme.';
+			}
 			if ( count( $live ) > 1 ) {
 				$elementor_notes[] = 'More than one published header has conditions. The conditions decide which pages each one appears on.';
 			}
@@ -122,7 +132,8 @@ final class WPCMCP_Header_Read {
 		foreach ( $posts as $post ) {
 			$headers[] = array(
 				'id'         => (string) $post->ID,
-				'title'      => (string) $post->post_title,
+				// A published title is public. Any other title is only for users who can edit the template.
+				'title'      => 'publish' === $post->post_status || current_user_can( 'edit_post', $post->ID ) ? (string) $post->post_title : '',
 				'status'     => (string) $post->post_status,
 				'conditions' => self::conditions( get_post_meta( $post->ID, '_elementor_conditions', true ) ),
 			);
@@ -146,6 +157,16 @@ final class WPCMCP_Header_Read {
 			}
 		}
 		return $out;
+	}
+
+	/* Elementor Pro shows a template only where an include condition matches. An exclude can only take it away again. */
+	private static function has_include( $conditions ) {
+		foreach ( $conditions as $condition ) {
+			if ( 0 === strpos( $condition, 'include/' ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static function elementor_items( $headers ) {
