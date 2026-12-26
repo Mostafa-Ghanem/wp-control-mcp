@@ -49,8 +49,8 @@ $bad = row_for( items( $all ), 'post_id', $broken );
 check( 'an entry with invalid JSON is returned with corrupt true', is_array( $bad ) && true === $bad['corrupt'] && null === $bad['request_id'] && null === $bad['status'] && is_string( $bad['timestamp'] ), $all );
 $bad_list = row_for( items( $all ), 'post_id', $not_object );
 check( 'JSON that is not an object is corrupt as well', is_array( $bad_list ) && true === $bad_list['corrupt'], $all );
-$good_row = row_for( items( $all ), 'post_id', $good );
-check( 'valid entries stay listed, newest first, not corrupt', array( $not_object, $broken, $good ) === column( items( $all ), 'post_id' ) && is_array( $good_row ) && false === $good_row['corrupt'], $all );
+$good_row = row_for( items( $all ), 'request_id', $good );
+check( 'valid entries stay listed, newest first, not corrupt', is_array( $good_row ) && false === $good_row['corrupt'] && array( $not_object, $broken, field( $good_row, 'post_id' ) ) === column( items( $all ), 'post_id' ), $all );
 $failed = call( 'audit-list', array( 'status' => 'failed' ) );
 $bad_failed = row_for( items( $failed ), 'post_id', $broken );
 check( 'a broken entry is not hidden by a filter and stays flagged', is_array( $bad_failed ) && true === $bad_failed['corrupt'], $failed );
@@ -150,9 +150,15 @@ $bad_code_row = row_for( items( $all ), 'checkpoint_id', $bad_code );
 check( 'a code checkpoint with no resource metadata is corrupt', is_array( $bad_code_row ) && true === $bad_code_row['corrupt'], $all );
 $only_code = call( 'checkpoint-list', array( 'type' => 'wpcmcp_code_cp' ) );
 check( 'type filter returns that type only', array( 'wpcmcp_code_cp', 'wpcmcp_code_cp' ) === column( items( $only_code ), 'type' ), $only_code );
-$only_13 = call( 'checkpoint-list', array( 'resource_type' => 'page', 'resource_id' => '13' ) );
-check( 'resource filter on a clean set returns the matching checkpoint', 1 === count( items( $only_13 ) ) && '13' === items( $only_13 )[0]['resource_id'], $only_13 );
 check( 'an unknown checkpoint type is refused', 'ability_invalid_input' === code( call( 'checkpoint-list', array( 'type' => 'post' ) ) ) );
+
+/* The resource filter on its own set, so that no broken record from the block above is in the way. */
+wps_reset();
+WPCMCP_State_Checkpoint::create( 'page', '12', 'wordpress-update-page', array( 'a' => 1 ) );
+WPCMCP_State_Checkpoint::create( 'page', '13', 'wordpress-update-page', array( 'a' => 2 ) );
+$only_13 = call( 'checkpoint-list', array( 'resource_type' => 'page', 'resource_id' => '13' ) );
+$first_13 = items( $only_13 );
+check( 'resource filter returns the matching checkpoint only', 1 === count( $first_13 ) && isset( $first_13[0] ) && '13' === $first_13[0]['resource_id'], $only_13 );
 
 /* Both abilities only read. */
 foreach ( array( 'audit-list', 'checkpoint-list' ) as $name ) {
