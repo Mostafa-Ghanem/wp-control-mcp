@@ -111,9 +111,13 @@ final class WPCMCP_WPML_Read {
 		if ( ! self::is_active() ) {
 			return self::inactive();
 		}
+		$languages = self::active_languages();
+		if ( ! $languages ) {
+			return self::languages_unavailable();
+		}
 		$default = self::default_language();
 		$items   = array();
-		foreach ( self::active_languages() as $code => $language ) {
+		foreach ( $languages as $code => $language ) {
 			$code    = (string) $code;
 			$items[] = array(
 				'code'        => $code,
@@ -151,9 +155,9 @@ final class WPCMCP_WPML_Read {
 		}
 
 		$missing = array();
-		foreach ( array_keys( self::active_languages() ) as $code ) {
-			if ( ! in_array( (string) $code, $present, true ) ) {
-				$missing[] = (string) $code;
+		foreach ( $group['languages'] as $code ) {
+			if ( ! in_array( $code, $present, true ) ) {
+				$missing[] = $code;
 			}
 		}
 
@@ -185,15 +189,18 @@ final class WPCMCP_WPML_Read {
 			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this post.', 'wp-control-mcp' ), array( 'status' => 403 ) );
 		}
 
+		$languages = array_map( 'strval', array_keys( self::active_languages() ) );
+		if ( ! $languages ) {
+			return self::languages_unavailable();
+		}
+
 		$element_type = (string) apply_filters( 'wpml_element_type', $post->post_type );
 		$trid         = absint( apply_filters( 'wpml_element_trid', null, $post_id, $element_type ) );
 		if ( ! $trid ) {
 			return self::untracked();
 		}
 		$rows = apply_filters( 'wpml_get_element_translations', null, $trid, $element_type );
-		if ( ! is_array( $rows ) ) {
-			return self::untracked();
-		}
+		$rows = is_array( $rows ) ? $rows : array();
 
 		$language     = '';
 		$translations = array();
@@ -217,6 +224,29 @@ final class WPCMCP_WPML_Read {
 				$language = $code;
 			}
 		}
+
+		// Outside wp-admin, and so in MCP requests, WPML leaves drafts and other unpublished posts out of that list.
+		// Look up the post itself and every language that is still absent, or a draft translation would look missing.
+		$candidates = '' === $language ? array( $post_id ) : array();
+		foreach ( array_diff( $languages, array_column( $translations, 'language' ) ) as $code ) {
+			$candidates[] = absint( apply_filters( 'wpml_object_id', $post_id, $post->post_type, false, $code ) );
+		}
+		foreach ( array_unique( array_filter( $candidates ) ) as $element_id ) {
+			$details = apply_filters( 'wpml_element_language_details', null, array( 'element_id' => $element_id, 'element_type' => $post->post_type ) );
+			$code    = self::text( $details, 'language_code' );
+			if ( '' === $code || absint( self::field( $details, 'trid' ) ) !== $trid || in_array( $element_id, array_column( $translations, 'post_id' ), true ) ) {
+				continue;
+			}
+			$translations[] = array(
+				'language'    => $code,
+				'post_id'     => $element_id,
+				'is_original' => '' === self::text( $details, 'source_language_code' ),
+				'post'        => get_post( $element_id ),
+			);
+			if ( $element_id === $post_id ) {
+				$language = $code;
+			}
+		}
 		if ( '' === $language ) {
 			return self::untracked();
 		}
@@ -229,6 +259,7 @@ final class WPCMCP_WPML_Read {
 				'trid'      => $trid,
 			),
 			'translations' => $translations,
+			'languages'    => $languages,
 		);
 	}
 
@@ -284,6 +315,11 @@ final class WPCMCP_WPML_Read {
 
 	private static function inactive() {
 		return new WP_Error( 'wpcmcp_wpml_inactive', __( 'WPML is not active on this site.', 'wp-control-mcp' ), array( 'status' => 409 ) );
+	}
+
+	/* WPML always has a default language, so an empty list means it could not answer, not that nothing is missing. */
+	private static function languages_unavailable() {
+		return new WP_Error( 'wpcmcp_wpml_languages_unavailable', __( 'WPML did not return its active languages.', 'wp-control-mcp' ), array( 'status' => 503 ) );
 	}
 
 	private static function untracked() {
