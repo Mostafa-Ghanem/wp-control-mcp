@@ -1,0 +1,5 @@
+content-create
+content-restore
+content-set-status
+content-trash
+content-update
