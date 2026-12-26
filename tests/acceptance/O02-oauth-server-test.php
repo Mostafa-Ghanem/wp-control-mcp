@@ -371,6 +371,7 @@ check( 'a document without any supported redirect is refused', is_wp_error( $nor
 
 // ---- Review: two requests at the same time.
 $db = $GLOBALS['wpdb'];
+$_SERVER['REMOTE_ADDR'] = '203.0.113.10'; // The refusals below must not reach the limit.
 $refresh = static function ( $token, $extra = array() ) use ( $client_id, $mcp ) {
 	return WPCMCP_OAuth_Server::token( array_merge( array( 'grant_type' => 'refresh_token', 'client_id' => $client_id, 'refresh_token' => $token, 'resource' => $mcp ), $extra ) );
 };
@@ -400,6 +401,7 @@ check( 'a revocation that could not be done is not reported as done', is_wp_erro
 check( 'a revoked refresh token ends the whole connection', array() === WPCMCP_OAuth_Server::revoke( array( 'token' => $held['refresh_token'] ) ) && ! $alive( $held ) && is_wp_error( $refresh( $held['refresh_token'] ) ) );
 
 // ---- Review: refresh tokens.
+$_SERVER['REMOTE_ADDR'] = '203.0.113.11';
 $tokens = o02_token_from_code( o02_issue_code() );
 $narrow = $refresh( $tokens['refresh_token'], array( 'scope' => 'read' ) );
 $wide   = is_array( $narrow ) ? $refresh( $narrow['refresh_token'] ) : $narrow;

@@ -9,19 +9,16 @@ final class WPCMCP_OAuth_Server {
 	const FAMILIES_OPTION        = 'wpcmcp_oauth_families';
 	const DYNAMIC_OPTION         = 'wpcmcp_oauth_dynamic_registration';
 	const CODE_PREFIX            = 'wpcmcp_oauth_code_';
-	const CODE_USED_PREFIX       = 'wpcmcp_oauth_code_used_';
 	const REFRESH_PREFIX         = 'wpcmcp_oauth_refresh_';
-	const REFRESH_USED_PREFIX    = 'wpcmcp_oauth_refresh_used_';
 	const FAMILY_PREFIX          = 'wpcmcp_oauth_family_';
-	const FAMILY_LOCK_PREFIX     = 'wpcmcp_oauth_family_lock_';
-	const FAMILY_REPLAY_PREFIX   = 'wpcmcp_oauth_family_replay_';
 	const RATE_PREFIX            = 'wpcmcp_oauth_rate_';
-	const RATE_LOCK_PREFIX       = 'wpcmcp_oauth_rate_lock_';
 	const CODE_TTL               = 60;
 	const REFRESH_TTL            = 2592000;
 	const CLIENT_CACHE_TTL       = 300;
 	const MAX_METADATA_BYTES     = 5120;
 	const MAX_FAMILY_TOKENS      = 1000;
+	const MAX_DYNAMIC_CLIENTS    = 100;
+	const LOCK_SECONDS           = 5;
 	const CLEANUP_HOOK           = 'wpcmcp_oauth_server_cleanup';
 	const AUTH_ROUTE             = '/wp-control-mcp/v1/oauth/authorize';
 
@@ -118,8 +115,9 @@ final class WPCMCP_OAuth_Server {
 			}
 			self::send_json( self::metadata_document(), 200 );
 		}
-		$authorize_path = rtrim( (string) parse_url( self::authorization_endpoint(), PHP_URL_PATH ), '/' );
-		if ( $path !== $authorize_path ) {
+		// The parsed route, not the URL: with plain permalinks every REST request has the path /index.php.
+		$route = is_object( $wp ) && isset( $wp->query_vars['rest_route'] ) ? $wp->query_vars['rest_route'] : '';
+		if ( ! is_string( $route ) || self::AUTH_ROUTE !== rtrim( $route, '/' ) ) {
 			return;
 		}
 		self::serve_authorize();
@@ -158,7 +156,7 @@ final class WPCMCP_OAuth_Server {
 		}
 		$state = null;
 		if ( array_key_exists( 'state', $input ) ) {
-			$state = self::opaque_string( $input['state'], 512 );
+			$state = self::opaque_string( $input['state'], 2048 );
 			if ( null === $state ) {
 				return self::error( 'wpcmcp_oauth_invalid_request', __( 'The authorization request is invalid.', 'wp-control-mcp' ), 400 );
 			}
@@ -200,13 +198,13 @@ final class WPCMCP_OAuth_Server {
 
 	/** RFC 6749 token endpoint. Only authorization_code and refresh_token are accepted. */
 	public static function token( $request ) {
-		$input = self::params( $request );
+		$input = self::form_params( $request );
 		$ip = self::client_ip();
 		if ( self::failed_token_limit_reached( $ip ) ) {
 			return self::error( 'slow_down', __( 'Too many unsuccessful token requests. Try again later.', 'wp-control-mcp' ), 429 );
 		}
 		$result = self::process_token_request( $input );
-		if ( is_wp_error( $result ) ) {
+		if ( is_wp_error( $result ) && self::error_status( $result ) < 500 ) {
 			self::record_failed_token_request( $ip );
 		}
 		return $result;
@@ -218,7 +216,7 @@ final class WPCMCP_OAuth_Server {
 
 	/** RFC 7009: unknown tokens are an idempotent success. */
 	public static function revoke( $request ) {
-		$input = self::params( $request );
+		$input = self::form_params( $request );
 		$token = self::plain_string( $input['token'] ?? null, 128 );
 		if ( null === $token ) {
 			return array();
@@ -235,8 +233,8 @@ final class WPCMCP_OAuth_Server {
 		}
 		$refresh_hash = hash( 'sha256', $token );
 		$refresh = get_option( self::REFRESH_PREFIX . $refresh_hash, false );
-		if ( is_array( $refresh ) && ( null === $client_id || $client_id === ( $refresh['client_id'] ?? '' ) ) && ! empty( $refresh['family_id'] ) ) {
-			self::revoke_family( $refresh['family_id'] );
+		if ( is_array( $refresh ) && ( null === $client_id || $client_id === ( $refresh['client_id'] ?? '' ) ) && ! empty( $refresh['family_id'] ) && is_array( self::get_family( $refresh['family_id'] ) ) && ! self::revoke_family( $refresh['family_id'] ) ) {
+			return self::busy(); // RFC 7009: the client has to try again.
 		}
 		return array();
 	}
@@ -250,7 +248,10 @@ final class WPCMCP_OAuth_Server {
 		if ( ! self::dynamic_registration_enabled() ) {
 			return self::error( 'wpcmcp_oauth_registration_disabled', __( 'Dynamic client registration is disabled.', 'wp-control-mcp' ), 404 );
 		}
-		$input = self::params( $request );
+		if ( is_object( $request ) && is_callable( array( $request, 'get_json_params' ) ) ) {
+			$request = $request->get_json_params();
+		}
+		$input = is_array( $request ) ? $request : array();
 		$client = self::normalize_client_metadata( $input, '', true );
 		if ( is_wp_error( $client ) ) {
 			return $client;
@@ -261,9 +262,10 @@ final class WPCMCP_OAuth_Server {
 			return self::error( 'wpcmcp_oauth_random_failed', __( 'The OAuth client could not be registered.', 'wp-control-mcp' ), 500 );
 		}
 		$client['client_id'] = $client_id;
-		$clients = self::registered_clients();
-		$clients[ $client_id ] = $client;
-		update_option( self::CLIENTS_OPTION, $clients, false );
+		$saved = self::store_client( $client );
+		if ( is_wp_error( $saved ) ) {
+			return $saved;
+		}
 		return array(
 			'client_id'                   => $client_id,
 			'client_id_issued_at'         => time(),
@@ -277,7 +279,15 @@ final class WPCMCP_OAuth_Server {
 	}
 
 	public static function rest_register( $request ) {
-		return self::rest_result( self::register_dynamic_client( $request ) );
+		$result = self::register_dynamic_client( $request );
+		if ( is_wp_error( $result ) && 'wpcmcp_oauth_invalid_client' === $result->get_error_code() ) {
+			$result = self::error( 'invalid_client_metadata', $result->get_error_message(), 400 );
+		}
+		$response = self::rest_result( $result );
+		if ( ! is_wp_error( $result ) && is_object( $response ) && is_callable( array( $response, 'set_status' ) ) ) {
+			$response->set_status( 201 );
+		}
+		return $response;
 	}
 
 	/** Resolve an admin-registered client or fetch its HTTPS Client ID Metadata Document. */
@@ -341,8 +351,10 @@ final class WPCMCP_OAuth_Server {
 				update_option( self::DYNAMIC_OPTION, '1' === self::posted_value( 'enabled' ) ? '1' : '0', false );
 				$message = __( 'Dynamic registration setting saved.', 'wp-control-mcp' );
 			} elseif ( 'revoke_family' === $action ) {
-				self::revoke_family( self::posted_value( 'family_id' ) );
-				$message = __( 'The connection was revoked.', 'wp-control-mcp' );
+				$message = self::revoke_family( self::posted_value( 'family_id' ) ) ? __( 'The connection was revoked.', 'wp-control-mcp' ) : __( 'The connection could NOT be revoked. Try again.', 'wp-control-mcp' );
+			} elseif ( 'remove_client' === $action ) {
+				$result  = self::remove_client( self::posted_value( 'client_id' ) );
+				$message = is_wp_error( $result ) ? $result->get_error_message() : __( 'The client was removed and its connections were revoked.', 'wp-control-mcp' );
 			}
 		}
 
@@ -366,7 +378,10 @@ final class WPCMCP_OAuth_Server {
 		echo '<h2>' . esc_html__( 'Registered clients', 'wp-control-mcp' ) . '</h2><ul>';
 		foreach ( self::registered_clients() as $client ) {
 			if ( ! is_array( $client ) ) { continue; }
-			echo '<li><strong>' . esc_html( self::display_name( $client['client_name'] ?? '', $client['client_id'] ?? '', $client['redirect_uris'] ?? array() ) ) . '</strong> — <code>' . esc_html( $client['client_id'] ?? '' ) . '</code></li>';
+			echo '<li><strong>' . esc_html( self::display_name( $client['client_name'] ?? '', $client['client_id'] ?? '', $client['redirect_uris'] ?? array() ) ) . '</strong> — <code>' . esc_html( $client['client_id'] ?? '' ) . '</code>';
+			echo '<form method="post"><input type="hidden" name="wpcmcp_oauth_action" value="remove_client" /><input type="hidden" name="client_id" value="' . esc_attr( $client['client_id'] ?? '' ) . '" />';
+			wp_nonce_field( 'wpcmcp_oauth_admin' );
+			echo '<button class="button">' . esc_html__( 'Remove client', 'wp-control-mcp' ) . '</button></form></li>';
 		}
 		echo '</ul>';
 
@@ -381,7 +396,7 @@ final class WPCMCP_OAuth_Server {
 		$has_connection = false;
 		foreach ( $ids as $family_id ) {
 			$family = self::get_family( $family_id );
-			if ( ! is_array( $family ) || empty( $family['active'] ) ) { continue; }
+			if ( ! is_array( $family ) || empty( $family['active'] ) || (int) ( $family['expires_at'] ?? 0 ) <= time() ) { continue; }
 			$has_connection = true;
 			echo '<section><p><strong>' . esc_html( $family['client_name'] ?? $family['client_id'] ) . '</strong> — ' . esc_html( implode( ' ', $family['scopes'] ?? array() ) ) . '</p>';
 			echo '<p>' . esc_html__( 'WordPress user ID:', 'wp-control-mcp' ) . ' ' . esc_html( (string) ( $family['user_id'] ?? '' ) ) . '</p>';
@@ -416,28 +431,66 @@ final class WPCMCP_OAuth_Server {
 		if ( is_wp_error( $normalized_scopes ) ) {
 			return $normalized_scopes;
 		}
-		$clients = self::registered_clients();
-		$clients[ $client_id ] = array(
+		return self::store_client( array(
 			'client_id'     => $client_id,
 			'client_name'   => $client_name,
 			'redirect_uris' => $redirect_uris,
 			'scopes'        => $normalized_scopes,
 			'grant_types'   => array( 'authorization_code', 'refresh_token' ),
 			'source'        => 'administrator',
-		);
-		update_option( self::CLIENTS_OPTION, $clients, false );
-		return true;
+		) );
+	}
+
+	/** Two requests may save at the same time, so read the list again under the lock. */
+	private static function store_client( $client ) {
+		$saved = self::with_lock( 'clients', static function () use ( $client ) {
+			$clients = self::fresh_option( self::CLIENTS_OPTION );
+			$clients = is_array( $clients ) ? $clients : array();
+			if ( 'dynamic' === $client['source'] ) {
+				$dynamic = array_filter( $clients, static function ( $entry ) { return is_array( $entry ) && 'dynamic' === ( $entry['source'] ?? '' ); } );
+				if ( count( $dynamic ) >= self::MAX_DYNAMIC_CLIENTS ) {
+					return self::error( 'wpcmcp_oauth_registration_full', __( 'No more clients can register themselves. An administrator can remove old ones.', 'wp-control-mcp' ), 429 );
+				}
+			}
+			if ( isset( $clients[ $client['client_id'] ] ) && $clients[ $client['client_id'] ] === $client ) {
+				return true;
+			}
+			$clients[ $client['client_id'] ] = $client;
+			return update_option( self::CLIENTS_OPTION, $clients, false );
+		} );
+		return is_wp_error( $saved ) || true === $saved ? $saved : self::error( 'wpcmcp_oauth_store_failed', __( 'The client could not be saved.', 'wp-control-mcp' ), 500 );
+	}
+
+	/** Remove a client and end its connections; their refresh tokens would go on without it. */
+	public static function remove_client( $client_id ) {
+		$removed = self::with_lock( 'clients', static function () use ( $client_id ) {
+			$clients = self::fresh_option( self::CLIENTS_OPTION );
+			if ( ! is_string( $client_id ) || ! is_array( $clients ) || ! isset( $clients[ $client_id ] ) ) {
+				return self::error( 'wpcmcp_oauth_client_unknown', __( 'This client is not registered.', 'wp-control-mcp' ), 404 );
+			}
+			unset( $clients[ $client_id ] );
+			return update_option( self::CLIENTS_OPTION, $clients, false );
+		} );
+		if ( true !== $removed ) {
+			return is_wp_error( $removed ) ? $removed : self::error( 'wpcmcp_oauth_store_failed', __( 'The client could not be removed.', 'wp-control-mcp' ), 500 );
+		}
+		$ids = self::fresh_option( self::FAMILIES_OPTION );
+		$all = true;
+		foreach ( is_array( $ids ) ? $ids : array() as $family_id ) {
+			$family = self::get_family( $family_id );
+			if ( is_array( $family ) && ( $family['client_id'] ?? '' ) === $client_id ) {
+				$all = self::revoke_family( $family_id ) && $all;
+			}
+		}
+		return $all ? true : self::error( 'wpcmcp_oauth_revoke_failed', __( 'The client was removed, but a connection is still active. Revoke it below.', 'wp-control-mcp' ), 503 );
 	}
 
 	/** Delete expired authorization-server records and ask O01 to remove expired bearer-token options. */
 	public static function cleanup_expired() {
 		$now = time();
 		self::delete_expired_options( self::CODE_PREFIX, $now );
-		self::delete_expired_options( self::CODE_USED_PREFIX, $now );
 		self::delete_expired_options( self::REFRESH_PREFIX, $now );
-		self::delete_expired_options( self::REFRESH_USED_PREFIX, $now );
 		self::delete_expired_options( self::FAMILY_PREFIX, $now );
-		self::delete_expired_options( self::FAMILY_REPLAY_PREFIX, $now );
 		self::delete_expired_options( self::RATE_PREFIX, $now );
 		self::delete_expired_options( self::CLIENT_CACHE_PREFIX, $now );
 		self::cleanup_family_index( $now );
@@ -528,7 +581,10 @@ final class WPCMCP_OAuth_Server {
 		if ( ! add_option( self::family_option_name( $family_id ), $family, '', false ) ) {
 			return self::error( 'wpcmcp_oauth_store_failed', __( 'The OAuth connection could not be stored.', 'wp-control-mcp' ), 500 );
 		}
-		self::add_family_index( $family_id );
+		if ( ! self::add_family_index( $family_id ) ) {
+			delete_option( self::family_option_name( $family_id ) ); // Not in the list, so nobody could revoke it.
+			return self::busy();
+		}
 		$record = array(
 			'client_id'      => $valid['client_id'],
 			'client_name'    => $valid['client']['client_name'],
@@ -564,215 +620,140 @@ final class WPCMCP_OAuth_Server {
 	}
 
 	private static function exchange_code( $input ) {
+		$invalid = self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
 		$code = self::plain_string( $input['code'] ?? null, 128 );
 		$client_id = self::plain_string( $input['client_id'] ?? null, 255 );
 		$verifier = self::plain_string( $input['code_verifier'] ?? null, 128 );
 		if ( null === $code || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $code ) || null === $client_id || null === $verifier || 1 !== preg_match( '/\A[A-Za-z0-9._~-]{43,128}\z/', $verifier ) ) {
-			return self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
+			return $invalid;
 		}
-		$record = get_option( self::code_option_name( $code ), false );
+		$key = self::code_option_name( $code );
+		$record = get_option( $key, false );
 		if ( ! self::valid_code_record( $record ) || $record['client_id'] !== $client_id ) {
-			return self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-		}
-		$used_key = self::CODE_USED_PREFIX . hash( 'sha256', $code );
-		if ( self::get_option( $used_key, false ) ) {
-			self::revoke_family( $record['family_id'] );
-			return self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-		}
-		if ( $record['expires_at'] <= time() ) {
-			return self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-		}
-		$requested_redirect = self::plain_string( $input['redirect_uri'] ?? null, 2048 );
-		if ( null === $requested_redirect || $requested_redirect !== $record['redirect_uri'] ) {
-			return self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-		}
-		$resources = self::normalize_resources( $input['resource'] ?? null );
-		if ( is_wp_error( $resources ) || $resources !== $record['resources'] ) {
-			return self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-		}
-		$expected = rtrim( strtr( base64_encode( hash( 'sha256', $verifier, true ) ), '+/', '-_' ), '=' );
-		if ( ! hash_equals( $record['code_challenge'], $expected ) ) {
-			return self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
+			return $invalid;
 		}
 		$family_id = $record['family_id'];
-		if ( ! self::acquire_family_lock( $family_id ) ) {
-			self::mark_family_replay( $family_id );
-			return self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-		}
-		try {
-			if ( self::get_option( $used_key, false ) ) {
-				self::revoke_family_locked( $family_id );
-				$result = self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-			} elseif ( ! add_option( $used_key, array( 'expires_at' => $record['expires_at'], 'family_id' => $family_id ), '', false ) ) {
-				self::revoke_family_locked( $family_id );
-				$result = self::error( 'invalid_grant', __( 'The authorization grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-			} else {
-				$result = self::issue_family_tokens( $family_id, $record['user_id'], $record['client_id'], $record['client_name'], $record['scopes'], $record['resources'], in_array( 'refresh_token', $record['grant_types'], true ) );
-				if ( is_wp_error( $result ) ) {
-					self::revoke_family_locked( $family_id );
-				} else {
-					$family = self::get_family( $family_id );
-					if ( is_array( $family ) && isset( $family['expires_at'] ) ) {
-						$record['expires_at'] = $family['expires_at'];
-						$record['used'] = true;
-						update_option( self::code_option_name( $code ), $record, false );
-						update_option( $used_key, array( 'expires_at' => $family['expires_at'], 'family_id' => $family_id ), false );
-					}
-				}
+		return self::with_lock( $family_id, static function () use ( $key, $family_id, $input, $verifier, $invalid ) {
+			$record = self::fresh_option( $key ); // Another request may have used it since.
+			if ( ! self::valid_code_record( $record ) ) {
+				return $invalid;
 			}
-		} finally {
-			self::release_family_lock( $family_id );
-		}
-		return self::finish_family_operation( $family_id, $result );
+			if ( ! empty( $record['used'] ) ) {
+				return self::revoke_family_locked( $family_id ) ? $invalid : self::busy();
+			}
+			$redirect  = self::plain_string( $input['redirect_uri'] ?? null, 2048 );
+			$resources = self::normalize_resources( $input['resource'] ?? null );
+			$expected  = rtrim( strtr( base64_encode( hash( 'sha256', $verifier, true ) ), '+/', '-_' ), '=' );
+			if ( $record['expires_at'] <= time() || $redirect !== $record['redirect_uri'] || is_wp_error( $resources ) || $resources !== $record['resources'] || ! hash_equals( $record['code_challenge'], $expected ) ) {
+				return $invalid;
+			}
+			// Used from now on, whatever happens next. Kept as long as its tokens can live, to notice a second use.
+			$record['used']       = true;
+			$record['expires_at'] = time() + self::REFRESH_TTL;
+			if ( ! update_option( $key, $record, false ) ) {
+				return self::error( 'wpcmcp_oauth_store_failed', __( 'The authorization code could not be redeemed.', 'wp-control-mcp' ), 500 );
+			}
+			return self::issue_family_tokens( $family_id, $record['scopes'], in_array( 'refresh_token', $record['grant_types'], true ) );
+		} );
 	}
 
 	private static function exchange_refresh_token( $input ) {
+		$invalid = self::error( 'invalid_grant', __( 'The refresh grant is invalid or expired.', 'wp-control-mcp' ), 400 );
 		$refresh_token = self::plain_string( $input['refresh_token'] ?? null, 128 );
 		$client_id = self::plain_string( $input['client_id'] ?? null, 255 );
 		if ( null === $refresh_token || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $refresh_token ) || null === $client_id ) {
-			return self::error( 'invalid_grant', __( 'The refresh grant is invalid or expired.', 'wp-control-mcp' ), 400 );
+			return $invalid;
 		}
-		$refresh_hash = hash( 'sha256', $refresh_token );
-		$record = get_option( self::REFRESH_PREFIX . $refresh_hash, false );
-		if ( ! is_array( $record ) || empty( $record['family_id'] ) || ( $record['client_id'] ?? '' ) !== $client_id || (int) ( $record['expires_at'] ?? 0 ) <= time() ) {
-			return self::error( 'invalid_grant', __( 'The refresh grant is invalid or expired.', 'wp-control-mcp' ), 400 );
+		$key = self::REFRESH_PREFIX . hash( 'sha256', $refresh_token );
+		$record = get_option( $key, false );
+		if ( ! is_array( $record ) || ! self::valid_family_id( $record['family_id'] ?? null ) || ( $record['client_id'] ?? '' ) !== $client_id ) {
+			return $invalid;
 		}
 		$family_id = $record['family_id'];
-		if ( ! self::acquire_family_lock( $family_id ) ) {
-			self::mark_family_replay( $family_id );
-			return self::error( 'invalid_grant', __( 'The refresh grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-		}
-		try {
-			$family = self::get_family( $family_id );
-			$used_key = self::REFRESH_USED_PREFIX . $refresh_hash;
-			if ( ! is_array( $family ) || empty( $family['active'] ) || $family['expires_at'] <= time() || self::get_option( $used_key, false ) ) {
-				self::revoke_family_locked( $family_id );
-				$result = self::error( 'invalid_grant', __( 'The refresh grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-			} else {
-				$resources = self::normalize_resources( $input['resource'] ?? null );
-				$scopes = self::normalize_refresh_scopes( $input['scope'] ?? null, $family['scopes'] );
-				if ( is_wp_error( $resources ) || $resources !== $family['resources'] || is_wp_error( $scopes ) ) {
-					$result = self::error( 'invalid_grant', __( 'The refresh grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-				} elseif ( ! add_option( $used_key, array( 'expires_at' => $record['expires_at'] ), '', false ) ) {
-					self::revoke_family_locked( $family_id );
-					$result = self::error( 'invalid_grant', __( 'The refresh grant is invalid or expired.', 'wp-control-mcp' ), 400 );
-				} else {
-				$result = self::issue_family_tokens( $family_id, $family['user_id'], $family['client_id'], $family['client_name'], $scopes, $resources );
-				$record['used'] = true;
-				update_option( self::REFRESH_PREFIX . $refresh_hash, $record, false );
-				if ( is_wp_error( $result ) ) {
-					self::revoke_family_locked( $family_id );
-				}
+		return self::with_lock( $family_id, static function () use ( $key, $family_id, $input, $invalid ) {
+			$record = self::fresh_option( $key ); // Another request may have used it since.
+			$family = self::fresh_option( self::family_option_name( $family_id ) );
+			if ( ! is_array( $record ) || ! is_array( $family ) || empty( $family['active'] ) ) {
+				return $invalid;
 			}
-		}
-		} finally {
-			self::release_family_lock( $family_id );
-		}
-		return self::finish_family_operation( $family_id, $result );
+			if ( ! empty( $record['used'] ) ) {
+				return self::revoke_family_locked( $family_id ) ? $invalid : self::busy();
+			}
+			$resources = self::normalize_resources( $input['resource'] ?? null );
+			$scopes    = self::normalize_refresh_scopes( $input['scope'] ?? null, $family['scopes'] );
+			if ( (int) ( $record['expires_at'] ?? 0 ) <= time() || is_wp_error( $resources ) || $resources !== $family['resources'] || is_wp_error( $scopes ) ) {
+				return $invalid;
+			}
+			$record['used'] = true;
+			if ( ! update_option( $key, $record, false ) ) {
+				return self::error( 'wpcmcp_oauth_store_failed', __( 'The refresh token could not be used.', 'wp-control-mcp' ), 500 );
+			}
+			return self::issue_family_tokens( $family_id, $scopes );
+		} );
 	}
 
-	private static function issue_family_tokens( $family_id, $user_id, $client_id, $client_name, $scopes, $resources, $issue_refresh = true ) {
-		$family = self::get_family( $family_id );
+	/** Call with the family lock held. A connection whose tokens cannot be recorded, and so not revoked, is ended. */
+	private static function issue_family_tokens( $family_id, $scopes, $issue_refresh = true ) {
+		$family = self::fresh_option( self::family_option_name( $family_id ) );
 		if ( ! is_array( $family ) || empty( $family['active'] ) ) {
 			return self::error( 'invalid_grant', __( 'The OAuth connection is no longer active.', 'wp-control-mcp' ), 400 );
 		}
-		$resource = 1 === count( $resources ) ? $resources[0] : $resources;
-		$access = WPCMCP_OAuth_Resource::issue_token( (int) $user_id, $client_id, $scopes, $resource );
+		$now    = time();
+		$hashes = array_filter( isset( $family['access_hashes'] ) && is_array( $family['access_hashes'] ) ? $family['access_hashes'] : array(), static function ( $expires_at ) use ( $now ) {
+			return (int) $expires_at > $now;
+		} );
+		if ( count( $hashes ) >= self::MAX_FAMILY_TOKENS ) {
+			self::revoke_family_locked( $family_id );
+			return self::error( 'invalid_grant', __( 'This OAuth connection asked for too many tokens and must be authorized again.', 'wp-control-mcp' ), 400 );
+		}
+		$resource = 1 === count( $family['resources'] ) ? $family['resources'][0] : $family['resources'];
+		$access   = WPCMCP_OAuth_Resource::issue_token( (int) $family['user_id'], $family['client_id'], $scopes, $resource );
 		if ( is_wp_error( $access ) || ! is_array( $access ) || empty( $access['access_token'] ) ) {
+			self::revoke_family_locked( $family_id );
 			return self::error( 'wpcmcp_oauth_token_issue_failed', __( 'An access token could not be issued.', 'wp-control-mcp' ), 500 );
 		}
-		$refresh_token = null;
-		if ( $issue_refresh ) {
+		$lifetime = (int) ( $access['expires_in'] ?? WPCMCP_OAuth_Resource::TOKEN_TTL );
+		$hashes[ hash( 'sha256', $access['access_token'] ) ] = $now + $lifetime;
+		$family['access_hashes'] = $hashes;
+		$family['expires_at']    = $now + ( $issue_refresh ? self::REFRESH_TTL : $lifetime );
+		$stored        = update_option( self::family_option_name( $family_id ), $family, false );
+		$refresh_token = '';
+		if ( $stored && $issue_refresh ) {
 			try {
 				$refresh_token = bin2hex( random_bytes( 32 ) );
+				$stored = add_option( self::REFRESH_PREFIX . hash( 'sha256', $refresh_token ), array( 'family_id' => $family_id, 'client_id' => $family['client_id'], 'expires_at' => $family['expires_at'], 'used' => false ), '', false );
 			} catch ( Throwable $e ) {
-				WPCMCP_OAuth_Resource::revoke_token( $access['access_token'] );
-				return self::error( 'wpcmcp_oauth_random_failed', __( 'A secure refresh token could not be created.', 'wp-control-mcp' ), 500 );
+				$stored = false;
 			}
 		}
-		$access_hash = hash( 'sha256', $access['access_token'] );
-		$refresh_hash = $issue_refresh ? hash( 'sha256', $refresh_token ) : '';
-		$now = time();
-		$family_expiry = $issue_refresh ? $now + self::REFRESH_TTL : $now + (int) ( $access['expires_in'] ?? WPCMCP_OAuth_Resource::TOKEN_TTL );
-		if ( $issue_refresh ) {
-			$refresh_record = array( 'family_id' => $family_id, 'client_id' => $client_id, 'expires_at' => $family_expiry, 'used' => false );
-			if ( ! add_option( self::REFRESH_PREFIX . $refresh_hash, $refresh_record, '', false ) ) {
-				WPCMCP_OAuth_Resource::revoke_token( $access['access_token'] );
-				return self::error( 'wpcmcp_oauth_store_failed', __( 'The refresh token could not be stored.', 'wp-control-mcp' ), 500 );
-			}
-		}
-		$access_hashes = isset( $family['access_hashes'] ) && is_array( $family['access_hashes'] ) ? $family['access_hashes'] : array();
-		foreach ( $access_hashes as $hash => $expires_at ) {
-			if ( (int) $expires_at <= $now ) { unset( $access_hashes[ $hash ] ); }
-		}
-		$refresh_hashes = isset( $family['refresh_hashes'] ) && is_array( $family['refresh_hashes'] ) ? $family['refresh_hashes'] : array();
-		if ( count( $access_hashes ) >= self::MAX_FAMILY_TOKENS || ( $issue_refresh && count( $refresh_hashes ) >= self::MAX_FAMILY_TOKENS ) ) {
-			if ( $issue_refresh ) { delete_option( self::REFRESH_PREFIX . $refresh_hash ); }
+		if ( ! $stored ) {
 			WPCMCP_OAuth_Resource::revoke_token( $access['access_token'] );
-			return self::error( 'wpcmcp_oauth_family_limit', __( 'This OAuth connection has too many token rotations and must be authorized again.', 'wp-control-mcp' ), 400 );
+			self::revoke_family_locked( $family_id );
+			return self::error( 'wpcmcp_oauth_store_failed', __( 'The OAuth tokens could not be stored.', 'wp-control-mcp' ), 500 );
 		}
-		$access_hashes[ $access_hash ] = $now + (int) ( $access['expires_in'] ?? WPCMCP_OAuth_Resource::TOKEN_TTL );
-		if ( $issue_refresh ) {
-			$refresh_hashes[] = $refresh_hash;
-			foreach ( $refresh_hashes as $previous_hash ) {
-				$previous_key = self::REFRESH_PREFIX . $previous_hash;
-				$previous_record = get_option( $previous_key, false );
-				if ( is_array( $previous_record ) ) {
-					$previous_record['expires_at'] = $family_expiry;
-					update_option( $previous_key, $previous_record, false );
-				}
-			}
-		}
-		$family['access_hashes'] = $access_hashes;
-		$family['refresh_hashes'] = $refresh_hashes;
-		$family['expires_at'] = $family_expiry;
-		$family['scopes'] = $scopes;
-		$family['resources'] = $resources;
-		$family['client_name'] = $client_name;
-		update_option( self::family_option_name( $family_id ), $family, false );
 		$response = array(
-			'access_token'  => $access['access_token'],
-			'token_type'    => 'Bearer',
-			'expires_in'    => (int) $access['expires_in'],
-			'scope'         => implode( ' ', $scopes ),
-			'resource'      => $resource,
+			'access_token' => $access['access_token'],
+			'token_type'   => 'Bearer',
+			'expires_in'   => $lifetime,
+			'scope'        => implode( ' ', $scopes ),
+			'resource'     => $resource,
 		);
 		if ( $issue_refresh ) { $response['refresh_token'] = $refresh_token; }
 		return $response;
 	}
 
-	private static function finish_family_operation( $family_id, $result ) {
-		if ( self::get_option( self::FAMILY_REPLAY_PREFIX . $family_id, false ) ) {
-			self::revoke_family( $family_id );
-			return self::error( 'invalid_grant', __( 'The authorization grant has been revoked.', 'wp-control-mcp' ), 400 );
-		}
-		$family = self::get_family( $family_id );
-		if ( ! is_array( $family ) || empty( $family['active'] ) ) {
-			return self::error( 'invalid_grant', __( 'The authorization grant has been revoked.', 'wp-control-mcp' ), 400 );
-		}
-		return $result;
-	}
-
-	/** Revoke every unexpired access token and refresh token in one family. */
+	/** End one connection: its access tokens go, and no refresh token of it works again. False: it may still be active. */
 	public static function revoke_family( $family_id ) {
 		if ( ! self::valid_family_id( $family_id ) ) {
 			return false;
 		}
-		if ( ! self::acquire_family_lock( $family_id ) ) {
-			self::mark_family_replay( $family_id );
-			return false;
-		}
-		try {
-			self::revoke_family_locked( $family_id );
-		} finally {
-			self::release_family_lock( $family_id );
-		}
-		delete_option( self::FAMILY_REPLAY_PREFIX . $family_id );
-		return true;
+		return true === self::with_lock( $family_id, static function () use ( $family_id ) {
+			return self::revoke_family_locked( $family_id );
+		} );
 	}
 
 	private static function revoke_family_locked( $family_id ) {
-		$family = self::get_family( $family_id );
+		$family = self::fresh_option( self::family_option_name( $family_id ) );
 		if ( ! is_array( $family ) ) {
 			return false;
 		}
@@ -781,45 +762,48 @@ final class WPCMCP_OAuth_Server {
 				delete_option( WPCMCP_OAuth_Resource::TOKEN_OPTION_PREFIX . $hash );
 			}
 		}
-		foreach ( isset( $family['refresh_hashes'] ) && is_array( $family['refresh_hashes'] ) ? $family['refresh_hashes'] : array() as $hash ) {
-			if ( 1 === preg_match( '/\A[a-f0-9]{64}\z/', (string) $hash ) ) {
-				$key = self::REFRESH_PREFIX . $hash;
-				$record = get_option( $key, false );
-				if ( is_array( $record ) ) {
-					$record['used'] = true;
-					update_option( $key, $record, false );
-				}
-			}
+		if ( empty( $family['active'] ) ) {
+			return true;
 		}
+		// The token endpoint refuses every refresh token of a family that is not active.
 		$family['active'] = false;
 		$family['revoked_at'] = time();
 		$family['access_hashes'] = array();
-		update_option( self::family_option_name( $family_id ), $family, false );
-		delete_option( self::FAMILY_REPLAY_PREFIX . $family_id );
-		return true;
+		return (bool) update_option( self::family_option_name( $family_id ), $family, false );
 	}
 
-	private static function acquire_family_lock( $family_id ) {
-		$key = self::FAMILY_LOCK_PREFIX . $family_id;
-		if ( add_option( $key, time(), '', false ) ) {
-			return true;
+	/**
+	 * Run one callback at a time per name. add_option() cannot do this: two requests can both "add" the same option.
+	 * MySQL frees the lock when the request ends. Do not nest: before MySQL 5.7 a second lock frees the first.
+	 */
+	private static function with_lock( $name, $callback ) {
+		global $wpdb;
+		if ( ! is_object( $wpdb ) || ! is_callable( array( $wpdb, 'get_var' ) ) || ! is_callable( array( $wpdb, 'prepare' ) ) ) {
+			return self::busy();
 		}
-		$created = (int) get_option( $key, 0 );
-		if ( $created > 0 && time() - $created > 60 ) {
-			delete_option( $key );
-			return (bool) add_option( $key, time(), '', false );
+		// Lock names are shared by all databases of the server.
+		$lock = 'wpcmcp_oauth_' . md5( ( defined( 'DB_NAME' ) ? DB_NAME : '' ) . ':' . $wpdb->options . ':' . $name );
+		if ( 1 !== (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, %d )', $lock, self::LOCK_SECONDS ) ) ) {
+			return self::busy();
 		}
-		return false;
+		try {
+			return $callback();
+		} finally {
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', $lock ) );
+		}
 	}
 
-	private static function release_family_lock( $family_id ) {
-		delete_option( self::FAMILY_LOCK_PREFIX . $family_id );
+	/** Read an option from the database, not from what this request read before it had the lock. */
+	private static function fresh_option( $name ) {
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( $name, 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+		}
+		return get_option( $name, false );
 	}
 
-	private static function mark_family_replay( $family_id ) {
-		if ( self::valid_family_id( $family_id ) ) {
-			add_option( self::FAMILY_REPLAY_PREFIX . $family_id, array( 'expires_at' => time() + 60 ), '', false );
-		}
+	private static function busy() {
+		return self::error( 'wpcmcp_oauth_busy', __( 'The server is busy. Try again in a moment.', 'wp-control-mcp' ), 503 );
 	}
 
 	private static function get_family( $family_id ) {
@@ -827,12 +811,12 @@ final class WPCMCP_OAuth_Server {
 	}
 
 	private static function add_family_index( $family_id ) {
-		$ids = get_option( self::FAMILIES_OPTION, array() );
-		$ids = is_array( $ids ) ? array_values( array_filter( $ids, array( __CLASS__, 'valid_family_id' ) ) ) : array();
-		if ( ! in_array( $family_id, $ids, true ) ) {
+		return true === self::with_lock( 'families', static function () use ( $family_id ) {
+			$ids = self::fresh_option( self::FAMILIES_OPTION );
+			$ids = is_array( $ids ) ? array_values( array_filter( $ids, array( __CLASS__, 'valid_family_id' ) ) ) : array();
 			$ids[] = $family_id;
-		}
-		update_option( self::FAMILIES_OPTION, $ids, false );
+			return (bool) update_option( self::FAMILIES_OPTION, $ids, false );
+		} );
 	}
 
 	private static function valid_code_record( $record ) {
@@ -946,6 +930,10 @@ final class WPCMCP_OAuth_Server {
 		}
 		$name = self::trimmed_text( $metadata['client_name'] ?? null, 120 );
 		$redirects = $metadata['redirect_uris'] ?? null;
+		if ( '' !== $expected_client_id && is_array( $redirects ) ) {
+			// One document serves every authorization server, so it may list addresses and grants that this one does not support.
+			$redirects = array_values( array_filter( $redirects, array( __CLASS__, 'valid_redirect_uri' ) ) );
+		}
 		if ( null === $name || '' === $name || ! self::valid_redirect_list( $redirects ) ) {
 			return self::error( 'wpcmcp_oauth_invalid_client', __( 'The OAuth client could not be validated.', 'wp-control-mcp' ), 400 );
 		}
@@ -972,6 +960,7 @@ final class WPCMCP_OAuth_Server {
 		$normalized_grants = array();
 		foreach ( $grant_types as $grant_type ) {
 			if ( ! is_string( $grant_type ) || ! in_array( $grant_type, array( 'authorization_code', 'refresh_token' ), true ) ) {
+				if ( '' !== $expected_client_id ) { continue; }
 				return self::error( 'wpcmcp_oauth_invalid_client', __( 'The client requests an unsupported grant type.', 'wp-control-mcp' ), 400 );
 			}
 			if ( ! in_array( $grant_type, $normalized_grants, true ) ) { $normalized_grants[] = $grant_type; }
@@ -1040,15 +1029,18 @@ final class WPCMCP_OAuth_Server {
 		}
 		$host_a = strtolower( trim( $a['host'] ?? '', '[]' ) );
 		$host_b = strtolower( trim( $b['host'] ?? '', '[]' ) );
+		$without_port = static function ( $uri ) {
+			return preg_replace( '~\A(http://(?:127\.0\.0\.1|\[::1\]|localhost)):[0-9]{1,5}(?=[/?]|\z)~', '$1', $uri );
+		};
 		return 'http' === ( $a['scheme'] ?? '' ) && 'http' === ( $b['scheme'] ?? '' )
 			&& self::is_loopback_host( $host_a ) && $host_a === $host_b
-			&& ( $a['path'] ?? '' ) === ( $b['path'] ?? '' )
-			&& ( $a['query'] ?? '' ) === ( $b['query'] ?? '' )
+			&& $without_port( $registered ) === $without_port( $requested )
 			&& ( ! isset( $b['port'] ) || ( (int) $b['port'] > 0 && (int) $b['port'] <= 65535 ) );
 	}
 
+	/** "localhost" too: desktop clients register it, and the MCP specification allows it. Never as another name for 127.0.0.1. */
 	private static function is_loopback_host( $host ) {
-		return in_array( strtolower( trim( (string) $host, '[]' ) ), array( '127.0.0.1', '::1' ), true );
+		return in_array( strtolower( trim( (string) $host, '[]' ) ), array( '127.0.0.1', '::1', 'localhost' ), true );
 	}
 
 	private static function valid_client_id_url( $url ) {
@@ -1237,18 +1229,21 @@ final class WPCMCP_OAuth_Server {
 		if ( ! in_array( $method, array( 'GET', 'POST' ), true ) ) {
 			self::render_error_page( __( 'This authorization method is not supported.', 'wp-control-mcp' ), 405 );
 		}
+		// Sign in first: checking a client can fetch an address, and a visitor must not make the site do that.
+		if ( ! function_exists( 'is_user_logged_in' ) || ! is_user_logged_in() ) {
+			$target = self::authorization_endpoint();
+			$pairs  = array_filter( explode( '&', (string) parse_url( self::server_value( 'REQUEST_URI' ), PHP_URL_QUERY ) ), static function ( $pair ) {
+				return '' !== $pair && 'rest_route' !== urldecode( explode( '=', $pair, 2 )[0] );
+			} );
+			if ( $pairs ) { $target .= ( false === strpos( $target, '?' ) ? '?' : '&' ) . implode( '&', $pairs ); }
+			$login = function_exists( 'wp_login_url' ) ? wp_login_url( $target ) : home_url( '/wp-login.php?redirect_to=' . rawurlencode( $target ) );
+			if ( function_exists( 'wp_safe_redirect' ) ) { wp_safe_redirect( $login ); }
+			exit;
+		}
 		$params = 'POST' === $method ? self::posted_params() : self::get_params();
 		$valid = self::validate_authorization_request( $params );
 		if ( is_wp_error( $valid ) ) {
 			self::render_error_page( $valid->get_error_message(), self::error_status( $valid ) );
-		}
-		if ( ! function_exists( 'is_user_logged_in' ) || ! is_user_logged_in() ) {
-			$target = self::authorization_endpoint();
-			$raw_query = (string) parse_url( self::server_value( 'REQUEST_URI' ), PHP_URL_QUERY );
-			if ( '' !== $raw_query ) { $target .= '?' . $raw_query; }
-			$login = function_exists( 'wp_login_url' ) ? wp_login_url( $target ) : home_url( '/wp-login.php?redirect_to=' . rawurlencode( $target ) );
-			if ( function_exists( 'wp_safe_redirect' ) ) { wp_safe_redirect( $login ); }
-			exit;
 		}
 		if ( 'POST' === $method ) {
 			$result = self::complete_consent( $params, function_exists( 'get_current_user_id' ) ? get_current_user_id() : null );
@@ -1259,17 +1254,20 @@ final class WPCMCP_OAuth_Server {
 			exit;
 		}
 		self::render_consent_page( $valid );
+		exit; // Otherwise WordPress goes on and adds a REST "no route" answer to the page.
 	}
 
 	private static function render_consent_page( $valid ) {
-		self::consent_headers();
+		self::consent_headers( $valid['redirect_uri'] );
 		$client = $valid['client'];
-		$host = self::client_host( $valid['client_id'], $client['redirect_uris'] );
+		$target = self::client_host( $valid['redirect_uri'] );
+		$host = self::client_host( $valid['client_id'], array( $valid['redirect_uri'] ) );
 		$status = function_exists( 'status_header' ) ? status_header( 200 ) : null;
 		echo '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' . esc_html__( 'Authorize connection', 'wp-control-mcp' ) . '</title></head><body>';
 		echo '<main><h1>' . esc_html__( 'Authorize connection', 'wp-control-mcp' ) . '</h1>';
 		echo '<p>' . esc_html( $client['client_name'] ) . '</p>';
 		if ( '' !== $host ) { echo '<p>' . esc_html__( 'Client host:', 'wp-control-mcp' ) . ' <strong>' . esc_html( $host ) . '</strong></p>'; }
+		echo '<p>' . esc_html__( 'The access is sent to:', 'wp-control-mcp' ) . ' <strong>' . esc_html( $target ) . '</strong></p>';
 		echo '<p>' . esc_html__( 'This application requests access to:', 'wp-control-mcp' ) . '</p><ul>';
 		foreach ( $valid['scopes'] as $scope ) {
 			$label = array( 'read' => __( 'Read MCP tools', 'wp-control-mcp' ), 'write' => __( 'Run write tools', 'wp-control-mcp' ), 'danger' => __( 'Run dangerous tools', 'wp-control-mcp' ) );
@@ -1305,11 +1303,22 @@ final class WPCMCP_OAuth_Server {
 		exit;
 	}
 
-	private static function consent_headers() {
+	/** Browsers also apply form-action to the redirect after the form, so it must name the address of the client. */
+	private static function content_security_policy( $redirect_uri ) {
+		$form = "'self'";
+		if ( '' !== $redirect_uri ) {
+			$origin = preg_match( '~\A(https?://[a-z0-9._-]+(?::[0-9]{1,5})?)(?=[/?]|\z)~i', $redirect_uri, $match ) ? $match[1] : '';
+			// A policy cannot name an IPv6 address or a host in another script; then only the scheme.
+			$form .= ' ' . ( '' !== $origin ? $origin : ( 0 === stripos( $redirect_uri, 'https:' ) ? 'https:' : 'http:' ) );
+		}
+		return "default-src 'none'; style-src 'unsafe-inline'; form-action " . $form . "; base-uri 'none'; frame-ancestors 'none'";
+	}
+
+	private static function consent_headers( $redirect_uri = '' ) {
 		if ( function_exists( 'nocache_headers' ) ) { nocache_headers(); }
 		header( 'Content-Type: text/html; charset=UTF-8' );
 		header( 'X-Frame-Options: DENY' );
-		header( "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" );
+		header( 'Content-Security-Policy: ' . self::content_security_policy( $redirect_uri ) );
 		header( 'Referrer-Policy: no-referrer' );
 		header( 'X-Content-Type-Options: nosniff' );
 	}
@@ -1345,23 +1354,19 @@ final class WPCMCP_OAuth_Server {
 	}
 
 	private static function params( $request ) {
-		if ( is_array( $request ) ) { return $request; }
-		if ( is_object( $request ) && is_callable( array( $request, 'get_params' ) ) ) {
-			$params = $request->get_params();
-			$params = is_array( $params ) ? $params : array();
-			$content_type = is_callable( array( $request, 'get_header' ) ) ? (string) $request->get_header( 'content-type' ) : '';
-			$raw_body = is_callable( array( $request, 'get_body' ) ) ? (string) $request->get_body() : '';
-			if ( 0 === stripos( $content_type, 'application/x-www-form-urlencoded' ) ) {
-				$resources = self::encoded_parameter_values( $raw_body, 'resource' );
-				if ( $resources ) { $params['resource'] = $resources; }
-			}
-			return $params;
+		return is_array( $request ) ? $request : array();
+	}
+
+	/** The form body only. OAuth forbids tokens and codes in the URL, where they end up in logs. */
+	private static function form_params( $request ) {
+		if ( ! is_object( $request ) || ! is_callable( array( $request, 'get_body_params' ) ) ) {
+			return self::params( $request );
 		}
-		if ( is_object( $request ) && is_callable( array( $request, 'get_body_params' ) ) ) {
-			$params = $request->get_body_params();
-			return is_array( $params ) ? $params : array();
-		}
-		return array();
+		$params    = $request->get_body_params();
+		$params    = is_array( $params ) ? $params : array();
+		$resources = is_callable( array( $request, 'get_body' ) ) ? self::encoded_parameter_values( (string) $request->get_body(), 'resource' ) : array();
+		if ( $resources ) { $params['resource'] = $resources; }
+		return $params;
 	}
 
 	private static function plain_string( $value, $max_length ) {
@@ -1443,35 +1448,15 @@ final class WPCMCP_OAuth_Server {
 	private static function record_failed_token_request( $ip ) {
 		$bucket = intdiv( time(), 60 );
 		$key = self::rate_option_name( $ip, $bucket );
-		$lock = self::RATE_LOCK_PREFIX . hash( 'sha256', $ip ) . '_' . $bucket;
-		if ( ! self::acquire_short_lock( $lock ) ) {
-			update_option( $key, array( 'count' => 20, 'expires_at' => ( $bucket + 1 ) * 60 ), false );
-			return;
-		}
-		try {
-			$record = self::get_option( $key, array() );
-			$count = is_array( $record ) ? (int) ( $record['count'] ?? 0 ) : 0;
-			$record = array( 'count' => min( 20, $count + 1 ), 'expires_at' => ( $bucket + 1 ) * 60 );
-			if ( false === self::get_option( $key, false ) ) {
-				add_option( $key, $record, '', false );
-			} else {
-				update_option( $key, $record, false );
-			}
-		} finally {
-			delete_option( $lock );
-		}
-	}
-
-	private static function acquire_short_lock( $key ) {
-		if ( add_option( $key, time(), '', false ) ) {
+		$count = static function () use ( $key, $bucket ) {
+			$record = self::fresh_option( $key );
+			$count  = is_array( $record ) ? (int) ( $record['count'] ?? 0 ) : 0;
+			update_option( $key, array( 'count' => min( 20, $count + 1 ), 'expires_at' => ( $bucket + 1 ) * 60 ), false );
 			return true;
+		};
+		if ( true !== self::with_lock( $key, $count ) ) {
+			$count(); // Better counted without the lock than not at all.
 		}
-		$created = (int) self::get_option( $key, 0 );
-		if ( $created > 0 && time() - $created > 15 ) {
-			delete_option( $key );
-			return (bool) add_option( $key, time(), '', false );
-		}
-		return false;
 	}
 
 	private static function rate_option_name( $ip, $bucket ) {
@@ -1488,34 +1473,37 @@ final class WPCMCP_OAuth_Server {
 		if ( ! is_object( $wpdb ) || empty( $wpdb->options ) || ! is_callable( array( $wpdb, 'get_col' ) ) || ! is_callable( array( $wpdb, 'prepare' ) ) || ! is_callable( array( $wpdb, 'esc_like' ) ) ) {
 			return 0;
 		}
-		$table = $wpdb->options;
 		$pattern = $wpdb->esc_like( $prefix ) . '%';
-		$sql = $wpdb->prepare( "SELECT option_name FROM {$table} WHERE option_name LIKE %s ORDER BY option_id ASC LIMIT %d", $pattern, 500 );
-		$names = $wpdb->get_col( $sql );
 		$deleted = 0;
-		foreach ( is_array( $names ) ? $names : array() as $name ) {
-			if ( ! is_string( $name ) || 0 !== strpos( $name, $prefix ) ) { continue; }
-			$record = self::get_option( $name, false );
-			if ( is_array( $record ) && isset( $record['expires_at'] ) && is_numeric( $record['expires_at'] ) && (int) $record['expires_at'] <= $now ) {
-				delete_option( $name );
-				$deleted++;
+		$last    = '';
+		// Go on behind the records that are still valid. At most 10,000 names a run.
+		for ( $page = 0; $page < 20; $page++ ) {
+			$names = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s AND option_name > %s ORDER BY option_name ASC LIMIT %d", $pattern, $last, 500 ) );
+			$names = is_array( $names ) ? $names : array();
+			foreach ( $names as $name ) {
+				$last = (string) $name;
+				if ( 0 !== strpos( $last, $prefix ) ) { continue; }
+				$record = self::get_option( $last, false );
+				if ( is_array( $record ) && isset( $record['expires_at'] ) && is_numeric( $record['expires_at'] ) && (int) $record['expires_at'] <= $now ) {
+					delete_option( $last );
+					$deleted++;
+				}
 			}
+			if ( count( $names ) < 500 ) { break; }
 		}
 		return $deleted;
 	}
 
 	private static function cleanup_family_index( $now ) {
-		$ids = self::get_option( self::FAMILIES_OPTION, array() );
-		$kept = array();
-		foreach ( is_array( $ids ) ? $ids : array() as $family_id ) {
-			$family = self::get_family( $family_id );
-			if ( is_array( $family ) && ! empty( $family['active'] ) && isset( $family['expires_at'] ) && (int) $family['expires_at'] > $now ) {
-				$kept[] = $family_id;
-			}
-		}
-		if ( $kept !== $ids ) {
-			update_option( self::FAMILIES_OPTION, $kept, false );
-		}
+		self::with_lock( 'families', static function () use ( $now ) {
+			$ids  = self::fresh_option( self::FAMILIES_OPTION );
+			$ids  = is_array( $ids ) ? $ids : array();
+			$kept = array_values( array_filter( $ids, static function ( $family_id ) use ( $now ) {
+				$family = self::get_family( $family_id );
+				return is_array( $family ) && ! empty( $family['active'] ) && (int) ( $family['expires_at'] ?? 0 ) > $now;
+			} ) );
+			return $kept === $ids || update_option( self::FAMILIES_OPTION, $kept, false );
+		} );
 	}
 
 }

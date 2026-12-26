@@ -155,18 +155,22 @@ final class WPCMCP_OAuth_Resource {
 		}
 		$limit = max( 1, min( 1000, (int) $limit ) );
 		$pattern = $wpdb->esc_like( self::TOKEN_OPTION_PREFIX ) . '%';
-		$sql = $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s ORDER BY option_id ASC LIMIT %d", $pattern, $limit );
-		$names = $wpdb->get_col( $sql );
 		$deleted = 0;
-		foreach ( is_array( $names ) ? $names : array() as $name ) {
-			if ( ! is_string( $name ) || 0 !== strpos( $name, self::TOKEN_OPTION_PREFIX ) ) {
-				continue;
+		$last    = '';
+		// Go on behind the tokens that are still valid, for at most 20 batches.
+		for ( $batch = 0; $batch < 20; $batch++ ) {
+			$names = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s AND option_name > %s ORDER BY option_name ASC LIMIT %d", $pattern, $last, $limit ) );
+			$names = is_array( $names ) ? $names : array();
+			foreach ( $names as $name ) {
+				$last = (string) $name;
+				if ( 0 !== strpos( $last, self::TOKEN_OPTION_PREFIX ) ) { continue; }
+				$record = get_option( $last, false );
+				if ( is_array( $record ) && isset( $record['expires_at'] ) && is_int( $record['expires_at'] ) && $record['expires_at'] <= time() ) {
+					delete_option( $last );
+					$deleted++;
+				}
 			}
-			$record = get_option( $name, false );
-			if ( is_array( $record ) && isset( $record['expires_at'] ) && is_int( $record['expires_at'] ) && $record['expires_at'] <= time() ) {
-				delete_option( $name );
-				$deleted++;
-			}
+			if ( count( $names ) < $limit ) { break; }
 		}
 		return $deleted;
 	}
