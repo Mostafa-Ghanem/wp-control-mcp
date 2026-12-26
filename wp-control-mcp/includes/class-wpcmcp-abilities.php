@@ -15,6 +15,7 @@ final class WPCMCP_Abilities {
 			'grenada-wp-control/theme-list','grenada-wp-control/theme-get-active','grenada-wp-control/plugin-update-managed-file','grenada-wp-control/theme-create-child-theme','grenada-wp-control/theme-get-managed-file','grenada-wp-control/theme-update-managed-file','grenada-wp-control/theme-check-template-errors',
 			'grenada-wp-control/performance-run-audit','grenada-wp-control/performance-check-autoloaded-options','grenada-wp-control/performance-check-cron','grenada-wp-control/performance-check-object-cache',
 			'grenada-wp-control/debug-get-wp-debug-status','grenada-wp-control/security-run-audit','grenada-wp-control/security-check-debug-exposure','grenada-wp-control/security-check-file-permissions',
+			WPCMCP_User_Enum_Abilities::NAME,
 		);
 	}
 
@@ -63,6 +64,7 @@ self::register('grenada-wp-control/debug-get-wp-debug-status','Get WordPress Deb
 self::register('grenada-wp-control/security-run-audit','Run WordPress Security Audit','Return a read-only security posture summary using safe booleans and counts only.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::security_audit_schema(),array('WPCMCP_Diagnostic_Abilities','security_run_audit'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
 self::register('grenada-wp-control/security-check-debug-exposure','Check Debug Exposure','Detect production debug/error display exposure without changing configuration.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::debug_exposure_schema(),array('WPCMCP_Diagnostic_Abilities','security_check_debug_exposure'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
 self::register('grenada-wp-control/security-check-file-permissions','Check WordPress File Permissions','Return normalized permission modes and world-writable flags for WordPress root, content, and wp-config without exposing absolute paths.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::file_permissions_schema(),array('WPCMCP_Diagnostic_Abilities','security_check_file_permissions'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+		self::register(WPCMCP_User_Enum_Abilities::NAME,'Restrict User Enumeration','Stop anonymous visitors listing users through /wp/v2/users and the core users sitemap. Logged-in users and the block editor are unaffected. Call with dry_run=true first to read modified_gmt.',WPCMCP_User_Enum_Abilities::input_schema(),WPCMCP_User_Enum_Abilities::output_schema(),array('WPCMCP_User_Enum_Abilities','restrict_user_enumeration'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_SECURITY);
 	}
 
 	private static function register($name,$label,$description,$input_schema,$output_schema,$callback,$annotations,$capability='edit_pages'){

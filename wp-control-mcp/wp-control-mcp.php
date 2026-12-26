@@ -27,6 +27,8 @@ require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin-theme-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-managed-code-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-diagnostic-support.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-diagnostic-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-user-enum-guard.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-user-enum-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin.php';
 WPCMCP_Plugin::instance()->boot();

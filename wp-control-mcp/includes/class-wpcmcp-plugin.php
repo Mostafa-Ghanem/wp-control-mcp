@@ -21,6 +21,7 @@ final class WPCMCP_Plugin {
 		add_action( 'wp_abilities_api_init', array( 'WPCMCP_Abilities', 'register_abilities' ) );
 		add_action( 'mcp_adapter_init', array( $this, 'register_mcp_server' ) );
 		add_action( 'admin_notices', array( $this, 'dependency_notices' ) );
+		WPCMCP_User_Enum_Guard::boot();
 	}
 
 	public function register_mcp_server( $adapter ) {

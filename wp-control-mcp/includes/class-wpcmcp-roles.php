@@ -6,6 +6,7 @@ final class WPCMCP_Roles {
 	const ROLE = 'grenada_mcp_service';
 	const CAP_MANAGE_EXTENSIONS = 'wpcmcp_manage_extensions';
 	const CAP_VIEW_DIAGNOSTICS = 'wpcmcp_view_diagnostics';
+	const CAP_MANAGE_SECURITY = 'wpcmcp_manage_security';
 
 	public static function ensure_role() {
 		$caps = array(
@@ -23,6 +24,7 @@ final class WPCMCP_Roles {
 			'upload_files' => true,
 			self::CAP_MANAGE_EXTENSIONS => true,
 			self::CAP_VIEW_DIAGNOSTICS => true,
+			self::CAP_MANAGE_SECURITY => true,
 		);
 		$role = get_role( self::ROLE );
 		if ( ! $role ) {
