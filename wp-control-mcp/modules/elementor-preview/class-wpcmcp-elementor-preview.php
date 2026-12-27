@@ -67,6 +67,18 @@ final class WPCMCP_Elementor_Preview {
 				'check_live'  => array(
 					'type' => 'boolean',
 				),
+				'preflight'   => array(
+					'type'        => 'boolean',
+					'description' => 'Also run the bounded candidate-render diagnostics before returning this preview check.',
+				),
+				'expected_template' => array(
+					'type' => 'string',
+					'enum' => WPCMCP_Elementor_Preflight::TEMPLATES,
+				),
+				'expected_sidebar' => array(
+					'type' => 'string',
+					'enum' => WPCMCP_Elementor_Preflight::SIDEBARS,
+				),
 			),
 			'required'             => array( 'post_id' ),
 			'additionalProperties' => false,
@@ -156,6 +168,7 @@ final class WPCMCP_Elementor_Preview {
 					),
 					'additionalProperties' => false,
 				),
+				'preflight'           => self::preflight_output_schema(),
 			),
 			'required'             => array(
 				'post_id',
@@ -182,6 +195,10 @@ final class WPCMCP_Elementor_Preview {
 		);
 	}
 
+	public static function preflight_output_schema() {
+		return WPCMCP_Elementor_Preflight::output_schema();
+	}
+
 	/**
 	 * Execute elementor-preview-check.
 	 *
@@ -194,6 +211,13 @@ final class WPCMCP_Elementor_Preview {
 		$expect_ids  = isset( $input['expect_ids'] ) && is_array( $input['expect_ids'] ) ? array_slice( $input['expect_ids'], 0, self::MAX_EXPECT_IDS ) : array();
 		$expect_text = isset( $input['expect_text'] ) && is_array( $input['expect_text'] ) ? array_slice( $input['expect_text'], 0, self::MAX_EXPECT_TEXT ) : array();
 		$check_live  = ! empty( $input['check_live'] );
+		$do_preflight = isset( $input['preflight'] ) && WPCMCP_Guard::flag( $input, 'preflight' );
+		$preflight_options = array();
+		foreach ( array( 'expected_template', 'expected_sidebar' ) as $key ) {
+			if ( isset( $input[ $key ] ) ) {
+				$preflight_options[ $key ] = $input[ $key ];
+			}
+		}
 
 		$post = $post_id ? get_post( $post_id ) : null;
 		if ( ! $post || ! in_array( (string) $post->post_type, self::POST_TYPES, true ) ) {
@@ -219,7 +243,24 @@ final class WPCMCP_Elementor_Preview {
 
 		$tree_info  = self::inspect_tree( $raw_elements );
 		$css_before = self::css_exists( $post_id );
-		$render     = self::render_content( $post );
+		$preflight  = null;
+		if ( $do_preflight ) {
+			$valid = WPCMCP_Elementor_Preflight::validate_options( $preflight_options );
+			if ( is_wp_error( $valid ) ) {
+				return $valid;
+			}
+			$state = null;
+			if ( class_exists( 'WPCMCP_Elementor_Document' ) ) {
+				$state = WPCMCP_Elementor_Document::state( $post_id );
+				if ( is_wp_error( $state ) ) {
+					return $state;
+				}
+			}
+			$render = WPCMCP_Elementor_Preflight::render_candidate( $post, $raw_elements );
+			$preflight = WPCMCP_Elementor_Preflight::inspect( $post, $raw_elements, $render, $preflight_options, $state );
+		} else {
+			$render = self::render_content( $post );
+		}
 		$css_after  = self::css_exists( $post_id );
 
 		$analysis = self::analyze_html(
@@ -261,6 +302,9 @@ final class WPCMCP_Elementor_Preview {
 			'limitations'         => __( 'This check renders only the Elementor post content inside WordPress. It does not cover the theme header and footer, client-side scripts, or the visual layout.', 'wp-control-mcp' ),
 			'live'                => $live,
 		);
+		if ( $do_preflight ) {
+			$result['preflight'] = $preflight;
+		}
 
 		return self::enforce_size_budget( $result );
 	}
@@ -409,10 +453,11 @@ final class WPCMCP_Elementor_Preview {
 		return is_array( $meta ) && isset( $meta['status'] ) && in_array( (string) $meta['status'], array( 'file', 'inline' ), true );
 	}
 
-	private static function inspect_tree( $nodes ) {
+	public static function inspect_tree( $nodes ) {
 		$info = array(
 			'all_ids'        => array(),
 			'widget_ids'     => array(),
+			'widget_types'   => array(),
 			'attachment_ids' => array(),
 		);
 		self::walk_tree( $nodes, $info );
@@ -435,6 +480,7 @@ final class WPCMCP_Elementor_Preview {
 				$info['all_ids'][] = $id;
 				if ( ! empty( $node['widgetType'] ) || 'widget' === $el_type ) {
 					$info['widget_ids'][ $id ] = true;
+					$info['widget_types'][ $id ] = isset( $node['widgetType'] ) ? sanitize_key( (string) $node['widgetType'] ) : '';
 				}
 			}
 			if ( isset( $node['settings'] ) && is_array( $node['settings'] ) ) {
@@ -464,7 +510,7 @@ final class WPCMCP_Elementor_Preview {
 		}
 	}
 
-	private static function analyze_html( $html, $tree_info, $expect_ids, $expect_text ) {
+	public static function analyze_html( $html, $tree_info, $expect_ids, $expect_text ) {
 		$html_ids            = array();
 		$empty_widget_ids    = array();
 		$images_without_alt  = 0;

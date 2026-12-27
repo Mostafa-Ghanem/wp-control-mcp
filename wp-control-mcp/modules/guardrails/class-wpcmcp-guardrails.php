@@ -12,7 +12,7 @@ final class WPCMCP_Guardrails {
 	const OPTION = 'wpcmcp_guardrails';
 	const PREFIX = 'grenada-wp-control/';
 	const TYPES  = array( 'ability', 'post', 'front_page', 'post_type', 'area' );
-	const AREAS  = array( 'kit', 'templates', 'menus', 'redirects', 'plugins' );
+	const AREAS  = array( 'kit', 'templates', 'menus', 'redirects', 'plugins', 'seo' );
 	/* Rule types that need to know what a write touches. */
 	const SCOPED = array( 'post', 'front_page', 'post_type', 'area' );
 
@@ -330,6 +330,10 @@ final class WPCMCP_Guardrails {
 				return $rule;
 			}
 			if ( 'area' === $rule['type'] && in_array( $rule['value'], $found['areas'], true ) ) {
+				return $rule;
+			}
+			// A site-wide write reaches every post type, every post and the front page.
+			if ( ! empty( $found['site'] ) && in_array( $rule['type'], array( 'post', 'front_page', 'post_type' ), true ) ) {
 				return $rule;
 			}
 			if ( 'post' === $rule['type'] || 'front_page' === $rule['type'] ) {

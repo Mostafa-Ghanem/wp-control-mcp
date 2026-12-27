@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Grenada WP Control
  * Description: Secure WordPress MCP abilities for site diagnostics and controlled page operations.
- * Version: 1.1.0
+ * Version: 1.2.0
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Requires Plugins: mcp-adapter
@@ -10,7 +10,7 @@
  * Text Domain: wp-control-mcp
  */
 defined('ABSPATH')||exit;
-define('WPCMCP_VERSION','1.1.0');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
+define('WPCMCP_VERSION','1.2.0');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
 require_once WPCMCP_DIR.'includes/class-wpcmcp-roles.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-audit.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-state-checkpoint.php';
@@ -38,7 +38,10 @@ require_once WPCMCP_DIR.'includes/class-wpcmcp-redirect-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-user-enum-guard.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-user-enum-abilities.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-rank-math-onpage.php';
 require_once WPCMCP_DIR.'includes/class-wpcmcp-seo-abilities.php';WPCMCP_SEO_Abilities::boot();
 WPCMCP_Module_Registry::load_all( WPCMCP_DIR . 'modules' );
 require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin.php';
 WPCMCP_Plugin::instance()->boot();
+require_once WPCMCP_DIR.'includes/class-wpcmcp-updater.php';
+WPCMCP_Updater::boot();

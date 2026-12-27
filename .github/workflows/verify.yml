@@ -6,6 +6,7 @@ on:
     branches:
       - 'phase*/**'
       - 'task/**'
+      - 'release/**'
 
 jobs:
   verify:

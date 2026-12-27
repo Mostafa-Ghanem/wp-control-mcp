@@ -4,7 +4,7 @@ Tags: mcp, abilities, wordpress, diagnostics
 Requires at least: 6.9
 Requires PHP: 7.4
 Requires Plugins: mcp-adapter
-Stable tag: 1.1.0
+Stable tag: 1.2.0
 License: GPLv2 or later
 
 Authenticated WordPress diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
@@ -41,6 +41,11 @@ Uninstall removes this plugin's non-backup options (including guardrails and med
 
 == Changelog ==
 
+= 1.2.0 =
+* Add Rank Math support: extended on-page fields (robots, social, schema, primary term), module activation, redirections, the 404 log and global sitemap, titles and general settings, all through the guarded write path.
+* Match new Elementor pages to the template and layout that the site already uses, and add an optional preflight to `elementor-preview-check`, `elementor-edit` and `wordpress-publish-page`.
+* Add the `seo` guardrail area and update checks against GitHub releases (set `WPCMCP_GITHUB_TOKEN` for a private repository).
+
 = 1.1.0 =
 * Add safe Elementor authoring (`elementor-widget-schema`, `elementor-page-create`, `elementor-edit` for drafts and live pages, `elementor-preview-check`, and administrator-only `elementor-update-kit`) with exact tree preservation and rollback.
 * Add fail-closed write guardrails (`guardrail-list`, `WPCMCP_GUARDRAILS`, Settings > MCP Guardrails), compact `site-context-get` briefing, safe `media-upload`, and LiteSpeed Cache / WP Rocket `cache-purge` and `cache-purge-all`.
@@ -51,6 +56,9 @@ Uninstall removes this plugin's non-backup options (including guardrails and med
 * Publish versioned plugin metadata and retain backups by default when uninstalling.
 
 == Upgrade Notice ==
+
+= 1.2.0 =
+New Elementor pages now follow the site's usual template when no template is given; send `template: default` to keep the old choice.
 
 = 1.1.0 =
 Review Settings > MCP Guardrails, Settings > MCP Capabilities, and docs/SECURITY.md before enabling live Elementor edits or global kit updates.

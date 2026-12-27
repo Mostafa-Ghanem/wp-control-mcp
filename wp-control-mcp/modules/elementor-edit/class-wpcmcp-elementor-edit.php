@@ -48,7 +48,7 @@ final class WPCMCP_Elementor_Edit {
 			array(
 				'name'          => self::NAME,
 				'label'         => 'Edit Elementor Page',
-				'description'   => 'Change one Elementor page or template with 1 to 50 operations (add, update, move, duplicate, delete) in one save with one checkpoint. All or nothing. Call with dry_run first for state_hash, then confirm; the answer holds the next state_hash. Call elementor-widget-schema for widget names and settings. Published, private and scheduled documents are live: at most 20 operations, confirm_live and the publish permission; a delete of more than half of the elements also needs confirm_large_delete; the page is rendered after the save and restored if that fails.',
+				'description'   => 'Change one Elementor page or template with 1 to 50 operations (add, update, move, duplicate, delete) in one save with one checkpoint. All or nothing. Call with dry_run first for state_hash, then confirm; the answer holds the next state_hash. Set require_preflight to render and inspect the planned candidate before a write and verify the saved result; a failed required check blocks the write or restores it. Call elementor-widget-schema for widget names and settings. Published, private and scheduled documents are live: at most 20 operations, confirm_live and the publish permission; a delete of more than half of the elements also needs confirm_large_delete.',
 				'mode'          => 'write',
 				'capability'    => self::CAPABILITY,
 				'callback'      => array( __CLASS__, 'edit' ),
@@ -87,6 +87,23 @@ final class WPCMCP_Elementor_Edit {
 		$input      = is_array( $input ) ? $input : array();
 		$post_id    = isset( $input['post_id'] ) ? absint( $input['post_id'] ) : 0;
 		$operations = isset( $input['operations'] ) ? $input['operations'] : null;
+		$require_preflight = WPCMCP_Guard::flag( $input, 'require_preflight' );
+		$preflight_options = array();
+		foreach ( array( 'expected_template', 'expected_sidebar' ) as $key ) {
+			if ( isset( $input[ $key ] ) ) {
+				$preflight_options[ $key ] = $input[ $key ];
+			}
+		}
+		$do_preflight = $require_preflight || ! empty( $preflight_options );
+		if ( $do_preflight && ! class_exists( 'WPCMCP_Elementor_Preflight' ) ) {
+			return self::error( 'wpcmcp_elementor_preflight_unavailable', __( 'The Elementor preflight module is unavailable.', 'wp-control-mcp' ), 503 );
+		}
+		if ( $do_preflight ) {
+			$valid_preflight = WPCMCP_Elementor_Preflight::validate_options( $preflight_options );
+			if ( is_wp_error( $valid_preflight ) ) {
+				return $valid_preflight;
+			}
+		}
 		if ( ! class_exists( 'WPCMCP_Elementor_Document' ) || ! class_exists( 'WPCMCP_Elementor_Policy' ) || ! class_exists( 'WPCMCP_Elementor_Support' ) ) {
 			return self::error( 'wpcmcp_elementor_unavailable', __( 'Elementor authoring is unavailable.', 'wp-control-mcp' ), 503 );
 		}
@@ -96,7 +113,7 @@ final class WPCMCP_Elementor_Edit {
 
 		$plan  = null;
 		$first = true;
-		$read  = static function () use ( $post_id, $operations, $input, &$plan, &$first ) {
+		$read  = static function () use ( $post_id, $operations, $input, $preflight_options, $do_preflight, $require_preflight, &$plan, &$first ) {
 			$state = WPCMCP_Elementor_Document::state( $post_id );
 			if ( is_wp_error( $state ) || ! $first ) {
 				return $state;
@@ -128,6 +145,25 @@ final class WPCMCP_Elementor_Edit {
 			}
 			$planned['live']     = $live;
 			$planned['template'] = self::is_published_template( $state['post_type'], $state['status'] );
+			$planned['require_preflight'] = $require_preflight;
+			if ( $do_preflight ) {
+				$post = get_post( $post_id );
+				$preflight = WPCMCP_Elementor_Preflight::check_candidate( $post, $planned['elements'], $preflight_options, array_merge( $state, array( 'elements' => $planned['elements'] ) ) );
+				if ( is_wp_error( $preflight ) ) {
+					return $preflight;
+				}
+				$planned['preflight'] = $preflight;
+				if ( $require_preflight && 'pass' !== $preflight['status'] ) {
+					return WPCMCP_Elementor_Preflight::strict_error( $preflight );
+				}
+				$fresh_state = WPCMCP_Elementor_Document::state( $post_id );
+				if ( is_wp_error( $fresh_state ) ) {
+					return $fresh_state;
+				}
+				if ( WPCMCP_Guard::state_hash( $fresh_state ) !== WPCMCP_Guard::state_hash( $state ) ) {
+					return self::error( 'wpcmcp_edit_conflict', __( 'The Elementor page changed during preflight. Read its state again before writing.', 'wp-control-mcp' ), 409 );
+				}
+			}
 			$plan                = $planned;
 			return $state;
 		};
@@ -148,11 +184,21 @@ final class WPCMCP_Elementor_Edit {
 					return WPCMCP_Elementor_Support::save_exact( $post_id, $plan['elements'] );
 				},
 				// The tree must be exactly the planned one, everything else as before, and a live page must still render.
-				'verify'        => static function ( $after, $before ) use ( $post_id, &$plan ) {
+				'verify'        => static function ( $after, $before ) use ( $post_id, $preflight_options, $do_preflight, $require_preflight, &$plan ) {
 					$expected             = $before;
 					$expected['elements'] = $plan['elements'];
 					if ( $after['elements'] !== $plan['elements'] || ! WPCMCP_Elementor_Document::same( $after, $expected ) ) {
 						return false;
+					}
+					if ( $do_preflight ) {
+						$stored_preflight = WPCMCP_Elementor_Preflight::check_candidate( get_post( $post_id ), $after['elements'], $preflight_options, $after );
+						if ( is_wp_error( $stored_preflight ) ) {
+							return $stored_preflight;
+						}
+						$plan['preflight'] = $stored_preflight;
+						if ( $require_preflight && 'pass' !== $stored_preflight['status'] ) {
+							return WPCMCP_Elementor_Preflight::strict_error( $stored_preflight, true );
+						}
 					}
 					return $plan['live'] ? self::check_render( $post_id, $plan['elements'], $plan['new_ids'] ) : true;
 				},
@@ -345,6 +391,9 @@ final class WPCMCP_Elementor_Edit {
 				'changed_ids' => $answer['changed_ids'],
 				'warnings'    => $warnings,
 			);
+		}
+		if ( isset( $plan['preflight'] ) && is_array( $plan['preflight'] ) ) {
+			$answer['preflight'] = $plan['preflight'];
 		}
 		return $answer;
 	}
@@ -935,9 +984,14 @@ final class WPCMCP_Elementor_Edit {
 
 	/* Not translated: modules load before the text domain may be used. Operations are checked by hand, to report their number. */
 	private static function input_schema() {
+		$templates = class_exists( 'WPCMCP_Elementor_Preflight' ) ? WPCMCP_Elementor_Preflight::TEMPLATES : array( 'default', 'elementor_theme', 'elementor_header_footer', 'elementor_canvas' );
+		$sidebars  = class_exists( 'WPCMCP_Elementor_Preflight' ) ? WPCMCP_Elementor_Preflight::SIDEBARS : array( 'default', 'no-sidebar', 'left-sidebar', 'right-sidebar', 'both-sidebars', 'narrow-left-sidebar', 'narrow-right-sidebar' );
 		return WPCMCP_Guard::write_schema(
 			array(
 				'post_id'              => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'A page or template built with Elementor.' ),
+				'require_preflight'    => array( 'type' => 'boolean', 'description' => 'Render and inspect the planned candidate before apply, then verify the saved result; any failed or incomplete result blocks or restores the write.' ),
+				'expected_template'    => array( 'type' => 'string', 'enum' => $templates ),
+				'expected_sidebar'     => array( 'type' => 'string', 'enum' => $sidebars ),
 				'confirm_live'         => array( 'type' => 'boolean', 'description' => 'Also needed to apply to a published, private or scheduled document.' ),
 				'confirm_large_delete' => array( 'type' => 'boolean', 'description' => 'Also needed when the batch deletes more than half of the elements of a live document.' ),
 				'operations' => array(
@@ -1015,6 +1069,7 @@ final class WPCMCP_Elementor_Edit {
 			'required'             => array( 'counts', 'changed_ids', 'warnings' ),
 			'additionalProperties' => false,
 		);
+		$properties['preflight'] = class_exists( 'WPCMCP_Elementor_Preflight' ) ? WPCMCP_Elementor_Preflight::output_schema() : array( 'type' => 'object', 'additionalProperties' => true );
 		return array(
 			'type'                 => 'object',
 			'properties'           => $properties,

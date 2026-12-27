@@ -112,7 +112,7 @@ $clean_site = static function () use ( $option_names, $delete_backups ) {
 	global $wpdb;
 	$backups_removed = defined( 'WPCMCP_DELETE_BACKUPS_ON_UNINSTALL' ) && true === WPCMCP_DELETE_BACKUPS_ON_UNINSTALL && $delete_backups();
 
-	foreach ( array( 'wpcmcp_backup_continue', 'wpcmcp_backup_files_continue', 'wpcmcp_link_check_step', 'wpcmcp_oauth_server_cleanup', 'wpcmcp_media_upload_cleanup' ) as $hook ) {
+	foreach ( array( 'wpcmcp_backup_continue', 'wpcmcp_backup_files_continue', 'wpcmcp_link_check_step', 'wpcmcp_oauth_server_cleanup', 'wpcmcp_media_upload_cleanup', 'puc_cron_check_updates-wp-control-mcp' ) as $hook ) {
 		wp_unschedule_hook( $hook );
 	}
 
@@ -174,6 +174,11 @@ if ( function_exists( 'is_multisite' ) && is_multisite() ) {
 	}
 } else {
 	$clean_site();
+}
+
+// Cached state of the bundled update checker.
+if ( function_exists( 'delete_site_option' ) ) {
+	delete_site_option( 'external_updates-wp-control-mcp' );
 }
 
 if ( function_exists( 'delete_metadata' ) ) {

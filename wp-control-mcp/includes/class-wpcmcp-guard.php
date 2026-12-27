@@ -28,11 +28,16 @@ final class WPCMCP_Guard {
 		return hash( 'sha256', serialize( self::canonicalize( $state ) ) );
 	}
 
+	/* REST schemas also accept "true" and 1 as booleans, so a safety flag is on unless it is clearly false. */
+	public static function flag( $input, $key ) {
+		return isset( $input[ $key ] ) && ! in_array( $input[ $key ], array( false, 0, '0', 'false', 'FALSE', '' ), true );
+	}
+
 	public static function run_write( $spec ) {
 		$spec  = is_array( $spec ) ? $spec : array();
 		$input = isset( $spec['input'] ) && is_array( $spec['input'] ) ? $spec['input'] : array();
-		// REST schemas also accept "true" and 1 as booleans. Anything that is not clearly false must not write.
-		$dry   = isset( $input['dry_run'] ) && ! in_array( $input['dry_run'], array( false, 0, '0', 'false', 'FALSE', '' ), true );
+		// Anything that is not clearly false must not write.
+		$dry   = self::flag( $input, 'dry_run' );
 
 		if ( ! $dry && ( ! array_key_exists( 'confirm', $input ) || true !== $input['confirm'] ) ) {
 			return new WP_Error( 'wpcmcp_confirmation_required', __( 'Set confirm to true to apply this write.', 'wp-control-mcp' ), array( 'status' => 400 ) );
