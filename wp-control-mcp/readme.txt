@@ -27,15 +27,17 @@ Some abilities require optional providers such as Elementor, Redirection, WPML, 
 
 == Security ==
 
-Use a dedicated WordPress account over HTTPS. The service role does not receive `manage_options`, `wpcmcp_execute_code`, or `wpcmcp_manage_backups`. Higher-risk operations require capabilities granted separately by an administrator.
+Use a dedicated WordPress account over HTTPS. Clients sign in with an Application Password or with OAuth 2.1 in the browser. OAuth connections have the scopes read, write and danger, and are managed under Settings > OAuth Clients. The service role does not receive `manage_options`, `wpcmcp_execute_code`, or `wpcmcp_manage_backups`. Higher-risk operations require capabilities granted separately by an administrator.
 
-PHP, SQL and WP-CLI execution require four locks: a boolean `WPCMCP_ALLOW_CODE_EXECUTION` constant in `wp-config.php`; one named administrator with a directly granted execution capability and `manage_options`; a password-confirmed admin window; and per-call confirmation with the exact dry-run SHA-256. Write runners also require a verified database backup no older than 15 minutes. PHP execution is arbitrary code running with WordPress process privileges; it is not sandboxed. The gate's risky-call report is advisory.
+The code execution tools for PHP, SQL and WP-CLI require four locks: a boolean `WPCMCP_ALLOW_CODE_EXECUTION` constant in `wp-config.php`; one named administrator with a directly granted execution capability and `manage_options`; a password-confirmed admin window; and per-call confirmation with the exact dry-run SHA-256. Write runners also require a verified database backup no older than 15 minutes. PHP execution is arbitrary code running with WordPress process privileges; it is not sandboxed. The gate's risky-call report is advisory.
+
+These locks do not cover managed plugins. `plugin-update-managed-file` writes PHP into a managed plugin and `plugin-activate` runs it. Both need `wpcmcp_manage_extensions`, which the service role has. Deny that capability to the account when this is not wanted.
 
 Database restore cannot undo implicit-commit SQL, writes to MyISAM tables, external messages and payments, server-level changes, or edits after the backup. Rotate secrets that were sent outside the site.
 
 == Uninstall ==
 
-Uninstall removes this plugin's non-backup options, service role, audit entries, and private checkpoint records. It keeps backup files and backup metadata by default. Define `WPCMCP_DELETE_BACKUPS_ON_UNINSTALL` as boolean `true` in `wp-config.php` to remove plugin-managed backup files during uninstall.
+Uninstall removes this plugin's non-backup options, service role, planned tasks, audit entries, private checkpoint records, and all wpcmcp_ capabilities granted to users and roles. The service account, managed plugins and child themes stay. It keeps backup files and backup metadata by default. Define `WPCMCP_DELETE_BACKUPS_ON_UNINSTALL` as boolean `true` in `wp-config.php` to remove plugin-managed backup files during uninstall.
 
 == Changelog ==
 

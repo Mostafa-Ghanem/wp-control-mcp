@@ -9,7 +9,12 @@ Requires WordPress 6.9 or newer, PHP 7.4 or newer, and the official `mcp-adapter
 - `/wp-json/wp-control-mcp/mcp` is the frozen compatibility server for the original MCP connections. Its tool list stays fixed so existing clients keep their current names.
 - `/wp-json/wp-control-mcp/meta` provides discovery and execution for the newer ability catalog. Start with search, request schemas for the returned names, then execute schema-compliant calls. The catalog is filtered by the authenticated user's permissions.
 
-WordPress handles authentication and capability checks. Use a dedicated WordPress service account and HTTPS. Application Passwords work with WordPress authentication. Each ability applies its own permission checks in addition to the endpoint's authenticated `edit_pages` requirement.
+WordPress handles authentication and capability checks. Use a dedicated WordPress service account and HTTPS. A client signs in in one of two ways:
+
+- **Application Password** of the service account. It has no scope limit; only the capabilities of the account count.
+- **OAuth 2.1** in the browser, with PKCE and the scopes `read`, `write` and `danger`. Clients are registered, and connections revoked, under **Settings → OAuth Clients**. This needs pretty permalinks and HTTPS. See [oauth-server](docs/abilities/oauth-server.md) and [oauth-resource](docs/abilities/oauth-resource.md).
+
+Each ability applies its own permission checks in addition to the endpoint's authenticated `edit_pages` requirement.
 
 ## Capabilities
 
@@ -20,21 +25,36 @@ WordPress handles authentication and capability checks. Use a dedicated WordPres
 - Review audit entries and checkpoints, restore supported revisions and checkpoints, update media alt text, and use page lifecycle tools.
 - Run diagnostics for performance and security, manage the supported child themes and inactive managed plugins, and restrict anonymous user enumeration.
 - Create verified database and file backups, inspect backup jobs, prune old backups, and restore a complete database plus selected file parts.
-- Read Google Search Console, GA4, and Semrush reports. Optional external ability profiles can expose allowlisted abilities from core, Elementor, and WooCommerce.
+- Read Google Search Console, GA4, and Semrush reports. Optional profiles expose allowlisted abilities of WordPress core, Elementor and WooCommerce. Each is off until an administrator enables it under **Settings → External Ability Profiles**. See [external-bridge](docs/abilities/external-bridge.md), [woocommerce](docs/abilities/woocommerce.md) and [woocommerce-sensitive](docs/abilities/woocommerce-sensitive.md) (orders, refunds, customers and settings).
 
 The complete registered ability inventory is listed below and comes from `tests/manifest/*.txt`. Each ability name is shown once.
+
+The abilities of other plugins that a profile exposes are not in that list; they are in the documents of the profiles.
+
+## Constants for wp-config.php
+
+| Constant | Purpose |
+|---|---|
+| `WPCMCP_BACKUP_DIR` | Absolute backup folder outside the web root. Without it, a protected folder in uploads is used. |
+| `WPCMCP_ALLOW_CODE_EXECUTION` | Boolean `true` opens the first lock of code execution. |
+| `WPCMCP_CODE_LOG` | Absolute log file outside the web root. Code execution refuses to run without it. |
+| `WPCMCP_WPCLI_PATH` | Full path of the WP-CLI program for `code-run-wpcli`. |
+| `WPCMCP_GOOGLE_KEY_FILE` | Service account key file for Search Console and GA4, outside the web root. |
+| `WPCMCP_SEMRUSH_KEY` | Semrush API key. |
+| `WPCMCP_SEMRUSH_DAILY_UNITS` | Most Semrush units per day. Default 1000. |
+| `WPCMCP_DELETE_BACKUPS_ON_UNINSTALL` | Boolean `true` deletes the backups on uninstall. |
 
 ## Write and restore behavior
 
 Where an ability uses the shared write guard, it requires strict confirmation and a fresh state hash, checkpoints the prior state, verifies the result, and writes an audit record. Other abilities use their documented provider-specific confirmation fields. A dry run previews the current state when that ability supports one. Check the ability schema before calling it.
 
-Checkpoint restore covers only the state documented for that ability. It does not undo effects outside that state. The backup restore operation replaces the database and selected file parts with an older snapshot; later orders, form entries, comments, and edits can be lost. It refuses network installs and requires a fresh safety backup. Restore on staging first.
+Checkpoint restore covers only the state documented for that ability. It does not undo effects outside that state. The backup restore operation replaces the database and selected file parts with an older snapshot; later orders, form entries, comments, and edits can be lost. It refuses network installs, makes a fresh safety backup first, and disconnects all OAuth clients. Restore on staging first.
 
 The page trash and restore tools refuse when `EMPTY_TRASH_DAYS` is zero or unavailable. With Trash disabled, `wp_trash_post()` permanently deletes a page. Since WordPress 5.6, `wp_untrash_post()` restores a page to draft by default unless a site filter changes its status.
 
 ## Code execution
 
-PHP, SQL, and local WP-CLI execution are available only behind four locks:
+The `code-run-*` and `code-query-sql` tools, for PHP, SQL and local WP-CLI, work only behind four locks:
 
 1. `WPCMCP_ALLOW_CODE_EXECUTION` must be the boolean `true` constant in `wp-config.php`.
 2. Exactly one named administrator may hold the `wpcmcp_execute_code` capability directly on that account. The account must also have `manage_options`; on multisite it must be a super administrator. The MCP service role does not receive these capabilities.
@@ -43,21 +63,33 @@ PHP, SQL, and local WP-CLI execution are available only behind four locks:
 
 The gate also requires a verified database backup no older than 15 minutes before a write runner starts. It rechecks the locks and backup immediately before execution. The PHP tool runs arbitrary PHP with the privileges of the WordPress process; it is not a sandbox. Reported risky PHP calls are warnings and do not block execution.
 
+**The locks do not cover managed plugins.** `plugin-update-managed-file` writes any PHP that parses into the main file of an inactive `grenada-managed-*` plugin, and `plugin-activate` runs it. Both need only `wpcmcp_manage_extensions`, which the service role has, and `confirm: true`. Whoever controls the service account can therefore run PHP on the site. To prevent that, take the capability away from the account itself, because the role gets it back at every request: `wp eval 'get_user_by( "login", "SERVICE-USER" )->add_cap( "wpcmcp_manage_extensions", false );'`. An OAuth client needs the `danger` scope for these two tools.
+
+The gate writes the full code and up to 64 KB of its output to a private audit entry, `WPCMCP_CODE_LOG` and the PHP error log. Known secrets are masked.
+
 Execution is not a transaction. A backup restore cannot undo SQL changes that implicitly commit, writes to MyISAM tables, messages or webhooks sent to other services, payments or refunds, server settings, data on other sites, or changes made after the backup. Secrets sent elsewhere must be rotated separately.
 
 ## Uninstall and backups
 
-Uninstall removes this plugin's non-backup options, service role, audit entries, and private checkpoint records. Backup files and their job metadata are retained by default. To delete plugin-managed backups when uninstalling, define this constant as boolean `true` in `wp-config.php`:
+Uninstall removes this plugin's non-backup options, service role, planned tasks, audit entries, private checkpoint records, and every `wpcmcp_*` capability granted to a user or role. On a network it does so on every site. The service account itself, managed plugins and child themes, and the file `WPCMCP_CODE_LOG` stay; delete them by hand. Backup files and their job metadata are retained by default. To delete plugin-managed backups when uninstalling, define this constant as boolean `true` in `wp-config.php`:
 
 ```php
 define( 'WPCMCP_DELETE_BACKUPS_ON_UNINSTALL', true );
 ```
 
-When `WPCMCP_BACKUP_DIR` is configured, uninstall removes backup folders with the plugin's 32-character backup IDs and its known restore helper files, while leaving unrelated files in that directory alone. Without that setting, the plugin's named protected folder under uploads is removed only when the deletion constant is enabled.
+It removes the protected folder in uploads, and in `WPCMCP_BACKUP_DIR` only the backups that this site made, so another site can use the same folder. Nothing is deleted while a restore is unfinished; run its recovery command first. If something cannot be deleted, the list of backups stays.
 
 ## Local verification
 
 Run `bash tests/verify.sh` from the repository root. The acceptance suite uses in-memory WordPress stubs; it checks plugin logic and does not prove behavior on a real WordPress site. Backup restore and external integrations have not been validated on a live or staging site as part of this release.
+
+## Notes on the older abilities
+
+- **Pages:** creating makes a draft, updating never publishes, and publishing is a separate tool. A change to a published page also needs `confirm_live: true`.
+- **Managed plugins and child themes:** only `grenada-managed-*`, only the main plugin file, `style.css` and `theme.json`, and only while the plugin is inactive. Every write needs `expected_sha256`.
+- **SEO meta:** exactly one of Yoast SEO and Rank Math must be active. The service user needs `rank_math_onpage_general` and `rank_math_onpage_advanced`, or `wpseo_edit_advanced_metadata` for the Yoast canonical URL. An empty string removes the value.
+- **Redirects:** need `manage_options` and the Redirection plugin. A rule that could make a loop is refused, so anchor regular expressions with `^` and `$`. Sites with more than 5,000 redirects are refused.
+- **User enumeration:** off until enabled. It blocks anonymous requests to `/wp/v2/users` and the core users sitemap. It does not cover author archives (`/?author=N`), oEmbed author names, or the author sitemaps of Yoast SEO and Rank Math, and it stops when this plugin is deactivated.
 
 ## Ability inventory
 

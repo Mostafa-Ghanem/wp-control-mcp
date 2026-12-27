@@ -9,8 +9,13 @@ if ( ! function_exists( 'wp_upload_dir' ) ) {
 	function wp_upload_dir() { return array( 'basedir' => $GLOBALS['z01_uploads'] ); }
 }
 
+function get_users( $args = array() ) { return array(); }
+function wp_unschedule_hook( $hook ) { return 0; }
+function wp_roles() { return (object) array( 'roles' => array() ); }
+
 final class Z01_Backup_Test_DB {
 	public $options = 'wp_options';
+	public function get_blog_prefix() { return 'wp_'; }
 	public function esc_like( $value ) { return addcslashes( $value, '_%\\' ); }
 	public function prepare( $query, $value ) { return array( $query, $value ); }
 	public function get_col( $prepared ) {
