@@ -43,7 +43,7 @@ final class T_User {
 		if ( is_multisite() && is_super_admin( $this->ID ) ) { return true; }
 		if ( array_key_exists( $cap, $this->caps ) ) { return ! empty( $this->caps[ $cap ] ); }
 		foreach ( $this->roles as $role ) { $r = get_role( $role ); if ( $r && $r->has_cap( $cap ) ) { return true; } }
-		return false;
+		return $GLOBALS['t_other_code'];
 	}
 	public function add_cap( $cap, $grant = true ) {
 		$GLOBALS['t_writes'][] = array( 'add', $this->ID, $cap );
@@ -72,7 +72,7 @@ function wp_check_password( $password, $hash, $user_id = '' ) {
 	if ( $GLOBALS['t_during_check'] ) { $run = $GLOBALS['t_during_check']; $GLOBALS['t_during_check'] = null; $run(); }
 	return 'hash:' . $password === $hash;
 }
-function get_user_meta( $user, $key, $single = false ) { $v = isset( $GLOBALS['t_usermeta'][ $user ][ $key ] ) ? array_values( $GLOBALS['t_usermeta'][ $user ][ $key ] ) : array(); return $single ? ( $v ? $v[0] : '' ) : $v; }
+function get_user_meta( $user, $key, $single = false ) { if ( null !== $GLOBALS['t_stale'] ) { return $GLOBALS['t_stale']; } $v = isset( $GLOBALS['t_usermeta'][ $user ][ $key ] ) ? array_values( $GLOBALS['t_usermeta'][ $user ][ $key ] ) : array(); return $single ? ( $v ? $v[0] : '' ) : $v; }
 function add_user_meta( $user, $key, $value, $unique = false ) {
 	$GLOBALS['t_usermeta'][ $user ][ $key ][] = $value;
 	if ( $GLOBALS['t_after_add'] ) { $run = $GLOBALS['t_after_add']; $GLOBALS['t_after_add'] = null; $run( $user, $key ); }
@@ -121,6 +121,7 @@ function t_reset() {
 	$GLOBALS['t_mail'] = array(); $GLOBALS['t_mail_result'] = true; $GLOBALS['t_multisite'] = false; $GLOBALS['t_super'] = array();
 	$GLOBALS['t_cleaned'] = array(); $GLOBALS['t_cache_deleted'] = array(); $GLOBALS['t_write_fails'] = false;
 	$GLOBALS['t_during_check'] = null; $GLOBALS['t_after_add'] = null;
+	$GLOBALS['t_stale'] = null; $GLOBALS['t_other_code'] = false;
 }
 function t_render( array $get = array() ) { $_GET = $get; ob_start(); WPCMCP_Admin_Capabilities::render(); return ob_get_clean(); }
 function t_fields( $op, $cap, $user, array $more = array() ) {
@@ -156,6 +157,7 @@ check( 'no ability, no REST route, no nopriv handler', array() === $A::abilities
 /* The page. */
 $html = t_render();
 check( 'both capabilities are explained', false !== strpos( $html, T_BACKUP ) && false !== strpos( $html, T_AUDIT ) && false !== stripos( $html, 'password hashes' ) && false !== stripos( $html, 'personal data' ), $html );
+check( 'the page says that a backup can hold wp-config.php', false !== strpos( $html, 'wp-config.php' ) );
 check( 'execute code is only by WP-CLI', false !== strpos( $html, 'wpcmcp_execute_code' ) && false !== strpos( $html, 'only by WP-CLI, see the code gate' ) );
 check( 'execute code has no switch', false === strpos( $html, 'value="wpcmcp_execute_code"' ) );
 check( 'existing connections get it at once', false !== strpos( $html, 'Application Passwords' ) && false !== strpos( $html, 'OAuth' ) && false !== strpos( $html, 'at once' ) );
@@ -260,6 +262,12 @@ t_grant( T_AUDIT, 8, array( 'password' => 'no' ) );
 check( 'only the fifth was compared', 5 === $GLOBALS['t_checks'] );
 t_untouched( 'nested' );
 
+// With a shared object cache, a parallel request can put rows that it read earlier back into the cache.
+t_reset();
+$GLOBALS['t_after_add'] = static function () { $GLOBALS['t_stale'] = array(); };
+check( 'a count that does not hold the own try is not trusted', 'failed' === t_grant( T_AUDIT, 8 ) && 0 === $GLOBALS['t_checks'] );
+t_untouched( 'stale count' );
+
 /* Grant and take back: on the user only, one audit entry, two emails. */
 t_reset();
 $roles_before = serialize( $GLOBALS['wps_roles'] );
@@ -311,6 +319,17 @@ $GLOBALS['t_users'][8]['caps'][ T_AUDIT ] = true;
 $GLOBALS['wps']['fail_insert'] = 'wpcmcp_audit';
 check( 'a removal without audit stays and is reported', 'revoked_audit_failed' === t_revoke( T_AUDIT, 8 ) && ! t_has( 8, T_AUDIT ) );
 check( 'the removal is still emailed', 2 === count( $GLOBALS['t_mail'] ) );
+
+/* Every problem of one removal is shown, not only the first. */
+t_reset();
+$GLOBALS['t_users'][8]['caps'][ T_AUDIT ] = true;
+$GLOBALS['wps']['fail_insert'] = 'wpcmcp_audit';
+$GLOBALS['t_mail_result']      = false;
+$GLOBALS['t_other_code']       = true;
+$result = t_revoke( T_AUDIT, 8 );
+$html   = t_render( array( 'wpcmcp_result' => $result ) );
+check( 'a removal reports audit, other code and email together', ! t_has( 8, T_AUDIT ) && false !== strpos( $html, 'audit entry could not be stored' ) && false !== strpos( $html, 'other code on this site still gives it' ) && false !== strpos( $html, 'an email could not be sent' ), $result );
+check( 'an unknown code next to a known one is not echoed', false === strpos( t_render( array( 'wpcmcp_result' => 'revoked.<script>y' ) ), '<script>y' ) );
 
 /* The write does not take effect. */
 t_reset();
