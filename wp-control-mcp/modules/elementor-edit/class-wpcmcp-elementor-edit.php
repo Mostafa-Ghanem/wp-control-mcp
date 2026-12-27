@@ -1,10 +1,13 @@
 <?php
 /**
- * EL4: elementor-edit: change a draft with one batch of operations.
- * One hash, one checkpoint, one save. Task: docs/tasks/EL4.md, use: docs/abilities/elementor-edit.md.
+ * EL4 and EL5: elementor-edit: change a draft or a live page with one batch of operations.
+ * One hash, one checkpoint, one save. Tasks: docs/tasks/EL4.md and EL5.md, use: docs/abilities/elementor-edit.md.
  *
  * The batch is planned on a copy of the tree inside the first read of the guarded write, so that an invalid operation is
  * refused before any checkpoint and the plan is made from exactly the state whose hash is checked.
+ *
+ * A published, private or scheduled document is live: it needs more confirmations and the publish permission, takes fewer
+ * operations, and must still render after the save, or the guard puts the old tree back.
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -13,6 +16,8 @@ final class WPCMCP_Elementor_Edit {
 	const NAME           = 'elementor-edit';
 	const CAPABILITY     = 'edit_pages';
 	const MAX_OPERATIONS = 50;
+	const MAX_LIVE_OPS   = 20;
+	const LIVE_STATUSES  = array( 'publish', 'private', 'future' );
 	const MAX_REFS       = 60;
 	const MAX_REPORTED   = 200;
 	const MAX_WARNINGS   = 10;
@@ -42,8 +47,8 @@ final class WPCMCP_Elementor_Edit {
 		return array(
 			array(
 				'name'          => self::NAME,
-				'label'         => 'Edit Elementor Draft',
-				'description'   => 'Change one Elementor draft with 1 to 50 operations (add, update, move, duplicate, delete) in one save with one checkpoint. All or nothing. Call with dry_run first for state_hash, then confirm; the answer holds the next state_hash. Call elementor-widget-schema for widget names and settings. Published pages are refused.',
+				'label'         => 'Edit Elementor Page',
+				'description'   => 'Change one Elementor page or template with 1 to 50 operations (add, update, move, duplicate, delete) in one save with one checkpoint. All or nothing. Call with dry_run first for state_hash, then confirm; the answer holds the next state_hash. Call elementor-widget-schema for widget names and settings. Published, private and scheduled documents are live: at most 20 operations, confirm_live and the publish permission; a delete of more than half of the elements also needs confirm_large_delete; the page is rendered after the save and restored if that fails.',
 				'mode'          => 'write',
 				'capability'    => self::CAPABILITY,
 				'callback'      => array( __CLASS__, 'edit' ),
@@ -65,7 +70,15 @@ final class WPCMCP_Elementor_Edit {
 
 		$map[ 'grenada-wp-control/' . self::NAME ] = static function ( $input ) {
 			$id = is_array( $input ) && isset( $input['post_id'] ) && is_scalar( $input['post_id'] ) ? absint( $input['post_id'] ) : 0;
-			return $id ? array( 'posts' => array( $id ) ) : null;
+			if ( ! $id ) {
+				return null;
+			}
+			$targets = array( 'posts' => array( $id ) );
+			$post    = get_post( $id );
+			if ( $post && self::is_published_template( $post->post_type, $post->post_status ) ) {
+				$targets['areas'] = array( 'templates' );
+			}
+			return $targets;
 		};
 		return $map;
 	}
@@ -81,26 +94,42 @@ final class WPCMCP_Elementor_Edit {
 			return self::error( 'wpcmcp_elementor_operations_invalid', __( 'operations must be a list of 1 to 50 operations.', 'wp-control-mcp' ), 400 );
 		}
 
-		$plan   = null;
-		$first  = true;
-		$read   = static function () use ( $post_id, $operations, $input, &$plan, &$first ) {
+		$plan  = null;
+		$first = true;
+		$read  = static function () use ( $post_id, $operations, $input, &$plan, &$first ) {
 			$state = WPCMCP_Elementor_Document::state( $post_id );
 			if ( is_wp_error( $state ) || ! $first ) {
 				return $state;
 			}
-			$first   = false;
+			$first = false;
+			$dry   = self::is_dry_run( $input );
+			// The status is part of the hash, so a page published since the dry run is a conflict. A stale hash also explains
+			// most operation errors. The guard reports the conflict and writes nothing.
+			if ( ! $dry && isset( $input['expected_state_hash'] ) && WPCMCP_Guard::state_hash( $state ) !== $input['expected_state_hash'] ) {
+				return $state;
+			}
+			$live    = self::is_live( $state );
 			$allowed = self::check_target( $state );
+			if ( true === $allowed && $live ) {
+				$allowed = self::check_live( $state, $operations, $input, $dry );
+			}
 			if ( is_wp_error( $allowed ) ) {
 				return $allowed;
 			}
 			$planned = self::plan( $state['elements'], $operations );
-			if ( ! is_wp_error( $planned ) ) {
-				$plan = $planned;
-				return $state;
+			if ( is_wp_error( $planned ) ) {
+				return $planned;
 			}
-			// A stale hash explains most operation errors, so let the guard report the conflict. It writes nothing then.
-			$stale = empty( $input['dry_run'] ) && isset( $input['expected_state_hash'] ) && WPCMCP_Guard::state_hash( $state ) !== $input['expected_state_hash'];
-			return $stale ? $state : $planned;
+			if ( $live && ! $dry && $planned['large_delete_at'] && ! self::is_confirmed( $input, 'confirm_large_delete' ) ) {
+				return self::at(
+					self::error( 'wpcmcp_elementor_large_delete_confirmation_required', __( 'This batch deletes more than half of the elements of a live document. Set confirm_large_delete to true to allow it.', 'wp-control-mcp' ), 400 ),
+					$planned['large_delete_at']
+				);
+			}
+			$planned['live']     = $live;
+			$planned['template'] = self::is_published_template( $state['post_type'], $state['status'] );
+			$plan                = $planned;
+			return $state;
 		};
 
 		$result = WPCMCP_Guard::run_write(
@@ -118,11 +147,14 @@ final class WPCMCP_Elementor_Edit {
 					}
 					return WPCMCP_Elementor_Support::save_exact( $post_id, $plan['elements'] );
 				},
-				// The tree must be exactly the planned one, and everything else as before.
-				'verify'        => static function ( $after, $before ) use ( &$plan ) {
+				// The tree must be exactly the planned one, everything else as before, and a live page must still render.
+				'verify'        => static function ( $after, $before ) use ( $post_id, &$plan ) {
 					$expected             = $before;
 					$expected['elements'] = $plan['elements'];
-					return $after['elements'] === $plan['elements'] && WPCMCP_Elementor_Document::same( $after, $expected );
+					if ( $after['elements'] !== $plan['elements'] || ! WPCMCP_Elementor_Document::same( $after, $expected ) ) {
+						return false;
+					}
+					return $plan['live'] ? self::check_render( $post_id, $plan['elements'], $plan['new_ids'] ) : true;
 				},
 				'restore'       => static function ( $before ) use ( $post_id ) { return WPCMCP_Elementor_Document::restore( $post_id, $before ); },
 				'same'          => static function ( $now, $before ) { return WPCMCP_Elementor_Document::same( $now, $before ); },
@@ -134,13 +166,30 @@ final class WPCMCP_Elementor_Edit {
 		if ( null === $plan ) {
 			return self::error( 'wpcmcp_elementor_plan_missing', __( 'The batch was not planned.', 'wp-control-mcp' ), 500 );
 		}
-		return self::answer( $result, $plan );
+		return self::answer( $post_id, $result, $plan );
 	}
 
-	/** Only drafts, never the kit. */
+	/* Read exactly as WPCMCP_Guard::run_write() reads it. A difference would let a write skip the live checks. */
+	private static function is_dry_run( $input ) {
+		return isset( $input['dry_run'] ) && ! in_array( $input['dry_run'], array( false, 0, '0', 'false', 'FALSE', '' ), true );
+	}
+
+	private static function is_confirmed( $input, $key ) {
+		return isset( $input[ $key ] ) && true === $input[ $key ];
+	}
+
+	private static function is_live( $state ) {
+		return in_array( $state['status'], self::LIVE_STATUSES, true );
+	}
+
+	private static function is_published_template( $post_type, $status ) {
+		return 'elementor_library' === $post_type && 'publish' === $status;
+	}
+
+	/** Drafts and live documents, never the kit. */
 	private static function check_target( $state ) {
-		if ( 'draft' !== $state['status'] ) {
-			return self::error( 'wpcmcp_elementor_draft_only', __( 'Only drafts can be changed with this tool.', 'wp-control-mcp' ), 409 );
+		if ( 'draft' !== $state['status'] && ! self::is_live( $state ) ) {
+			return self::error( 'wpcmcp_elementor_status_refused', __( 'Only drafts and published, private or scheduled documents can be changed with this tool.', 'wp-control-mcp' ), 409 );
 		}
 		if ( 'elementor_library' === $state['post_type'] && ( (int) get_option( 'elementor_active_kit', 0 ) === $state['id'] || 'kit' === get_post_meta( $state['id'], '_elementor_template_type', true ) ) ) {
 			return self::error( 'wpcmcp_elementor_kit_refused', __( 'The Elementor kit cannot be changed with this tool.', 'wp-control-mcp' ), 403 );
@@ -148,7 +197,100 @@ final class WPCMCP_Elementor_Edit {
 		return true;
 	}
 
-	private static function answer( $result, $plan ) {
+	/** The rules that only a live document has. Nothing here writes. */
+	private static function check_live( $state, $operations, $input, $dry ) {
+		$type = get_post_type_object( $state['post_type'] );
+		$cap  = is_object( $type ) && isset( $type->cap->publish_posts ) ? (string) $type->cap->publish_posts : '';
+		if ( '' === $cap || ! current_user_can( $cap ) ) {
+			return self::error( 'wpcmcp_publish_forbidden', __( 'Changing a live document needs the publish permission of its post type.', 'wp-control-mcp' ), 403 );
+		}
+		if ( count( $operations ) > self::MAX_LIVE_OPS ) {
+			return self::error( 'wpcmcp_elementor_live_operations_limit', __( 'A live document takes at most 20 operations in one batch.', 'wp-control-mcp' ), 400 );
+		}
+		if ( ! $dry && ! self::is_confirmed( $input, 'confirm_live' ) ) {
+			return self::error( 'wpcmcp_elementor_live_confirmation_required', __( 'This document is live. Set confirm_live to true to change it.', 'wp-control-mcp' ), 400 );
+		}
+		// Without a renderer the save could not be checked, so nothing is saved.
+		if ( ! isset( \Elementor\Plugin::$instance->frontend ) || ! is_callable( array( \Elementor\Plugin::$instance->frontend, 'get_builder_content' ) ) ) {
+			return self::error( 'wpcmcp_elementor_render_unavailable', __( 'Elementor cannot render this document, so a live change cannot be checked.', 'wp-control-mcp' ), 503 );
+		}
+		return true;
+	}
+
+	/**
+	 * The page must render at least one element of the new tree, and every new element.
+	 *
+	 * @return true|WP_Error
+	 */
+	private static function check_render( $post_id, $elements, $new_ids ) {
+		$html  = self::render( $post_id );
+		$shown = static function ( $id ) use ( $html ) {
+			return 1 === preg_match( '/\sdata-id=(["\'])' . preg_quote( $id, '/' ) . '\1/', $html );
+		};
+		if ( ! array_filter( self::ids( $elements ), $shown ) ) {
+			return self::error( 'wpcmcp_elementor_render_failed', __( 'The changed document did not render.', 'wp-control-mcp' ), 500 );
+		}
+		foreach ( $new_ids as $id ) {
+			if ( ! $shown( $id ) ) {
+				return self::error( 'wpcmcp_elementor_render_missing', __( 'A new element did not render.', 'wp-control-mcp' ), 500 );
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Renders with the method that elementor-preview-check uses (PV1), here so that this module works without that one.
+	 * An empty string means that nothing rendered. The HTML is never returned to the client.
+	 */
+	private static function render( $post_id ) {
+		$documents = \Elementor\Plugin::$instance->documents;
+		$current   = is_callable( array( $documents, 'get_current' ) ) ? $documents->get_current() : null;
+		$had_post  = array_key_exists( 'post', $GLOBALS );
+		$previous  = $had_post ? $GLOBALS['post'] : null;
+		$post      = get_post( $post_id );
+		// Elementor renders nothing for a password-protected post without the visitor's cookie. The user may edit it.
+		$password = static function ( $required, $checked = null ) use ( $post_id ) {
+			return is_object( $checked ) && (int) $checked->ID === $post_id ? false : $required;
+		};
+		$level    = ob_get_level();
+		$html     = '';
+
+		add_filter( 'post_password_required', $password, PHP_INT_MAX, 2 );
+		ob_start();
+		try {
+			$GLOBALS['post'] = $post;
+			if ( function_exists( 'setup_postdata' ) ) {
+				setup_postdata( $post );
+			}
+			$html = \Elementor\Plugin::$instance->frontend->get_builder_content( $post_id, false );
+		} catch ( Throwable $error ) {
+			unset( $error ); // Its message can hold paths. A page that throws did not render.
+		} finally {
+			while ( ob_get_level() > $level ) {
+				ob_end_clean();
+			}
+			remove_filter( 'post_password_required', $password, PHP_INT_MAX );
+			if ( $had_post ) {
+				$GLOBALS['post'] = $previous;
+			} else {
+				unset( $GLOBALS['post'] );
+			}
+			if ( is_object( $previous ) && function_exists( 'setup_postdata' ) ) {
+				setup_postdata( $previous );
+			} elseif ( function_exists( 'wp_reset_postdata' ) ) {
+				wp_reset_postdata();
+			}
+			// A render that threw leaves its document as the current one.
+			for ( $i = 0; $i < 10 && is_callable( array( $documents, 'restore_document' ) ) && is_callable( array( $documents, 'get_current' ) ) && $documents->get_current() !== $current; $i++ ) {
+				$documents->restore_document();
+			}
+			// Rendering fills the element cache with what this user sees. Visitors get their own.
+			delete_post_meta( $post_id, '_elementor_element_cache' );
+		}
+		return is_string( $html ) ? $html : '';
+	}
+
+	private static function answer( $post_id, $result, $plan ) {
 		$applied = true === $result['applied'];
 		$changed = array_map( 'strval', array_keys( $applied ? $plan['changed'] : $plan['changed_existing'] ) );
 		$answer  = array(
@@ -165,9 +307,26 @@ final class WPCMCP_Elementor_Edit {
 			'changed_truncated' => count( $changed ) > self::MAX_REPORTED,
 			'before'            => self::view( $result['before'] ),
 			'after'             => self::view( $result['after'] ),
+			'live'              => $plan['live'],
 		);
+		if ( $plan['live'] ) {
+			$answer['url'] = (string) get_permalink( $post_id );
+		}
+		if ( $plan['template'] ) {
+			$answer['affects'] = 'template';
+		}
+		// Nothing is purged here. Without the site-context module no cache is known.
+		if ( $applied && $plan['live'] && class_exists( 'WPCMCP_Site_Context' ) && in_array( true, WPCMCP_Site_Context::cache_plugins(), true ) ) {
+			$answer['cache_purge_suggested'] = array( 'post_ids' => array( $post_id ) );
+		}
 		if ( ! $applied ) {
 			$warnings = array_slice( $plan['warnings'], 0, self::MAX_WARNINGS );
+			if ( $plan['live'] && $plan['large_delete_at'] ) {
+				array_unshift( $warnings, __( 'This batch deletes more than half of the elements. Applying it also needs confirm_large_delete: true.', 'wp-control-mcp' ) );
+			}
+			if ( $plan['live'] ) {
+				array_unshift( $warnings, __( 'This document is live. Applying the batch needs confirm_live: true.', 'wp-control-mcp' ) );
+			}
 			// New IDs are made again when the batch is applied, so only existing ones are listed here.
 			if ( $plan['counts']['added'] || $plan['counts']['duplicated'] ) {
 				array_unshift( $warnings, __( 'New elements get their IDs when the batch is applied.', 'wp-control-mcp' ) );
@@ -208,11 +367,14 @@ final class WPCMCP_Elementor_Edit {
 			'changed_existing' => array(),
 			'warnings'         => array(),
 			'counts'           => array( 'added' => 0, 'updated' => 0, 'moved' => 0, 'duplicated' => 0, 'deleted' => 0 ),
+			'removed'          => 0, // Deleted elements that were on the page before the batch.
 		);
-		foreach ( self::ids( $current ) as $id ) {
+		$original = self::ids( $current );
+		foreach ( $original as $id ) {
 			$ctx['used'][ $id ]     = true;
 			$ctx['existing'][ $id ] = true;
 		}
+		$large_delete_at = 0; // The number of the operation that took the deletes past half of the page.
 
 		foreach ( $operations as $number => $operation ) {
 			$index = $number + 1; // Operations are counted from 1.
@@ -224,13 +386,17 @@ final class WPCMCP_Elementor_Edit {
 			if ( is_wp_error( $done ) ) {
 				return self::at( $done, $index );
 			}
+			// All deletes of the batch count together, so that splitting one does not avoid the confirmation.
+			if ( ! $large_delete_at && $ctx['removed'] * 2 > count( $original ) ) {
+				$large_delete_at = $index;
+			}
 		}
 
 		$elements = WPCMCP_Elementor_Support::as_stored( $ctx['tree'] );
 		if ( is_wp_error( $elements ) ) {
 			return $elements;
 		}
-		$ctx['counts']['elements_before'] = count( self::ids( $current ) );
+		$ctx['counts']['elements_before'] = count( $original );
 		$ctx['counts']['elements_after']  = count( self::ids( $elements ) );
 
 		return array(
@@ -240,6 +406,8 @@ final class WPCMCP_Elementor_Edit {
 			'changed_existing' => $ctx['changed_existing'],
 			'warnings'         => $ctx['warnings'],
 			'counts'           => $ctx['counts'],
+			'new_ids'          => array_values( array_diff( self::ids( $elements ), $original ) ),
+			'large_delete_at'  => $large_delete_at,
 		);
 	}
 
@@ -463,6 +631,7 @@ final class WPCMCP_Elementor_Edit {
 		foreach ( $ids as $id ) {
 			self::changed( $ctx, $id );
 			++$ctx['counts']['deleted'];
+			$ctx['removed'] += isset( $ctx['existing'][ $id ] ) ? 1 : 0;
 		}
 		return true;
 	}
@@ -759,12 +928,14 @@ final class WPCMCP_Elementor_Edit {
 	private static function input_schema() {
 		return WPCMCP_Guard::write_schema(
 			array(
-				'post_id'    => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'A draft page or template built with Elementor.' ),
+				'post_id'              => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'A page or template built with Elementor.' ),
+				'confirm_live'         => array( 'type' => 'boolean', 'description' => 'Also needed to apply to a published, private or scheduled document.' ),
+				'confirm_large_delete' => array( 'type' => 'boolean', 'description' => 'Also needed when the batch deletes more than half of the elements of a live document.' ),
 				'operations' => array(
 					'type'        => 'array',
 					'minItems'    => 1,
 					'maxItems'    => self::MAX_OPERATIONS,
-					'description' => 'Applied in order, all or nothing. Errors count operations from 1. add: parent_id, position, element. update: element_id, settings and/or unset. move: element_id, parent_id, position. duplicate: element_id (copy goes right after). delete: element_id, expected_descendants.',
+					'description' => 'At most 20 on a live document. Applied in order, all or nothing. Errors count operations from 1. add: parent_id, position, element. update: element_id, settings and/or unset. move: element_id, parent_id, position. duplicate: element_id (copy goes right after). delete: element_id, expected_descendants.',
 					'items'       => array(
 						'type'                 => 'object',
 						'properties'           => array(
@@ -814,9 +985,18 @@ final class WPCMCP_Elementor_Edit {
 			'changed_truncated' => array( 'type' => 'boolean' ),
 			'before'            => $view,
 			'after'             => $view,
+			'live'              => array( 'type' => 'boolean' ),
 		);
-		$required            = array_keys( $properties );
-		$properties['plan']  = array(
+		$required                            = array_keys( $properties );
+		$properties['url']                   = array( 'type' => 'string' );
+		$properties['affects']               = array( 'type' => 'string', 'enum' => array( 'template' ) );
+		$properties['cache_purge_suggested'] = array(
+			'type'                 => 'object',
+			'properties'           => array( 'post_ids' => array( 'type' => 'array', 'items' => array( 'type' => 'integer' ) ) ),
+			'required'             => array( 'post_ids' ),
+			'additionalProperties' => false,
+		);
+		$properties['plan']                  = array(
 			'type'                 => 'object',
 			'properties'           => array(
 				'counts'      => array( 'type' => 'object', 'additionalProperties' => true ),
