@@ -91,9 +91,14 @@ namespace {
 	need( 'includes/class-wpcmcp-elementor-support.php' );
 	need( 'includes/class-wpcmcp-elementor-write-abilities.php' );
 	need( 'includes/class-wpcmcp-content-checkpoint.php' );
-	load_module( 'checkpoint-info' );
-	load_module( 'rollback' );
-	load_module( 'elementor-document' );
+	// The registry boots only once, so all three are loaded before that.
+	foreach ( array( 'checkpoint-info', 'rollback', 'elementor-document' ) as $slug ) {
+		need( "modules/$slug/module.php" );
+		$r = WPCMCP_Module_Registry::load_module( WPT_PLUGIN . "/modules/$slug" );
+		check( "module $slug loads", true === $r, $r );
+	}
+	WPCMCP_Module_Registry::boot();
+	WPCMCP_Module_Registry::register_abilities();
 	WPCMCP_Audit::register_post_type();
 
 	const ED1_HTML = "<script>var a = \"q\\\\n\";</script><iframe src=\"https://example.test/?a=1&b=2\"></iframe> مرحبا 'x' \\ 😀";
@@ -265,6 +270,9 @@ namespace {
 	$dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'dry_run' => true ) );
 	$r = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
 	check( 'through checkpoint-restore the status also stays published', 'publish' === get_post( 5 )->post_status, $r );
+	// same() compares the status, so this restore is refused as a whole and reported, not half done.
+	check( 'and the restore says that it was rolled back', 'wpcmcp_write_failed' === code( $r ) && true === err( $r, 'rolled_back' ), $r );
+	check( 'the failed restore returns no settings', false === strpos( serialize( is_wp_error( $r ) ? $r->get_error_data() : $r ), 'SECRET' ) );
 
 	// Policy: widgets.
 	$allowed = array( 'container', 'heading', 'text-editor', 'image', 'button', 'icon', 'icon-box', 'image-box', 'icon-list', 'divider', 'spacer', 'counter', 'progress', 'testimonial', 'tabs', 'accordion', 'toggle', 'alert', 'social-icons', 'image-gallery', 'image-carousel', 'star-rating', 'video' );
