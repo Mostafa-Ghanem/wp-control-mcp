@@ -232,6 +232,15 @@ namespace {
 	t2_refused( 'unknown unset key', array( t2_up( 'col0001', array(), array( 'custom_css' ) ) ), T2_BLOCKED );
 	t2_refused( 'section add', array( array( 'op' => 'add', 'parent_id' => 'document', 'position' => 0, 'element' => array( 'type' => 'section' ) ) ), 'wpcmcp_elementor_parent_invalid' );
 
+	// A patch that sets only one part of a stored media value is checked against the merged value.
+	t2_setup();
+	wps_post( 20, array( 'post_type' => 'attachment' ) );
+	$r = t2_apply( array( t2_up( 'sec0001', array( 'background_image' => array( 'id' => 20, 'url' => 'https://example.test/a.jpg' ) ) ) ) );
+	$r = t2_apply( array( t2_up( 'sec0001', array( 'background_image' => array( 'id' => 20 ) ) ) ) );
+	check( 'the ID of a stored background image can be set alone', ! is_wp_error( $r ), $r );
+	$r = t2_apply( array( t2_up( 'sec0001', array( 'background_image' => array( 'id' => 5 ) ) ) ) );
+	check( 'but not to a post that is no attachment', 'wpcmcp_elementor_setting_blocked' === code( $r ), $r );
+
 	// check_tree() itself accepts only settings changes of a legacy element.
 	t2_setup();
 	$old = t2_tree();
