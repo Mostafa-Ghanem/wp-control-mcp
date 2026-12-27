@@ -23,7 +23,8 @@ Writes use the usual flow: `dry_run=true`, then `confirm=true` with `expected_st
 - `source` and `destination` are exact site paths (a same-origin URL is also accepted as destination). No query, fragment or dot segments. At most 180 bytes.
 - Codes 301 and 302; status `active` or `inactive`. Delete moves to Rank Math's trash.
 - Refused: paths starting with `wp-`, `xmlrpc.php`, `index.php`, `.well-known`, `oauth`, anything containing `mcp`, the front page as source, duplicates, loops, a matching pattern redirection, records with several or pattern sources, more than 1000 redirections.
-- Refused while the Redirection plugin is active and has a pattern rule or the same source, or cannot be read.
+- Refused while the Redirection plugin is active and has a pattern rule, already redirects the source or the destination, or cannot be read.
+- Percent-encoded sources are stored decoded, the form Rank Math compares. A path that Rank Math cannot store exactly (with `<`, `>` or outer spaces) is refused.
 - Restore keeps the record ID. It is refused when someone else changed the record since, and fails with `wpcmcp_rank_math_redirect_expired` once Rank Math has emptied the trash. Hit counts and timestamps are ignored. A checkpoint made by `checkpoint-restore` itself (to undo a restore) holds no intent, so restoring it overwrites the current record: check the `dry_run` first.
 
 ## 404 log

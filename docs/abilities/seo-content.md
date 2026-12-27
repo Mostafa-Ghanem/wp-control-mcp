@@ -30,7 +30,7 @@ Both need `edit_posts`. Both are reached through the meta endpoint, as every new
 Every write goes through `WPCMCP_Guard::run_write()`. The order is: `confirm`, `expected_state_hash`, read, compare the hash, checkpoint, write the changed fields, read, verify the stored values, audit.
 
 - If verification fails, the touched fields go back to their earlier values. A key that did not exist is deleted again. The audit entry is `rolled_back` when the restored state matches the earlier one, and `failed` otherwise. The call returns `wpcmcp_write_failed` with `cause: wpcmcp_seo_verification_failed`.
-- Checkpoints use resource type `content_seo` and the item's ID. No restorer is registered with `wpcmcp_checkpoint_restorers` yet, so `checkpoint-restore` (V02) cannot undo these writes until one is added.
+- Checkpoints use resource type `content_seo` and the item's ID. `checkpoint-restore` (V02) can undo these writes, with the same access, lock and field capability checks.
 
 ## Errors
 
