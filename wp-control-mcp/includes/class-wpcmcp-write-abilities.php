@@ -22,6 +22,13 @@ final class WPCMCP_Write_Abilities {
 	public static function update_page( $input = array() ) {
 		$input=is_array($input)?$input:array();$page=WPCMCP_Page_Support::load_editable_page($input);if(is_wp_error($page)){return $page;}
 		$conflict=WPCMCP_Page_Support::check_modified_conflict($page,$input);if(is_wp_error($conflict)){return $conflict;}
+		if ( array_key_exists( 'content', $input ) && metadata_exists( 'post', $page->ID, '_elementor_data' ) ) {
+			return new WP_Error( 'wpcmcp_use_elementor_tools', __( 'Use Elementor tools to change content built with Elementor.', 'wp-control-mcp' ), array( 'status' => 409 ) );
+		}
+		$lock = WPCMCP_Page_Support::lock_conflict( $page->ID );
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
 		if('publish'===$page->post_status){
 			if(empty($input['confirm_live'])){return new WP_Error('wpcmcp_live_confirmation_required',__('Updating a published page requires confirm_live=true.','wp-control-mcp'),array('status'=>400));}
 			if(empty($input['expected_modified_gmt'])){return new WP_Error('wpcmcp_live_version_required',__('Updating a published page requires expected_modified_gmt from a fresh read.','wp-control-mcp'),array('status'=>400));}
@@ -46,6 +53,10 @@ final class WPCMCP_Write_Abilities {
 		if(empty($input['expected_modified_gmt'])){return new WP_Error('wpcmcp_publish_version_required',__('Publishing requires expected_modified_gmt from a fresh page read.','wp-control-mcp'),array('status'=>400));}
 		if(!current_user_can('publish_pages')){return new WP_Error('wpcmcp_publish_forbidden',__('The authenticated service user cannot publish pages.','wp-control-mcp'),array('status'=>403));}
 		$page=WPCMCP_Page_Support::load_editable_page($input);if(is_wp_error($page)){return $page;}$conflict=WPCMCP_Page_Support::check_modified_conflict($page,$input);if(is_wp_error($conflict)){return $conflict;}
+		$lock = WPCMCP_Page_Support::lock_conflict( $page->ID );
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
 		if('publish'===$page->post_status){$request_id=WPCMCP_Audit::log('wordpress-publish-page','publish','page',$page->ID,WPCMCP_Page_Support::audit_state($page),WPCMCP_Page_Support::audit_state($page),'success');return array('page'=>WPCMCP_Page_Support::page_details($page),'audit_request_id'=>$request_id);}
 		if(!in_array($page->post_status,array('draft','pending','private'),true)){return new WP_Error('wpcmcp_invalid_publish_state',__('This page status cannot be published by this ability.','wp-control-mcp'),array('status'=>409));}
 		$before=WPCMCP_Page_Support::audit_state($page);$result=wp_update_post(array('ID'=>$page->ID,'post_status'=>'publish'),true);
