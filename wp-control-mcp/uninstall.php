@@ -8,7 +8,7 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 /* Deletes a file or folder. Never follows a link. */
 $remove_tree = static function ( $path ) use ( &$remove_tree ) {
 	if ( is_link( $path ) || is_file( $path ) ) {
-		return @unlink( $path );
+		return wp_delete_file( $path );
 	}
 	if ( ! is_dir( $path ) ) {
 		return true;
