@@ -180,9 +180,9 @@ $local_both_caches = array_column( WPCMCP_Admin_Setup::local_checks(), 'status',
 check( 'both cache plugins active is warning', 'warning' === $local_both_caches['cache_plugins'], $local_both_caches );
 
 /* 11. Module errors are shown and escaped. */
-WPCMCP_Module_Registry::load_module( WPT_PLUGIN . '/modules/<script>alert(1)</script>' );
+WPCMCP_Module_Registry::load_module( WPT_PLUGIN . '/modules/<script>alert(1)' );
 $html_err = ad1_render();
-check( 'module errors are shown and escaped', false === stripos( $html_err, '<script>' ) && false !== strpos( $html_err, '&lt;script&gt;alert(1)&lt;/script&gt;' ), $html_err );
+check( 'module errors are shown and escaped', false === stripos( $html_err, '<script>' ) && false !== strpos( $html_err, '&lt;script&gt;alert(1)' ), $html_err );
 
 /* 12. Site Health integration via site_status_tests (one direct test, local checks only). */
 $GLOBALS['ad1_http_calls'] = array();
@@ -191,7 +191,7 @@ check( 'registers one direct site_status_tests entry', 1 === count( $site_tests[
 $sh_result = call_user_func( $site_tests['direct']['wpcmcp_setup_health']['test'] );
 check( 'site health test returns valid structure', is_array( $sh_result ) && isset( $sh_result['label'], $sh_result['status'], $sh_result['badge'], $sh_result['description'], $sh_result['test'] ) && in_array( $sh_result['status'], array( 'good', 'recommended', 'critical' ), true ), $sh_result );
 check( 'site health test runs local checks only (no HTTP)', array() === $GLOBALS['ad1_http_calls'], $GLOBALS['ad1_http_calls'] );
-check( 'site health escapes module errors', false === stripos( $sh_result['description'], '<script>' ) && false !== strpos( $sh_result['description'], '&lt;script&gt;' ), $sh_result['description'] );
+check( 'site health escapes module errors', false === stripos( $sh_result['description'], '<script>' ) && false !== strpos( $sh_result['description'], '&lt;script&gt;alert(1)' ), $sh_result['description'] );
 
 /* 13. Load optional modules (site-context, guardrails, audit-viewer, code-gate, oauth-server, external-bridge) and verify links + corrupt guardrails + code gate open. */
 load_module( 'site-context' );
