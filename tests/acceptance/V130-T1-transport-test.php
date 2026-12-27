@@ -8,14 +8,11 @@ namespace {
 
 	function __return_true() { return true; }
 	need( 'includes/class-wpcmcp-module-registry.php' );
-	need( 'modules/site-settings/module.php' );
-	need( 'modules/astra-settings/module.php' );
-	foreach ( array( 'site-settings', 'astra-settings' ) as $slug ) {
-		$r = WPCMCP_Module_Registry::load_module( WPT_PLUGIN . "/modules/$slug" );
-		check( "module $slug loads", true === $r, $r );
-	}
-	WPCMCP_Module_Registry::register_abilities();
 	require WPT_PLUGIN . '/wp-control-mcp.php';
+	do_action( 'init' );
+	do_action( 'wp_abilities_api_categories_init' );
+	do_action( 'wp_abilities_api_init' );
+	check( 'both T1 modules load through the registry', isset( WPCMCP_Module_Registry::definitions()[ WPT_PREFIX . 'site-settings-get' ], WPCMCP_Module_Registry::definitions()[ WPT_PREFIX . 'astra-settings-get' ] ) );
 	$adapter = new class() { public $args = array(); public function create_server( ...$args ) { $this->args = $args; } };
 	WPCMCP_Plugin::instance()->register_mcp_server( $adapter );
 	$tools = $adapter->args[9];
