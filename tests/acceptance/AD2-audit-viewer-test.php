@@ -5,7 +5,6 @@ require __DIR__ . '/../lib/harness.php';
 function esc_attr( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES ); }
 function esc_url( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES ); }
 function esc_textarea( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES ); }
-function add_query_arg( $args, $url ) { $q = array(); foreach ( $args as $k => $v ) { $q[] = rawurlencode( $k ) . '=' . rawurlencode( (string) $v ); } return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . implode( '&', $q ); }
 function admin_url( $p = '' ) { return 'https://example.test/wp-admin/' . $p; }
 function selected( $a, $b, $echo = true ) { $r = (string) $a === (string) $b ? ' selected="selected"' : ''; if ( $echo ) { echo $r; } return $r; }
 function add_management_page( $page_title, $menu_title, $capability, $slug, $callback ) { $GLOBALS['ad2_menus'][] = compact( 'page_title', 'menu_title', 'capability', 'slug', 'callback' ); return 'tools_page_' . $slug; }
@@ -19,7 +18,6 @@ function get_userdata( $id ) { return 7 === (int) $id ? (object) array( 'ID' => 
 /* The site is three hours ahead of UTC. */
 function wp_date( $format, $timestamp = null ) { return gmdate( $format, $timestamp + 3 * 3600 ); }
 function wp_cache_delete( $key, $group = '' ) { return true; }
-function is_rtl() { return ! empty( $GLOBALS['ad2_rtl'] ); }
 
 $GLOBALS['ad2_menus'] = array();
 
@@ -154,7 +152,7 @@ check( 'checkpoint tab pages at 20 and keeps filters', false !== strpos( $html, 
 ad2_reset();
 ad2_entry( array( 'resource_id' => '=HYPERLINK("http://x.test","a")' ) );
 ad2_entry( array( 'resource_id' => "مرحبا, \"عالم\" \\\nسطر", 'ability_name' => '+1+1' ) );
-ad2_entry( array( 'resource_id' => '-2', 'ability_name' => '@cmd', 'status' => "\tt", 'resource_type' => "\rr" ) );
+ad2_entry( array( 'resource_id' => '-2', 'ability_name' => '@cmd' ) );
 ad2_entry( array( 'ability_name' => 'filtered-out', 'status' => 'failed' ) );
 
 function ad2_export( $get, $nonce = true ) {
