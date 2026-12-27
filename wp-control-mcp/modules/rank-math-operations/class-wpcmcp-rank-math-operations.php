@@ -120,11 +120,7 @@ final class WPCMCP_Rank_Math_Operations {
 	}
 
 	private static function available( $slug ) {
-		if ( ! function_exists( 'rank_math' ) ) {
-			return false;
-		}
-		$rank_math = rank_math();
-		return isset( $rank_math->manager->modules[ $slug ] );
+		return WPCMCP_Rank_Math_Onpage::module_available( $slug );
 	}
 
 	private static function is_active( $slug ) {

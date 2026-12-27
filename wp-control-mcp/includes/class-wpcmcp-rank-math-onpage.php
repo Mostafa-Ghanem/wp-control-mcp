@@ -213,6 +213,55 @@ final class WPCMCP_Rank_Math_Onpage {
 		return substr( $key, strlen( 'rank_math_' ) );
 	}
 
+	/**
+	 * Rank Math normally populates this registry on after_setup_theme. Some REST
+	 * requests reach an ability with an empty manager, so initialize the native
+	 * registry on demand before treating a module as unavailable.
+	 */
+	public static function module_available( $slug ) {
+		if ( ! is_string( $slug ) || '' === $slug || ! function_exists( 'rank_math' ) ) {
+			return false;
+		}
+
+		try {
+			$rank_math = rank_math();
+		} catch ( Throwable $error ) {
+			return false;
+		}
+
+		if ( ! is_object( $rank_math ) || ! isset( $rank_math->manager ) || ! is_object( $rank_math->manager ) ) {
+			return false;
+		}
+
+		$manager = $rank_math->manager;
+		$modules = isset( $manager->modules ) && is_array( $manager->modules ) ? $manager->modules : array();
+		if ( ! isset( $modules[ $slug ] ) && is_callable( array( $manager, 'setup_modules' ) ) ) {
+			try {
+				$manager->setup_modules();
+			} catch ( Throwable $error ) {
+				return false;
+			}
+			$modules = isset( $manager->modules ) && is_array( $manager->modules ) ? $manager->modules : array();
+		}
+
+		if ( ! isset( $modules[ $slug ] ) ) {
+			return false;
+		}
+
+		$module = $modules[ $slug ];
+		if ( is_object( $module ) && is_callable( array( $module, 'is_disabled' ) ) ) {
+			try {
+				if ( call_user_func( array( $module, 'is_disabled' ) ) ) {
+					return false;
+				}
+			} catch ( Throwable $error ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	public static function module_active( $slug ) {
 		return in_array( $slug, (array) get_option( 'rank_math_modules', array() ), true );
 	}
