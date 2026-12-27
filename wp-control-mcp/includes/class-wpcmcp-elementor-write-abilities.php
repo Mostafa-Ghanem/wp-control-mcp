@@ -41,10 +41,15 @@ final class WPCMCP_Elementor_Write_Abilities {
 		if ( is_wp_error( $raw ) ) { return $raw; }
 		$current_settings = self::find_widget_settings( $raw, $widget_id );
 		if ( is_wp_error( $current_settings ) ) { return $current_settings; }
+		$widget_type = self::find_widget_type( $raw, $widget_id );
 		foreach ( array_keys( $patch ) as $patch_key ) {
 			if ( ! array_key_exists( $patch_key, $current_settings ) ) {
 				return new WP_Error( 'wpcmcp_elementor_setting_not_present', sprintf( __( 'The setting key "%s" is not present on this widget; the safe-write slice only patches existing top-level settings.', 'wp-control-mcp' ), sanitize_text_field( (string) $patch_key ) ), array( 'status' => 400 ) );
 			}
+		}
+		if ( 'form' === $widget_type ) {
+			$recipient_confirmation = self::confirm_form_recipient_changes( $current_settings, self::merge_patch( $current_settings, $patch ), $input );
+			if ( is_wp_error( $recipient_confirmation ) ) { return $recipient_confirmation; }
 		}
 		$plan = self::build_widget_patch( $raw, $widget_id, $patch );
 		if ( is_wp_error( $plan ) ) { return $plan; }
@@ -253,6 +258,74 @@ final class WPCMCP_Elementor_Write_Abilities {
 		return new WP_Error( 'wpcmcp_elementor_widget_not_found', __( 'The requested Elementor widget ID was not found after save.', 'wp-control-mcp' ), array( 'status' => 404 ) );
 	}
 
+	private static function find_widget_type( $nodes, $widget_id ) {
+		foreach ( $nodes as $node ) {
+			if ( ! is_array( $node ) ) { continue; }
+			if ( isset( $node['id'] ) && (string) $node['id'] === $widget_id ) {
+				return isset( $node['widgetType'] ) ? sanitize_key( (string) $node['widgetType'] ) : '';
+			}
+			if ( isset( $node['elements'] ) && is_array( $node['elements'] ) ) {
+				$found = self::find_widget_type( $node['elements'], $widget_id );
+				if ( '' !== $found ) { return $found; }
+			}
+		}
+		return '';
+	}
+
+	private static function confirm_form_recipient_changes( $before, $after, $input ) {
+		$old = self::form_recipient_fields( $before );
+		$new = self::form_recipient_fields( $after );
+		$targets = array();
+		foreach ( array_unique( array_merge( array_keys( $old ), array_keys( $new ) ) ) as $path ) {
+			$from = array_key_exists( $path, $old ) ? $old[ $path ] : '';
+			$to   = array_key_exists( $path, $new ) ? $new[ $path ] : '';
+			if ( $from !== $to ) { $targets[] = $to; }
+		}
+		$targets = array_values( array_unique( $targets ) );
+		if ( ! $targets ) { return true; }
+		if ( 1 !== count( $targets ) || ! array_key_exists( 'confirm_recipient', $input ) || ! is_string( $input['confirm_recipient'] ) ) {
+			return new WP_Error( 'wpcmcp_recipient_confirmation_required', __( 'A changed Elementor form delivery route requires confirm_recipient with its exact new destination. Confirm one distinct destination per call.', 'wp-control-mcp' ), array( 'status' => 400 ) );
+		}
+		if ( $input['confirm_recipient'] !== $targets[0] ) {
+			return new WP_Error( 'wpcmcp_recipient_confirmation_mismatch', __( 'confirm_recipient must exactly match the new Elementor form delivery destination.', 'wp-control-mcp' ), array( 'status' => 400 ) );
+		}
+		return true;
+	}
+
+	private static function form_recipient_fields( $settings, $path = '' ) {
+		$fields = array();
+		foreach ( is_array( $settings ) ? $settings : array() as $key => $value ) {
+			if ( ! is_string( $key ) ) { continue; }
+			$key_path = '' === $path ? $key : $path . '.' . $key;
+			if ( self::is_form_delivery_key( $key ) ) {
+				$fields[ $key_path ] = self::recipient_value( $value );
+			} elseif ( is_array( $value ) || is_object( $value ) ) {
+				$fields += self::form_recipient_fields( (array) $value, $key_path );
+			}
+		}
+		return $fields;
+	}
+
+	private static function is_form_delivery_key( $key ) {
+		$key = strtolower( str_replace( '-', '_', preg_replace( '/([a-z0-9])([A-Z])/', '$1_$2', (string) $key ) ) );
+		return 1 === preg_match( '/(?:\A|_)(?:to|cc|bcc|reply_to|recipient|recipients|webhook|webhooks)(?:_[a-z0-9]+)*\z/', $key );
+	}
+
+	private static function recipient_value( $value ) {
+		if ( is_object( $value ) ) { $value = get_object_vars( $value ); }
+		if ( is_array( $value ) ) {
+			$values = array();
+			array_walk_recursive(
+				$value,
+				static function ( $item ) use ( &$values ) {
+					if ( is_string( $item ) ) { $values[] = $item; }
+				}
+			);
+			return implode( ', ', $values );
+		}
+		return is_scalar( $value ) ? (string) $value : '';
+	}
+
 	private static function patch_matches( $settings, $patch ) {
 		foreach ( $patch as $key => $value ) {
 			if ( ! array_key_exists( $key, $settings ) ) { return false; }
@@ -331,8 +404,7 @@ final class WPCMCP_Elementor_Write_Abilities {
 		$data = is_array( $data ) ? $data : array( 'status' => 500 );
 		$data['checkpoint_id']    = (int) $checkpoint_id;
 		$data['rollback_success'] = ! is_wp_error( $rollback );
-		$error->add_data( $data );
-		return $error;
+		return new WP_Error( $error->get_error_code(), $error->get_error_message(), $data );
 	}
 
 	public static function update_widget_input_schema() {
@@ -344,6 +416,7 @@ final class WPCMCP_Elementor_Write_Abilities {
 				'settings_patch'        => array( 'type' => 'object', 'minProperties' => 1, 'additionalProperties' => true ),
 				'expected_modified_gmt' => array( 'type' => 'string', 'minLength' => 1 ),
 				'confirm_live'          => array( 'type' => 'boolean', 'default' => false ),
+				'confirm_recipient'     => array( 'type' => 'string', 'description' => 'For an Elementor Pro form delivery change, the exact new destination from the patch. One distinct destination can be confirmed per call.' ),
 				'dry_run'               => array( 'type' => 'boolean', 'default' => false ),
 			),
 			'required' => array( 'page_id', 'widget_id', 'settings_patch', 'expected_modified_gmt' ),

@@ -19,6 +19,7 @@ Each ability applies its own permission checks in addition to the endpoint's aut
 ## Capabilities
 
 - Read and manage pages, posts, custom post types, taxonomies, terms, revisions, and supported Elementor content.
+- Duplicate editable pages and eligible posts into drafts, list media attachments, and read one Elementor widget without returning a full page tree.
 - Inspect menus and header sources, manage supported redirects, scan links, and read or update supported SEO metadata.
 - Read WPML translation groups and create or link translation drafts.
 - Read supported form definitions and entries, and create or update Contact Form 7 forms.
@@ -134,6 +135,9 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 - `grenada-wp-control/content-trash`
 - `grenada-wp-control/content-update`
 
+### [elementor-widget-read](docs/abilities/elementor-widget-read.md)
+- `grenada-wp-control/elementor-get-widget`
+
 ### [forms-read](docs/abilities/forms-read.md)
 - `grenada-wp-control/form-entry-get`
 - `grenada-wp-control/form-entry-list`
@@ -153,7 +157,7 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 ### [header-read](docs/abilities/header-read.md)
 - `grenada-wp-control/header-get`
 
-### Legacy compatibility server
+### Legacy compatibility server ([Elementor widget updates](docs/abilities/elementor-widget-update.md))
 - `grenada-wp-control/debug-get-wp-debug-status`
 - `grenada-wp-control/elementor-clear-cache`
 - `grenada-wp-control/elementor-get-page-structure`
@@ -215,10 +219,16 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 - `grenada-wp-control/menu-reorder`
 - `grenada-wp-control/menu-location-assign`
 
+### [media-read](docs/abilities/media-read.md)
+- `grenada-wp-control/media-list`
+
 ### [meta-tools](docs/abilities/meta-tools.md)
 - `grenada-wp-control/tools-execute`
 - `grenada-wp-control/tools-get-schemas`
 - `grenada-wp-control/tools-search`
+
+### [page-duplicate](docs/abilities/page-duplicate.md)
+- `grenada-wp-control/page-duplicate`
 
 ### [redirect-manage](docs/abilities/redirect-manage.md)
 - `grenada-wp-control/redirect-update`

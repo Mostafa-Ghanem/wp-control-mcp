@@ -6,12 +6,19 @@ final class WPCMCP_Elementor_Support {
 	private static $sensitive_key_pattern = '/(^|[_-])(password|passwd|secret|token|api[_-]?key|authorization|access[_-]?key|private[_-]?key|client[_-]?secret)([_-]|$)/i';
 
 	public static function load_elementor_page( $input ) {
-		$page = WPCMCP_Page_Support::load_editable_page( $input );
-		if ( is_wp_error( $page ) ) { return $page; }
-		$document = self::get_document( $page->ID );
+		$input   = is_array( $input ) ? $input : array();
+		$page_id = isset( $input['page_id'] ) ? absint( $input['page_id'] ) : 0;
+		$page    = $page_id ? get_post( $page_id ) : null;
+		if ( ! $page || ! in_array( (string) $page->post_type, array( 'page', 'elementor_library' ), true ) ) {
+			return new WP_Error( 'wpcmcp_page_not_found', __( 'Page or Elementor template not found.', 'wp-control-mcp' ), array( 'status' => 404 ) );
+		}
+		if ( ! current_user_can( 'edit_post', $page_id ) ) {
+			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot access this Elementor document.', 'wp-control-mcp' ), array( 'status' => 403 ) );
+		}
+		$document = self::get_document( $page_id );
 		if ( is_wp_error( $document ) ) { return $document; }
 		if ( method_exists( $document, 'is_built_with_elementor' ) && ! $document->is_built_with_elementor() ) {
-			return new WP_Error( 'wpcmcp_not_elementor_page', __( 'This page is not built with Elementor.', 'wp-control-mcp' ), array( 'status' => 404 ) );
+			return new WP_Error( 'wpcmcp_not_elementor_page', __( 'This page or template is not built with Elementor.', 'wp-control-mcp' ), array( 'status' => 404 ) );
 		}
 		return $page;
 	}
