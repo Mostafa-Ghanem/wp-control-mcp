@@ -27,6 +27,7 @@ namespace Elementor\Core\Settings {
 	/** Like the page settings manager of 4.4.4: it keeps one model per post until save_settings() drops it. */
 	class Page_Stub {
 		public $cache = array();
+		public $css_fails = false; // 4.4.4 rebuilds the CSS inside save_settings().
 		public function model( $id ) {
 			if ( ! isset( $this->cache[ $id ] ) ) { $this->cache[ $id ] = \get_post_meta( $id, '_elementor_page_settings', true ); }
 			return $this->cache[ $id ];
@@ -34,6 +35,7 @@ namespace Elementor\Core\Settings {
 		public function save_settings( array $settings, $id = 0 ) {
 			if ( $settings ) { \update_metadata( 'post', $id, '_elementor_page_settings', \wp_slash( $settings ) ); } else { \delete_post_meta( $id, '_elementor_page_settings' ); }
 			unset( $this->cache[ $id ] );
+			if ( $this->css_fails ) { throw new \RuntimeException( 'css failed' ); }
 		}
 	}
 	class Manager {
@@ -266,13 +268,37 @@ namespace {
 
 	ed1_setup();
 	$cp = WPCMCP_State_Checkpoint::create( 'elementor_document', '5', 'elementor-edit', ed1_state() );
-	wp_update_post( array( 'ID' => 5, 'post_status' => 'publish' ) );
+	// Published and renamed since the checkpoint: the data comes back, the status and the title stay as they are now.
+	ed1_damage();
+	wp_update_post( array( 'ID' => 5, 'post_status' => 'publish', 'post_title' => 'Renamed' ) );
 	$dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'dry_run' => true ) );
 	$r = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
-	check( 'through checkpoint-restore the status also stays published', 'publish' === get_post( 5 )->post_status, $r );
-	// same() compares the status, so this restore is refused as a whole and reported, not half done.
-	check( 'and the restore says that it was rolled back', 'wpcmcp_write_failed' === code( $r ) && true === err( $r, 'rolled_back' ), $r );
+	$now = ed1_state();
+	check( 'a document published and renamed since the checkpoint is restored', ! is_wp_error( $r ) && true === $r['applied'] && ed1_tree() === $now['elements'] && ed1_settings() === $now['page_settings'] && 'elementor_canvas' === $now['template'], $r );
+	check( 'and keeps its present status and title', 'publish' === $now['status'] && 'Renamed' === $now['title'], $now );
+	check( 'the client sees the present status before it confirms', 'publish' === $dry['before']['status'] && 'Renamed' === $dry['before']['title'], $dry );
+	check( 'the answer says that status and title were not restored, and that the CSS was built', ! is_wp_error( $r ) && array( 'title', 'status' ) === array_slice( $r['not_restored'], 0, 2 ) && true === $r['css_regenerated'] && false === $dry['css_regenerated'], $r );
+	check( 'that restore returns no settings', false === strpos( serialize( $r ), 'SECRET' ) );
+
+	// A status that moves during the restore is a failure, and is not reported as rolled back.
+	ed1_setup();
+	$cp = WPCMCP_State_Checkpoint::create( 'elementor_document', '5', 'elementor-edit', ed1_state() );
+	ed1_damage();
+	$dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'dry_run' => true ) );
+	\Elementor\Plugin::$instance->documents->docs[5] = new class( 5 ) extends ED1_Document {
+		public function save( $data ) { parent::save( $data ); wp_update_post( array( 'ID' => $this->id, 'post_status' => 'publish' ) ); return true; }
+	};
+	$r = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+	check( 'a status that moves during the restore fails and is not called rolled back', 'wpcmcp_write_failed' === code( $r ) && 'wpcmcp_verify_failed' === err( $r, 'cause' ) && false === err( $r, 'rolled_back' ), $r );
 	check( 'the failed restore returns no settings', false === strpos( serialize( is_wp_error( $r ) ? $r->get_error_data() : $r ), 'SECRET' ) );
+
+	// The settings manager builds CSS too. When that fails, everything after it must still be restored.
+	ed1_setup();
+	$before = ed1_state();
+	ed1_damage();
+	\Elementor\Core\Settings\Manager::$page->css_fails = true;
+	WPCMCP_Elementor_Document::restore( 5, $before );
+	check( 'a settings manager that throws does not stop the restore half way', WPCMCP_Elementor_Document::same( ed1_state(), $before ), ed1_state() );
 
 	// Policy: widgets.
 	$allowed = array( 'container', 'heading', 'text-editor', 'image', 'button', 'icon', 'icon-box', 'image-box', 'icon-list', 'divider', 'spacer', 'counter', 'progress', 'testimonial', 'tabs', 'accordion', 'toggle', 'alert', 'social-icons', 'image-gallery', 'image-carousel', 'star-rating', 'video' );
@@ -366,6 +392,11 @@ namespace {
 	check( 'a copy of an html widget is refused', is_wp_error( WPCMCP_Elementor_Policy::check_tree( $copy, $page ) ) );
 	$grown = $page; $grown[2]['elements'][] = ed1_box( 'n2' );
 	check( 'a new child in an old widget is refused', is_wp_error( WPCMCP_Elementor_Policy::check_tree( $grown, $page ) ) );
+
+	$emptied = $page; $emptied[2]['elements'] = array();
+	check( 'an old widget cannot lose its children', is_wp_error( WPCMCP_Elementor_Policy::check_tree( $emptied, $page ) ) );
+	$removed = $page; array_pop( $removed );
+	check( 'an old widget can be deleted as a whole', true === WPCMCP_Elementor_Policy::check_tree( $removed, $page ) );
 
 	check( 'the module has no abilities, like its manifest', array() === WPCMCP_Elementor_Document::abilities() && '' === trim( file_get_contents( __DIR__ . '/../manifest/elementor-document.txt' ) ) );
 	finish();
