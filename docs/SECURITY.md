@@ -6,6 +6,18 @@ A client signs in with a WordPress Application Password or through the OAuth 2.1
 
 The `grenada_mcp_service` role is created for MCP access. It does not receive `manage_options`, `edit_theme_options`, `unfiltered_html`, `wpcmcp_execute_code`, or `wpcmcp_manage_backups`. Backup, code execution, sensitive form reads, and other administrator operations require separate capabilities. External ability providers are disabled until an administrator enables them.
 
+## Capabilities that an administrator grants
+
+Activation adds no `wpcmcp_*` capability to the `administrator` role. An administrator who calls a tool without its capability gets `ability_invalid_permissions`. On a single site `manage_options` does not replace it; a super administrator of a multisite network passes every capability check.
+
+`wpcmcp_manage_backups` is left out on purpose. It allows full copies of the database and files, which use disk space and hold password hashes and personal data, and together with `manage_options` it opens `backup-restore`, which replaces the whole database. A grant to the role would give this to the MCP connections of every administrator. Grant it to the one account that makes backups:
+
+```sh
+wp user add-cap ADMIN-USER wpcmcp_manage_backups
+```
+
+`wpcmcp_view_audit` belongs to the service role. It only reads audit entries and checkpoint metadata, so an administrator who needs the audit tools can be given it the same way. `wp user remove-cap` takes a capability back, and uninstall removes them all.
+
 ## Controlled writes
 
 Where an ability uses the shared guard, the caller must provide strict confirmation and the hash from a fresh read or dry run. The guard checkpoints the old state, applies the change, reads and verifies the result, and writes an audit record. A failed write attempts restoration and reports whether it succeeded. Checkpoints cover only the resource state named by the ability. Provider-specific operations use the extra confirmations described in their ability documentation.

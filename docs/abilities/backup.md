@@ -2,7 +2,7 @@
 
 Module path: `wp-control-mcp/modules/backup/`
 Class: `WPCMCP_Backup`
-Capability: `wpcmcp_manage_backups` (never included in `service_caps`; an administrator must grant it explicitly)
+Capability: `wpcmcp_manage_backups` (never included in `service_caps`; an administrator must grant it explicitly). See [who may use it](../SECURITY.md#capabilities-that-an-administrator-grants).
 
 ## Abilities
 

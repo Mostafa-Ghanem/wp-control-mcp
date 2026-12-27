@@ -4,6 +4,17 @@ The `oauth-resource` module protects the existing `/wp-json/wp-control-mcp/mcp` 
 
 Protected Resource Metadata is served at `/.well-known/oauth-protected-resource` followed by the path of the endpoint, for example `/.well-known/oauth-protected-resource/wp-json/wp-control-mcp/meta`. That is the address in the 401 challenge. The address without a path describes `/mcp`. `resource` is always one exact endpoint URL, because clients send it back as the audience of the token they request. The documents also list both endpoints (`resource_endpoints`, our own addition), the scopes `read`, `write` and `danger`, and the same-site authorization server that O02 implements; until O02 is installed that server does not exist. Pretty permalinks are required, and a web server that answers `/.well-known/` itself (often for certificate renewal) must pass these addresses to WordPress.
 
+### A site in a subdirectory
+
+RFC 9728 (section 3) and RFC 8414 put the well-known path directly after the host. A site at `https://example.com/wp/` therefore names `https://example.com/.well-known/oauth-protected-resource/wp/wp-json/wp-control-mcp/mcp`, and its server metadata is at `https://example.com/.well-known/oauth-authorization-server/wp`. Those addresses are outside `/wp/`, so the web server must send them to the WordPress in `/wp/`, also when another site runs at the root. Without this they return 404 and an OAuth client cannot find the sign-in; Application Passwords are not affected. For Apache, put this in the `.htaccess` of the document root, before the rules of WordPress:
+
+```apache
+RewriteEngine On
+RewriteRule ^\.well-known/oauth-(protected-resource|authorization-server)/wp(/|$) /wp/index.php [L]
+```
+
+This must be an internal rewrite, as above, because the plugin compares the address that the client asked for. Check that both addresses return JSON. The rule was not tested on a real server.
+
 Tokens are 32 cryptographically random bytes represented as 64 lowercase hexadecimal characters. WordPress stores a SHA-256 hash in a non-autoloaded option name and stores only the associated user ID, client ID, scope list, resource URL or URLs, and expiry time in that option. Tokens expire after one hour. Revocation deletes the hashed option. An absent, malformed, expired, revoked, unknown, deleted-user, or wrong-resource token receives the same generic 401 body and a `WWW-Authenticate` challenge naming the metadata URL. When a token was sent, the challenge also has `error="invalid_token"`. Expired tokens are refused, but their options are not cleaned up yet.
 
 The internal interface for the OAuth server module is `WPCMCP_OAuth_Resource::issue_token( $user_id, $client_id, $scopes, $resource )` and `WPCMCP_OAuth_Resource::revoke_token( $token )`. A null scope defaults to `read`. Scopes form a ceiling: `read` allows read abilities, `write` allows read and write abilities, and `danger` allows all three modes. The `danger` scope is never added by default. A token may name one exact endpoint URL or both exact URLs; it cannot be used at an endpoint that was not requested. Existing WordPress capability checks still decide what the token's user may do.

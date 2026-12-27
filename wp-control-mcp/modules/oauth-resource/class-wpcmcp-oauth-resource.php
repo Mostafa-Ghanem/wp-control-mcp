@@ -38,9 +38,13 @@ final class WPCMCP_OAuth_Resource {
 		return function_exists( 'rest_url' ) ? rest_url( $path ) : home_url( '/wp-json/' . $path );
 	}
 
-	/** RFC 9728 puts the path of the resource after the well-known path. Without an endpoint: the root document. */
+	/**
+	 * RFC 9728 section 3 puts the well-known path between the host and the path of the resource. The home path of
+	 * a site in a subdirectory is already part of the resource path. Without an endpoint: the root document.
+	 */
 	public static function metadata_url( $endpoint = '' ) {
-		return home_url( self::METADATA_PATH . ( '' === $endpoint ? '' : (string) parse_url( self::endpoint_url( $endpoint ), PHP_URL_PATH ) ) );
+		$origin = preg_replace( '#\A([^:/]+://[^/]+).*\z#s', '$1', home_url( '/' ) );
+		return $origin . self::METADATA_PATH . ( '' === $endpoint ? '' : (string) parse_url( self::endpoint_url( $endpoint ), PHP_URL_PATH ) );
 	}
 
 	/**
