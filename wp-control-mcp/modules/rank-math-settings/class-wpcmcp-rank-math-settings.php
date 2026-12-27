@@ -328,7 +328,7 @@ final class WPCMCP_Rank_Math_Settings {
 					return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'The Rank Math llms.txt module is not active.', 409 );
 				}
 				if ( in_array( $key, self::ROBOTS_KEYS, true ) && ! self::module_active( 'robots-txt' ) ) {
-					return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'The Rank Math robots.txt module is not active.', 409 );
+					return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'This Rank Math installation has no robots.txt module.', 409 );
 				}
 				if ( in_array( $key, self::IMAGE_SEO_KEYS, true ) && ! self::module_active( 'image-seo' ) ) {
 					return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'The Rank Math Image SEO module is not active.', 409 );
@@ -1249,7 +1249,7 @@ final class WPCMCP_Rank_Math_Settings {
 	private static function coordinate_text( $value ) {
 		$value = (float) $value;
 		if ( floor( $value ) === $value ) { return (string) (int) $value; }
-		$text = rtrim( rtrim( number_format( $value, 14, '.', '' ), '0' ), '.' );
+		$text = rtrim( rtrim( number_format( $value, 10, '.', '' ), '0' ), '.' );
 		return '' === $text || '-0' === $text ? '0' : $text;
 	}
 
@@ -1291,22 +1291,17 @@ final class WPCMCP_Rank_Math_Settings {
 		$text = self::multiline_text( $value, self::MAX_ROBOTS_TEXT );
 		if ( is_wp_error( $text ) ) { return $text; }
 		$active_group = false;
-		$group_has_rules = false;
 		$blocks_all = false;
 		foreach ( explode( "\n", $text ) as $line ) {
 			$commentless = preg_replace( '/#.*/', '', $line );
 			$trimmed = trim( $commentless );
-			if ( '' === $trimmed ) {
-				if ( $group_has_rules ) { $active_group = false; $group_has_rules = false; }
-				continue;
-			}
+			if ( '' === $trimmed ) { continue; }
 			if ( ! preg_match( '/\A([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(.*)\z/u', $trimmed, $match ) ) { return self::invalid_value( 'Each robots.txt line must be a valid directive or comment.' ); }
 			$name = strtolower( $match[1] );
 			$argument = trim( $match[2] );
 			if ( 'user-agent' === $name ) {
 				if ( '' === $argument || strlen( $argument ) > 100 || ! preg_match( '/\A[\pL\pN._*+\/-]+\z/u', $argument ) ) { return self::invalid_value( 'A robots.txt User-agent value is invalid.' ); }
 				$active_group = true;
-				$group_has_rules = false;
 				continue;
 			}
 			if ( 'sitemap' === $name ) {
@@ -1314,7 +1309,6 @@ final class WPCMCP_Rank_Math_Settings {
 				continue;
 			}
 			if ( ! $active_group ) { return self::invalid_value( 'Robots.txt rules must belong to a User-agent group.' ); }
-			$group_has_rules = true;
 			if ( 'allow' === $name || 'disallow' === $name ) {
 				if ( '' !== $argument && '/' !== substr( $argument, 0, 1 ) ) { return self::invalid_value( 'Robots.txt Allow and Disallow paths must be empty or start with slash.' ); }
 				if ( 'disallow' === $name && ( '/' === $argument || preg_match( '/\A\/\*+\$?\z/', $argument ) ) ) { $blocks_all = true; }
@@ -1469,7 +1463,7 @@ final class WPCMCP_Rank_Math_Settings {
 	private static function llms_limit_view() {
 		try { $limit = call_user_func( array( '\\RankMath\\Helper', 'get_settings' ), 'general.llms_limit', 100 ); } catch ( Throwable $error ) { $limit = 100; }
 		$limit = is_numeric( $limit ) ? (int) $limit : 100;
-		return 1 <= $limit && $limit <= 100 ? $limit : 100;
+		return max( 0, $limit );
 	}
 
 	private static function settings_preview( $settings ) {
@@ -1578,6 +1572,8 @@ final class WPCMCP_Rank_Math_Settings {
 	private static function option_name( $group ) { return 'rank-math-options-' . $group; }
 
 	private static function module_active( $slug ) {
+		// Rank Math always loads this internal module and never lists it in rank_math_modules.
+		if ( 'robots-txt' === $slug ) { return WPCMCP_Rank_Math_Onpage::module_available( $slug ); }
 		return WPCMCP_Rank_Math_Onpage::module_available( $slug ) && WPCMCP_Rank_Math_Onpage::module_active( $slug );
 	}
 
