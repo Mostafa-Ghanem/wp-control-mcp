@@ -56,7 +56,7 @@ final class WPCMCP_Admin_Capabilities {
 		exit;
 	}
 
-	/** @return string One of the keys of messages(). */
+	/** @return string A key of messages(), or several joined with a dot. */
 	private static function process( $post ) {
 		$op  = self::field( $post, 'op' );
 		$cap = self::field( $post, 'capability' );
@@ -123,13 +123,17 @@ final class WPCMCP_Admin_Capabilities {
 		}
 		$audited = self::audit( 'revoke', $cap, $user_id, $before, array(), 'success' );
 		$emailed = self::notify( 'revoke', $cap, $after );
-		if ( ! $audited ) {
-			return 'revoked_audit_failed';
-		}
-		if ( $after->has_cap( $cap ) ) {
-			return 'revoked_still_has';
-		}
-		return $emailed ? 'revoked' : 'revoked_email_failed';
+		// One problem must not hide another.
+		$problems = array_keys(
+			array_filter(
+				array(
+					'revoked_audit_failed' => ! $audited,
+					'revoked_still_has'    => $after->has_cap( $cap ),
+					'revoked_email_failed' => ! $emailed,
+				)
+			)
+		);
+		return $problems ? implode( '.', $problems ) : 'revoked';
 	}
 
 	/* The entry on the user itself: array( cap => value ), or an empty array when there is none. */
@@ -228,7 +232,13 @@ final class WPCMCP_Admin_Capabilities {
 		if ( ! add_user_meta( $actor, self::TRIES_META, $try ) ) {
 			return 'failed';
 		}
-		if ( count( self::recent_tries( $actor ) ) > self::MAX_TRIES ) {
+		$recent = self::recent_tries( $actor );
+		// A parallel request can put older rows back into a shared object cache. A count without this try is such an old one.
+		if ( ! in_array( $try, $recent, true ) ) {
+			delete_user_meta( $actor, self::TRIES_META, $try );
+			return self::refused( 'failed', $op, $cap, $target );
+		}
+		if ( count( $recent ) > self::MAX_TRIES ) {
 			delete_user_meta( $actor, self::TRIES_META, $try );
 			return self::refused( 'locked_out', $op, $cap, $target );
 		}
@@ -377,8 +387,10 @@ final class WPCMCP_Admin_Capabilities {
 		// Only a known code selects a message. Nothing from the address is printed.
 		$result   = isset( $_GET['wpcmcp_result'] ) && is_string( $_GET['wpcmcp_result'] ) ? $_GET['wpcmcp_result'] : '';
 		$messages = self::messages();
-		if ( isset( $messages[ $result ] ) ) {
-			echo '<div class="notice notice-' . esc_attr( $messages[ $result ][0] ) . '"><p>' . esc_html( $messages[ $result ][1] ) . '</p></div>';
+		foreach ( array_unique( explode( '.', $result ) ) as $code ) {
+			if ( isset( $messages[ $code ] ) ) {
+				echo '<div class="notice notice-' . esc_attr( $messages[ $code ][0] ) . '"><p>' . esc_html( $messages[ $code ][1] ) . '</p></div>';
+			}
 		}
 
 		self::render_explanations();
@@ -388,7 +400,7 @@ final class WPCMCP_Admin_Capabilities {
 
 	private static function render_explanations() {
 		$rows = array(
-			'wpcmcp_manage_backups' => __( 'Make, verify and restore backups. A backup is a full copy of the database, with personal data and password hashes. A restore (which also needs manage_options) replaces the site\'s data.', 'wp-control-mcp' ),
+			'wpcmcp_manage_backups' => __( 'Make, verify and restore backups. A backup is a full copy of the database, with personal data and password hashes. A file backup also holds wp-config.php, with the database password and the security keys. A restore (which also needs manage_options) replaces the site\'s data.', 'wp-control-mcp' ),
 			'wpcmcp_view_audit'     => __( 'Read the audit log and the list of checkpoints: who changed what, and when. It does not show saved content.', 'wp-control-mcp' ),
 			'wpcmcp_execute_code'   => __( 'Run code. It is not offered here: only by WP-CLI, see the code gate.', 'wp-control-mcp' ),
 		);
