@@ -266,7 +266,80 @@ check( 'live 200 reports ok true and cache headers', ! is_wp_error( $r_live_ok )
 check( 'live 200 finds expected Arabic text with entities', true === $r_live_ok['live']['expected_text'][0]['found'], $r_live_ok['live']['expected_text'] );
 check( 'live 200 response contains no HTML', false === strpos( (string) wp_json_encode( $r_live_ok ), '<html' ) && false === strpos( (string) wp_json_encode( $r_live_ok ), '<h1' ) );
 
-/* 7. No edit_post: refused. */
+/* 7. Spacer, divider, and font-icon widgets in HTML are NOT reported as missing. */
+wps_post( 25, array( 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => 'Spacer Divider Icon' ) );
+$tree_sdi = array(
+	array(
+		'id'       => 'sec-sdi',
+		'elType'   => 'container',
+		'settings' => array(),
+		'elements' => array(
+			array( 'id' => 'spc', 'elType' => 'widget', 'widgetType' => 'spacer', 'settings' => array() ),
+			array( 'id' => 'div', 'elType' => 'widget', 'widgetType' => 'divider', 'settings' => array() ),
+			array( 'id' => 'ico', 'elType' => 'widget', 'widgetType' => 'icon', 'settings' => array() ),
+			array( 'id' => 'emp', 'elType' => 'widget', 'widgetType' => 'text-editor', 'settings' => array() ),
+		),
+	),
+);
+\Elementor\Plugin::$instance->documents->docs[25] = new \Elementor\PV1_Fake_Document( 25, $tree_sdi );
+\Elementor\Plugin::$instance->frontend->renderer  = static function () {
+	return '<div class="elementor-element" data-id="sec-sdi">'
+		. '<div class="elementor-element elementor-widget elementor-widget-spacer" data-id="spc"><div class="elementor-widget-container"><div class="elementor-spacer"><div class="elementor-spacer-inner"></div></div></div></div>'
+		. '<div class="elementor-element elementor-widget elementor-widget-divider" data-id="div"><div class="elementor-widget-container"><div class="elementor-divider"><span class="elementor-divider-separator"></span></div></div></div>'
+		. '<div class="elementor-element elementor-widget elementor-widget-icon" data-id="ico"><div class="elementor-widget-container"><div class="elementor-icon-wrapper"><div class="elementor-icon"><i aria-hidden="true" class="fas fa-star"></i></div></div></div></div>'
+		. '<div class="elementor-element elementor-widget elementor-widget-text-editor" data-id="emp"><div class="elementor-widget-container">   </div></div>'
+		. '</div>';
+};
+$r_sdi = call( 'elementor-preview-check', array( 'post_id' => 25 ) );
+check(
+	'spacer, divider, and icon widgets are not reported as missing',
+	! is_wp_error( $r_sdi )
+		&& ! in_array( 'spc', $r_sdi['missing'], true )
+		&& ! in_array( 'div', $r_sdi['missing'], true )
+		&& ! in_array( 'ico', $r_sdi['missing'], true ),
+	is_wp_error( $r_sdi ) ? $r_sdi : $r_sdi['missing']
+);
+check( 'truly empty widget emp is still reported as missing', ! is_wp_error( $r_sdi ) && in_array( 'emp', $r_sdi['missing'], true ), is_wp_error( $r_sdi ) ? $r_sdi : $r_sdi['missing'] );
+
+/* 8. 10 long Arabic expect_text needles (90+ Arabic chars each) with check_live stay under 8 KB and still match accurately. */
+$long_needles = array();
+$body_parts   = array();
+for ( $i = 1; $i <= 10; $i++ ) {
+	$needle         = 'فقرة عربية لاختبار الحجم ' . str_repeat( 'العربية ', 8 ) . $i;
+	$long_needles[] = $needle;
+	$body_parts[]   = '<p>' . $needle . '</p>';
+}
+$long_html = '<div data-id="sec1"><div data-id="w1">' . implode( '', $body_parts ) . '</div><div data-id="w2"><p>ok</p></div><div data-id="w3"><img src="a.jpg" alt="a" /></div></div>';
+\Elementor\Plugin::$instance->frontend->renderer = static function () use ( $long_html ) {
+	return $long_html;
+};
+$GLOBALS['pv1_remote_calls']    = array();
+$GLOBALS['pv1_remote_response'] = array(
+	'response' => array( 'code' => 200 ),
+	'headers'  => array(
+		'X-LiteSpeed-Cache' => 'hit',
+	),
+	'body'     => '<html><body>' . $long_html . '</body></html>',
+);
+$r_long      = call( 'elementor-preview-check', array( 'post_id' => 20, 'check_live' => true, 'expect_text' => $long_needles ) );
+$long_json   = wp_json_encode( $r_long );
+$all_found   = ! is_wp_error( $r_long ) && 10 === count( $r_long['expected_text'] ) && 10 === count( $r_long['live']['expected_text'] );
+if ( $all_found ) {
+	foreach ( $r_long['expected_text'] as $item ) {
+		if ( true !== $item['found'] ) {
+			$all_found = false;
+		}
+	}
+	foreach ( $r_long['live']['expected_text'] as $item ) {
+		if ( true !== $item['found'] ) {
+			$all_found = false;
+		}
+	}
+}
+check( '10 long Arabic needles with check_live match in both render and live', $all_found, is_wp_error( $r_long ) ? $r_long : array( 'render' => count( $r_long['expected_text'] ), 'live' => count( $r_long['live']['expected_text'] ) ) );
+check( '10 long Arabic needles with check_live stays under 8 KB', is_string( $long_json ) && strlen( $long_json ) < 8192, is_string( $long_json ) ? strlen( $long_json ) : $long_json );
+
+/* 9. No edit_post: refused. */
 $GLOBALS['wps']['denied'] = array( 'edit_post:20' );
 $r_no_edit                = call( 'elementor-preview-check', array( 'post_id' => 20 ) );
 check( 'no edit_post capability is refused', 'wpcmcp_forbidden' === code( $r_no_edit ) && 403 === err( $r_no_edit, 'status' ), $r_no_edit );
