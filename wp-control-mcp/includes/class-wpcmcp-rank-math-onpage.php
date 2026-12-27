@@ -214,26 +214,47 @@ final class WPCMCP_Rank_Math_Onpage {
 	}
 
 	/**
-	 * Rank Math normally populates this registry on after_setup_theme. Some REST
-	 * requests reach an ability with an empty manager, so initialize the native
-	 * registry on demand before treating a module as unavailable.
+	 * True when Rank Math waits for its setup: the site was never connected to a Rank Math account and that step was not
+	 * skipped. Rank Math then keeps its settings but creates no module manager and runs no feature, on any request.
 	 */
+	public static function setup_pending() {
+		try {
+			$rank_math = function_exists( 'rank_math' ) ? rank_math() : null;
+			return is_object( $rank_math ) && isset( $rank_math->registration->invalid ) && true === $rank_math->registration->invalid;
+		} catch ( Throwable $error ) {
+			return false;
+		}
+	}
+
+	/* The native manager. While the setup is pending it is created for this request only; the setup itself is not touched. */
+	private static function module_manager() {
+		$rank_math = rank_math();
+		if ( ! is_object( $rank_math ) ) {
+			return null;
+		}
+		if ( ! isset( $rank_math->manager ) && self::setup_pending() && class_exists( '\\RankMath\\Module\\Manager' ) ) {
+			$manager = new \RankMath\Module\Manager();
+			$manager->setup_modules(); // Its own hook, after_setup_theme, has already run.
+			$rank_math->manager = $manager; // Native helpers read it from here.
+		}
+		return isset( $rank_math->manager ) && is_object( $rank_math->manager ) ? $rank_math->manager : null;
+	}
+
+	/** Whether the installed Rank Math registers this module and does not disable it. */
 	public static function module_available( $slug ) {
 		if ( ! is_string( $slug ) || '' === $slug || ! function_exists( 'rank_math' ) ) {
 			return false;
 		}
 
 		try {
-			$rank_math = rank_math();
+			$manager = self::module_manager();
 		} catch ( Throwable $error ) {
 			return false;
 		}
-
-		if ( ! is_object( $rank_math ) || ! isset( $rank_math->manager ) || ! is_object( $rank_math->manager ) ) {
+		if ( null === $manager ) {
 			return false;
 		}
 
-		$manager = $rank_math->manager;
 		$modules = isset( $manager->modules ) && is_array( $manager->modules ) ? $manager->modules : array();
 		if ( ! isset( $modules[ $slug ] ) && is_callable( array( $manager, 'setup_modules' ) ) ) {
 			try {

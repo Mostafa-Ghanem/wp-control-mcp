@@ -169,6 +169,7 @@ final class WPCMCP_Rank_Math_Settings {
 			'front_page_note'             => self::has_static_front_page() ? 'Use the front page on-page SEO fields for a static front page.' : '',
 			'sitemap_url'                 => 'sitemap' === $group ? self::sitemap_url() : '',
 			'sitemap_probe'               => array( 'state' => 'not_requested', 'http_status' => 0, 'index_observed' => false, 'child_sitemaps_observed' => false, 'url_entries_observed' => false, 'note' => '' ),
+			'setup_pending'               => WPCMCP_Rank_Math_Onpage::setup_pending(),
 		);
 		if ( 'sitemap' === $group && ! empty( $input['probe_sitemap'] ) ) {
 			$out['sitemap_probe'] = self::probe_sitemap();
@@ -240,6 +241,7 @@ final class WPCMCP_Rank_Math_Settings {
 			'changed_fields'              => array_values( $patch['public_fields'] ),
 			'option_exists'               => ! empty( $result['after']['option_exists'] ),
 			'webmaster_verification'      => self::object_map( self::state_token_presence( $result['after'] ) ),
+			'setup_pending'               => WPCMCP_Rank_Math_Onpage::setup_pending(),
 		);
 	}
 
@@ -258,8 +260,9 @@ final class WPCMCP_Rank_Math_Settings {
 				'front_page_note'        => array( 'type' => 'string' ),
 				'sitemap_url'            => array( 'type' => 'string' ),
 				'sitemap_probe'          => $object,
+				'setup_pending'          => array( 'type' => 'boolean', 'description' => 'True: Rank Math still waits for its setup (connect or skip in wp-admin). Changes are stored, but no Rank Math feature runs on the site.' ),
 			),
-			'required'             => array( 'group', 'option_exists', 'state_hash', 'settings', 'webmaster_verification', 'providers', 'static_front_page', 'front_page_note', 'sitemap_url', 'sitemap_probe' ),
+			'required'             => array( 'group', 'option_exists', 'state_hash', 'settings', 'webmaster_verification', 'providers', 'static_front_page', 'front_page_note', 'sitemap_url', 'sitemap_probe', 'setup_pending' ),
 			'additionalProperties' => false,
 		);
 	}
@@ -277,8 +280,9 @@ final class WPCMCP_Rank_Math_Settings {
 				'changed_fields'         => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
 				'option_exists'          => array( 'type' => 'boolean' ),
 				'webmaster_verification' => array( 'type' => 'object', 'additionalProperties' => array( 'type' => 'boolean' ) ),
+				'setup_pending'          => array( 'type' => 'boolean', 'description' => 'True: Rank Math still waits for its setup (connect or skip in wp-admin). Changes are stored, but no Rank Math feature runs on the site.' ),
 			),
-			'required'             => array( 'applied', 'dry_run', 'group', 'state_hash', 'checkpoint_id', 'audit_request_id', 'changed_fields', 'option_exists', 'webmaster_verification' ),
+			'required'             => array( 'applied', 'dry_run', 'group', 'state_hash', 'checkpoint_id', 'audit_request_id', 'changed_fields', 'option_exists', 'webmaster_verification', 'setup_pending' ),
 			'additionalProperties' => false,
 		);
 	}
