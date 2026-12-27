@@ -15,13 +15,24 @@ namespace Elementor\Core\Files\CSS {
 		public static $fail = false;
 		public static $on_update = null; // Runs once inside update(): another plugin's hook.
 		public static $updates = array();
+		public static $cached = array(); // As in Files\Manager::get(): one object per post and request.
+		public static $css = array();    // The stored CSS of each post.
 		private $post_id;
-		public static function create( $post_id ) { return new self( $post_id ); }
+		private $rules = array(); // As in Elementor's Stylesheet: rules are added and replaced, never removed.
+		public static function create( $post_id ) {
+			if ( ! isset( self::$cached[ $post_id ] ) ) { self::$cached[ $post_id ] = new self( $post_id ); }
+			return self::$cached[ $post_id ];
+		}
 		public function __construct( $post_id ) { $this->post_id = (int) $post_id; }
 		public function delete() { \delete_post_meta( $this->post_id, '_elementor_css' ); }
 		public function update() {
 			if ( self::$fail ) { throw new \RuntimeException( 'css failed at C:\\secret\\path' ); }
 			self::$updates[] = $this->post_id;
+			$settings = \get_post_meta( $this->post_id, '_elementor_page_settings', true );
+			foreach ( isset( $settings['custom_typography'] ) ? $settings['custom_typography'] : array() as $item ) {
+				foreach ( $item as $key => $value ) { if ( is_array( $value ) ) { $this->rules[ $item['_id'] . $key ] = $value['size'] . $value['unit']; } }
+			}
+			self::$css[ $this->post_id ] = $this->rules;
 			\update_post_meta( $this->post_id, '_elementor_css', array( 'time' => time(), 'status' => 'file' ) );
 			if ( self::$on_update ) { $hook = self::$on_update; self::$on_update = null; $hook(); }
 		}
@@ -49,6 +60,8 @@ namespace {
 		foreach ( $GLOBALS['wps']['posts'] as $p ) { if ( 'revision' === $p->post_type && (int) $p->post_parent === (int) $id && ( ! isset( $args['name'] ) || $args['name'] === $p->post_name ) ) { $out[] = clone $p; } }
 		return $out;
 	}
+	function wp_using_ext_object_cache() { return ! empty( $GLOBALS['kt1_ext_cache'] ); }
+	function wp_cache_delete( $id, $group = '' ) { $GLOBALS['kt1_uncached'][] = array( $id, $group ); return true; }
 	function set_theme_mod( $k, $v ) { $GLOBALS['wps']['options'][ 'theme_mod_' . $k ] = $v; }
 
 	function kt1_default_colors() {
@@ -153,6 +166,10 @@ namespace {
 		\Elementor\Core\Files\CSS\Post::$fail       = false;
 		\Elementor\Core\Files\CSS\Post::$on_update  = null;
 		\Elementor\Core\Files\CSS\Post::$updates    = array();
+		\Elementor\Core\Files\CSS\Post::$cached     = array();
+		\Elementor\Core\Files\CSS\Post::$css        = array();
+		$GLOBALS['kt1_uncached']  = array();
+		$GLOBALS['kt1_ext_cache'] = false;
 		KT1_Kit::$mode     = 'ok';
 		KT1_Kit::$editable = true;
 		KT1_Kit::$autosave = false;
@@ -222,6 +239,33 @@ namespace {
 	$answer = json_encode( $back );
 	check( 'restore answer has no other kit settings', false === strpos( $answer, 'custom_css' ) && false === strpos( $answer, 'viewport_md' ) && false === strpos( $answer, 'site_logo' ) && false === strpos( $answer, 'Kit <name>' ) );
 	kt1_options_untouched( 'restore' );
+	check( 'restore says that the CSS was rebuilt and all caches need a purge', ! is_wp_error( $back ) && true === $back['css_regenerated'] && 'all' === ( $back['cache_purge_suggested'] ?? '' ) && array() === $back['restore_info'], $back );
+	check( 'the restore dry run says neither', ! is_wp_error( $dry ) && false === $dry['css_regenerated'] && ! isset( $dry['cache_purge_suggested'] ), $dry );
+
+	// The CSS must not keep a rule of the settings that were taken back in the same request.
+	$mobile = array( 'typography' => array( array( 'id' => 'head01', 'font_size_mobile' => array( 'size' => 12, 'unit' => 'px' ) ) ) );
+	kt1_setup();
+	$r = kt1_apply( $mobile );
+	check( 'the new rule is in the kit CSS', ! is_wp_error( $r ) && array( 'head01typography_font_size' => '32px', 'head01typography_font_size_mobile' => '12px' ) === \Elementor\Core\Files\CSS\Post::$css[9], \Elementor\Core\Files\CSS\Post::$css );
+	kt1_setup();
+	$hash = kt1_dry( $mobile )['state_hash'];
+	\Elementor\Core\Files\CSS\Post::$on_update = static function () { $s = kt1_raw(); $s['custom_css'] = 'changed'; update_post_meta( 9, '_elementor_page_settings', wp_slash( $s ) ); };
+	$r = call( 'elementor-update-kit', kt1_input( $mobile ) + array( 'confirm' => true, 'expected_state_hash' => $hash ) );
+	check( 'the kit CSS after a rollback is that of the old settings', true === err( $r, 'rolled_back' ) && array( 'head01typography_font_size' => '32px' ) === \Elementor\Core\Files\CSS\Post::$css[9], \Elementor\Core\Files\CSS\Post::$css );
+
+	// Somebody opens the site settings while a restore is under way and that restore fails: it is still taken back.
+	kt1_setup();
+	$r     = kt1_apply( $red );
+	$dry   = call( 'checkpoint-restore', array( 'checkpoint_id' => $r['checkpoint_id'], 'dry_run' => true ) );
+	$start = kt1_hash();
+	\Elementor\Core\Files\CSS\Post::$on_update = static function () {
+		$s = kt1_raw();
+		$s['custom_css'] = 'changed';
+		update_post_meta( 9, '_elementor_page_settings', wp_slash( $s ) );
+		update_post_meta( 9, '_edit_lock', time() . ':3' );
+	};
+	$back = call( 'checkpoint-restore', array( 'checkpoint_id' => $r['checkpoint_id'], 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+	check( 'a failed restore is taken back in spite of a new lock', 'wpcmcp_write_failed' === code( $back ) && $start === kt1_hash(), kt1_raw() );
 
 	// Several kinds of value, with Arabic, quotes and backslashes in a title.
 	kt1_setup();
@@ -248,6 +292,8 @@ namespace {
 
 	// No stored settings at all.
 	kt1_setup( null );
+	$r = kt1_dry( array( 'colors' => array( array( 'id' => 'accent', 'value' => '#000' ) ) ) );
+	check( 'an empty before and after are JSON objects, as the schema says', ! is_wp_error( $r ) && '{}' === json_encode( $r['before'] ) && '{}' === json_encode( $r['after'] ), $r );
 	$r = kt1_apply( array( 'colors' => array( array( 'id' => 'accent', 'value' => '#000' ) ) ) );
 	check( 'works without stored settings', ! is_wp_error( $r ) && 4 === count( kt1_raw()['system_colors'] ), $r );
 	$dry  = is_wp_error( $r ) ? $r : call( 'checkpoint-restore', array( 'checkpoint_id' => $r['checkpoint_id'], 'dry_run' => true ) );
@@ -382,6 +428,12 @@ namespace {
 	}
 	$r = kt1_dry( $red );
 	check( 'search stops at 500 and says more', ! is_wp_error( $r ) && true === $r['references']['more'] && $r['references']['documents'] <= 500, $r );
+
+	check( 'the content of the searched pages does not stay in memory', 500 <= count( $GLOBALS['kt1_uncached'] ) && array( 100, 'post_meta' ) === $GLOBALS['kt1_uncached'][ array_search( 100, array_column( $GLOBALS['kt1_uncached'], 0 ), true ) ], count( $GLOBALS['kt1_uncached'] ) );
+	$GLOBALS['kt1_uncached']  = array();
+	$GLOBALS['kt1_ext_cache'] = true;
+	kt1_dry( $red );
+	check( 'a shared object cache is left alone', array() === $GLOBALS['kt1_uncached'] );
 
 	// A guardrail on the kit: the write and the restore are refused.
 	kt1_setup();
