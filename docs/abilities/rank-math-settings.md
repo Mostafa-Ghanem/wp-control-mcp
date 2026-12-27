@@ -32,6 +32,8 @@ A supported field can be set even when Rank Math has not stored it yet; restore 
 
 Unknown keys, nested keys, types, enum values, and dynamic post type slugs are rejected. A patch to global robots that includes `noindex` needs `allow_sitewide_noindex: true`. Changing `strip_category_base` or `attachment_redirect_urls` needs `acknowledge_permalink_change: true`. Changing the attachment redirect destination also needs that acknowledgement while attachment redirects are active. Robot directives reject duplicates and the `index` plus `noindex` combination. Per-type robots fields require that type's custom robots setting to be on. Logo URLs are derived from an image attachment; clients provide only its ID. Verification token values are never returned, and audit records contain state hashes only.
 
+`setup_pending: true` means that Rank Math still waits for its setup; see [rank-math-operations](rank-math-operations.md#rank-math-setup-not-finished).
+
 ## Checkpoints and limits
 
 Use `checkpoint-restore` with the checkpoint ID returned by an applied update to undo it. The private snapshot holds exact managed values and whether each key existed. The public checkpoint view reports managed field names, verification presence flags, and a state hash only.

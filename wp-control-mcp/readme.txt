@@ -4,7 +4,7 @@ Tags: mcp, abilities, wordpress, diagnostics
 Requires at least: 6.9
 Requires PHP: 7.4
 Requires Plugins: mcp-adapter
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPLv2 or later
 
 Authenticated WordPress diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
@@ -41,6 +41,10 @@ Uninstall removes this plugin's non-backup options (including guardrails and med
 
 == Changelog ==
 
+= 1.3.1 =
+* Fix the Rank Math module, sitemap, redirection and 404 tools on sites where the Rank Math setup was never connected or skipped. Rank Math creates no module manager in that state, so every module was reported as unavailable.
+* Report that state as `setup_pending`: changes are stored, but Rank Math runs none of its features until its setup is connected or skipped in wp-admin.
+
 = 1.3.0 =
 * Add guarded site settings (title, tagline, site icon, front page) and Astra settings (fonts, sizes, line heights, container and sidebar layouts; Astra 4.14.5 or a later 4.x release).
 * Add WPML String Translation search and translation, and WPML menu translation reads and links.
@@ -62,6 +66,9 @@ Uninstall removes this plugin's non-backup options (including guardrails and med
 * Publish versioned plugin metadata and retain backups by default when uninstalling.
 
 == Upgrade Notice ==
+
+= 1.3.1 =
+When the Rank Math tools return `setup_pending: true`, open Rank Math in wp-admin and connect or skip its setup. Until then its sitemap, redirections and meta output stay off.
 
 = 1.3.0 =
 The new site and Astra settings tools need `manage_options`, which the service role does not have. Existing guardrails for the front page, pages and post types also block them.

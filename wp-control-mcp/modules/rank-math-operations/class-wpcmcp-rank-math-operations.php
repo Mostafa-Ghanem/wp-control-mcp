@@ -46,6 +46,7 @@ final class WPCMCP_Rank_Math_Operations {
 	}
 
 	private static function read_ability( $name, $label, $description, $method, $input, $output ) {
+		$output['setup_pending'] = self::pending_schema();
 		return array(
 			'name'          => $name,
 			'label'         => $label,
@@ -60,6 +61,10 @@ final class WPCMCP_Rank_Math_Operations {
 		);
 	}
 
+	private static function pending_schema() {
+		return array( 'type' => 'boolean', 'description' => 'True: Rank Math still waits for its setup (connect or skip in wp-admin). Changes are stored, but no Rank Math feature runs on the site.' );
+	}
+
 	private static function write_ability( $name, $label, $description, $method, $input, $required, $output, $idempotent ) {
 		$output += array(
 			'applied'          => array( 'type' => 'boolean' ),
@@ -67,6 +72,7 @@ final class WPCMCP_Rank_Math_Operations {
 			'state_hash'       => array( 'type' => 'string' ),
 			'checkpoint_id'    => array( 'type' => 'integer' ),
 			'audit_request_id' => array( 'type' => 'string' ),
+			'setup_pending'    => self::pending_schema(),
 		);
 		return array(
 			'name'          => $name,
@@ -169,6 +175,7 @@ final class WPCMCP_Rank_Math_Operations {
 			'state_hash'       => (string) $result['state_hash'],
 			'checkpoint_id'    => (int) $result['checkpoint_id'],
 			'audit_request_id' => (string) $result['audit_request_id'],
+			'setup_pending'    => WPCMCP_Rank_Math_Onpage::setup_pending(),
 		);
 	}
 
@@ -189,7 +196,7 @@ final class WPCMCP_Rank_Math_Operations {
 				'writable'  => $available && current_user_can( $capability ),
 			);
 		}
-		return array( 'modules' => $modules );
+		return array( 'modules' => $modules, 'setup_pending' => WPCMCP_Rank_Math_Onpage::setup_pending() );
 	}
 
 	private static function module_state( $slug ) {
@@ -557,7 +564,7 @@ final class WPCMCP_Rank_Math_Operations {
 		foreach ( (array) $data['redirections'] as $row ) {
 			$items[] = self::view( self::record( $row ) ) + array( 'hits' => isset( $row['hits'] ) ? (int) $row['hits'] : 0 );
 		}
-		return array( 'redirections' => $items, 'page' => $page, 'per_page' => $size, 'total' => isset( $data['count'] ) ? (int) $data['count'] : count( $items ) );
+		return array( 'redirections' => $items, 'page' => $page, 'per_page' => $size, 'total' => isset( $data['count'] ) ? (int) $data['count'] : count( $items ), 'setup_pending' => WPCMCP_Rank_Math_Onpage::setup_pending() );
 	}
 
 	/* ---- Redirection writes. ---- */
@@ -760,7 +767,7 @@ final class WPCMCP_Rank_Math_Operations {
 			);
 		}
 		$total = isset( $data['count'] ) ? (int) $data['count'] : count( $items );
-		return array( 'items' => $items, 'page' => $page, 'per_page' => $size, 'total' => $total, 'has_more' => $page * $size < $total );
+		return array( 'items' => $items, 'page' => $page, 'per_page' => $size, 'total' => $total, 'has_more' => $page * $size < $total, 'setup_pending' => WPCMCP_Rank_Math_Onpage::setup_pending() );
 	}
 
 	/* ---- Manual restore. ---- */

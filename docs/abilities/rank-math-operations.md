@@ -18,6 +18,10 @@ Writes use the usual flow: `dry_run=true`, then `confirm=true` with `expected_st
 
 `sitemap` (`rank_math_sitemap`), `local-seo` (`rank_math_titles`), `redirections` (`rank_math_redirections`), `rich-snippet` (`rank_math_general`), `404-monitor` (`rank_math_404_monitor`), `image-seo` (`rank_math_general`). Changes run Rank Math's own `Helper::update_modules()` and `rank_math/module_changed`. Activation can create tables. Deactivation and restore never drop tables or data. Other modules are left as they are. Whether the module is effective shows on the next request.
 
+## Rank Math setup not finished
+
+Until a site connects to a Rank Math account or skips that step in wp-admin, Rank Math loads its settings but creates no module manager (`rank_math()->manager` is null) and runs no feature, on any request. The tools then create the native manager for the current request, so modules can be read and changed, and return `setup_pending: true`. Changes are stored, but no sitemap, redirection, 404 log or meta output works on the site until the setup is connected or skipped. The tools never change the setup themselves.
+
 ## Redirections
 
 - `source` and `destination` are exact site paths (a same-origin URL is also accepted as destination). No query, fragment or dot segments. At most 180 bytes.
