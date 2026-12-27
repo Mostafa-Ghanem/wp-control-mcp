@@ -4,7 +4,7 @@ Reads and writes the SEO title, meta description and canonical URL of every item
 
 ## Abilities
 
-The two content tools need `edit_posts`; `rank-math-seo-audit` needs `manage_options` (see below). All are reached through the meta endpoint, as every new ability is (see `docs/project-map.md`).
+The two content tools need `edit_posts`; `rank-math-seo-audit` needs `manage_options` (see below). All are available on both the direct `/mcp` and the `/meta` endpoint.
 
 | Ability | Mode | Input | Output |
 |---|---|---|---|

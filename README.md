@@ -1,12 +1,12 @@
 # Grenada WP Control MCP
 
-**Release 1.3.1** is a WordPress plugin that exposes site diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
+**Release 1.4.0** is a WordPress plugin that exposes site diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
 
 Requires WordPress 6.9 or newer, PHP 7.4 or newer, and the official `mcp-adapter` plugin. Third-party providers such as Elementor, Redirection, WPML, WooCommerce, and form plugins are optional; their tools appear only when their supported APIs are available and the current user has permission.
 
 ## Installation & Quick Start
 
-1. **Download the release ZIP:** grab `wp-control-mcp.zip` from [GitHub Releases (v1.3.1)](https://github.com/Mostafa-Ghanem/wp-control-mcp/releases/tag/v1.3.1).
+1. **Download the release ZIP:** grab `wp-control-mcp.zip` from [GitHub Releases (v1.4.0)](https://github.com/Mostafa-Ghanem/wp-control-mcp/releases/tag/v1.4.0).
 2. **Install the required MCP Adapter:** install and activate the official WordPress MCP Adapter (`mcp-adapter`) plugin. WordPress enforces this dependency via `Requires Plugins: mcp-adapter` before activation.
 3. **Upload and activate Grenada WP Control:** in WordPress Admin, go to **Plugins → Add New → Upload Plugin**, upload `wp-control-mcp.zip`, and click **Activate**.
 4. **Verify readiness:** open **Settings → MCP Setup** to run the built-in health checks, create a dedicated user with the `grenada_mcp_service` role if needed, and copy your site's endpoint URLs.
@@ -103,6 +103,13 @@ It removes the protected folder in uploads, and in `WPCMCP_BACKUP_DIR` only the 
 Run `bash tests/verify.sh` from the repository root. The acceptance suite uses in-memory WordPress stubs; it checks plugin logic and does not prove behavior on a real WordPress site. Answer sizes measured with the stubs: `site-context-get` 662 bytes on a small site and 1890 bytes on one with 100 plugins, 40 colors and 20 languages (limit 2048 bytes); `elementor-edit` 5045 bytes for the largest answer to 50 operations. The Phase 9 tools, backup restore and external integrations have not been validated on a live or staging site as part of this release; the staging checks of `tests/staging/phase9/` (`run.sh Z02` runs all of them) are still to be run.
 
 ## Changelog
+
+### 1.4.0
+- `rank-math-seo-audit`: a read-only list of published items with a missing title, description or focus keyword, or noindex, with paging and an optional WPML or Polylang language.
+- `rank-math-indexnow-submit`: send 1 to 20 of the site's own URLs or posts to IndexNow through Rank Math. It cannot be undone.
+- FAQPage and Product schema in `seo-content-*`. Any schema saved on a WooCommerce product replaces Rank Math's automatic product schema for it.
+- `rank-math-module-set` also switches `llms-txt`, `instant-indexing`, `woocommerce` and `acf`.
+- `rank-math-settings-*`: opening hours, coordinates, price range, about and contact pages, llms.txt, and the virtual robots.txt. A rule that blocks the whole site needs `acknowledge_robots_block_all: true`, and edits are refused while a physical robots.txt file exists.
 
 ### 1.3.1
 - Fix the Rank Math module, sitemap, redirection and 404 tools on sites where the Rank Math setup was never connected or skipped; Rank Math creates no module manager in that state.

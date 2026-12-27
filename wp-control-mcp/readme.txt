@@ -4,7 +4,7 @@ Tags: mcp, abilities, wordpress, diagnostics
 Requires at least: 6.9
 Requires PHP: 7.4
 Requires Plugins: mcp-adapter
-Stable tag: 1.3.1
+Stable tag: 1.4.0
 License: GPLv2 or later
 
 Authenticated WordPress diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
@@ -41,6 +41,13 @@ Uninstall removes this plugin's non-backup options (including guardrails and med
 
 == Changelog ==
 
+= 1.4.0 =
+* Add `rank-math-seo-audit`, a read-only list of published items with a missing title, description or focus keyword, or noindex, with paging and an optional WPML or Polylang language.
+* Add `rank-math-indexnow-submit`, which sends 1 to 20 of the site's own URLs or posts to IndexNow through Rank Math. It cannot be undone.
+* Add FAQPage and Product to the schema types of the SEO content tools.
+* Switch four more Rank Math modules: llms.txt, Instant Indexing, WooCommerce and ACF.
+* Add Rank Math settings for opening hours, coordinates, price range, about and contact pages, llms.txt and the virtual robots.txt. A robots.txt rule that blocks the whole site needs its own acknowledgement, and edits are refused while a physical robots.txt file exists.
+
 = 1.3.1 =
 * Fix the Rank Math module, sitemap, redirection and 404 tools on sites where the Rank Math setup was never connected or skipped. Rank Math creates no module manager in that state, so every module was reported as unavailable.
 * Report that state as `setup_pending`: changes are stored, but Rank Math runs none of its features until its setup is connected or skipped in wp-admin.
@@ -66,6 +73,9 @@ Uninstall removes this plugin's non-backup options (including guardrails and med
 * Publish versioned plugin metadata and retain backups by default when uninstalling.
 
 == Upgrade Notice ==
+
+= 1.4.0 =
+Saving any schema, including FAQPage, on a WooCommerce product stops Rank Math's automatic product schema for it. Send `type: none` to bring the automatic one back.
 
 = 1.3.1 =
 When the Rank Math tools return `setup_pending: true`, open Rank Math in wp-admin and connect or skip its setup. Until then its sitemap, redirections and meta output stay off.

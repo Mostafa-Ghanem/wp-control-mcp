@@ -1,6 +1,6 @@
 <?php
 /**
- * Acceptance checks for Z02: release 1.3.1 metadata, docs, manifests and full Phase 9 uninstall cleanup.
+ * Acceptance checks for Z02: release 1.4.0 metadata, docs, manifests and full Phase 9 uninstall cleanup.
  */
 require_once dirname( __DIR__ ) . '/lib/harness.php';
 
@@ -127,7 +127,7 @@ function z02_orphan_manifests( $manifest_dir, $modules_dir ) {
 
 $root = dirname( __DIR__, 2 );
 
-/* ---- 1. Version consistency across all release files (1.3.1) ---- */
+/* ---- 1. Version consistency across all release files (1.4.0) ---- */
 $main       = str_replace( "\r", '', (string) file_get_contents( WPT_PLUGIN . '/wp-control-mcp.php' ) );
 $readme_txt = str_replace( "\r", '', (string) file_get_contents( WPT_PLUGIN . '/readme.txt' ) );
 $readme_md  = str_replace( "\r", '', (string) file_get_contents( $root . '/README.md' ) );
@@ -137,12 +137,12 @@ preg_match( '/^ \* Version: (\S+)$/m', $main, $header );
 preg_match( "/define\('WPCMCP_VERSION','([^']+)'\)/", $main, $constant );
 preg_match( '/^Stable tag: (\S+)$/m', $readme_txt, $stable );
 
-check( 'plugin header version is 1.3.1', isset( $header[1] ) && '1.3.1' === $header[1], $header );
-check( 'WPCMCP_VERSION constant is 1.3.1', isset( $constant[1] ) && '1.3.1' === $constant[1], $constant );
-check( 'readme.txt Stable tag is 1.3.1', isset( $stable[1] ) && '1.3.1' === $stable[1], $stable );
-check( 'readme.txt has 1.3.1 changelog section', false !== strpos( $readme_txt, '= 1.3.1 =' ) );
-check( 'README.md announces Release 1.3.1', false !== strpos( $readme_md, 'Release 1.3.1' ) );
-check( '00-legacy.sh checks version 1.3.1', false !== strpos( $legacy_sh, 'grep -q "1.3.1" "$PLUGIN/wp-control-mcp.php"' ) );
+check( 'plugin header version is 1.4.0', isset( $header[1] ) && '1.4.0' === $header[1], $header );
+check( 'WPCMCP_VERSION constant is 1.4.0', isset( $constant[1] ) && '1.4.0' === $constant[1], $constant );
+check( 'readme.txt Stable tag is 1.4.0', isset( $stable[1] ) && '1.4.0' === $stable[1], $stable );
+check( 'readme.txt has 1.4.0 changelog section', false !== strpos( $readme_txt, '= 1.4.0 =' ) );
+check( 'README.md announces Release 1.4.0', false !== strpos( $readme_md, 'Release 1.4.0' ) );
+check( '00-legacy.sh checks version 1.4.0', false !== strpos( $legacy_sh, 'grep -q "1.4.0" "$PLUGIN/wp-control-mcp.php"' ) );
 
 /* ---- 2. Manifests match modules; a manifest without a module is caught ---- */
 $real_orphans = z02_orphan_manifests( dirname( __DIR__ ) . '/manifest', WPT_PLUGIN . '/modules' );
