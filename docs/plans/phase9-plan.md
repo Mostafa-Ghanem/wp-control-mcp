@@ -98,7 +98,7 @@ Later tasks use exactly these. A change needs the coordinator.
 | Contract | Built by | Used by |
 |---|---|---|
 | `WPCMCP_Page_Support::lock_conflict( $post_id )` → `true` or 409 `wpcmcp_content_locked` | F03 | E03, C04, ED1, KT1 |
-| `WPCMCP_Elementor_Support::save_exact( $post_id, $elements )` | E03 | ED1, EL3, EL4 |
+| `WPCMCP_Elementor_Support::save_exact( $post_id, $elements, $restoring = false )`; `true` only to put back a checkpoint | E03 | ED1, EL3, EL4 |
 | `WPCMCP_Elementor_Write_Abilities::sanitize_settings_patch( $patch, $widget_type )` | E03 | ED1 |
 | `WPCMCP_Checkpoint_Info::describe( $checkpoint_id )` and the output field `checkpoint` | V03 | GR1, AD2 |
 | Optional `public` callback in a checkpoint restorer | V03 | ED1, EL2, KT1 |

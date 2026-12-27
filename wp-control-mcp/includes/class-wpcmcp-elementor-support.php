@@ -3,6 +3,8 @@
 defined( 'ABSPATH' ) || exit;
 
 final class WPCMCP_Elementor_Support {
+	const DATA_META = '_elementor_data';
+
 	private static $sensitive_key_pattern = '/(^|[_-])(password|passwd|secret|token|api[_-]?key|authorization|access[_-]?key|private[_-]?key|client[_-]?secret)([_-]|$)/i';
 
 	public static function load_elementor_page( $input ) {
@@ -43,6 +45,76 @@ final class WPCMCP_Elementor_Support {
 		if ( is_wp_error( $document ) ) { return $document; }
 		$elements = $document->get_elements_data();
 		return is_array( $elements ) ? $elements : array();
+	}
+
+	/**
+	 * Save a whole element tree exactly as given, then drop the element cache and regenerate the page CSS.
+	 *
+	 * Elementor filters the whole tree with kses on save when the user has no unfiltered_html, and can leave out elements
+	 * of inactive plugins. When the stored tree differs, it is written directly, which runs no filter at all.
+	 *
+	 * Contract: $elements may contain only values already stored on this document, plus client values that passed
+	 * WPCMCP_Elementor_Write_Abilities::sanitize_settings_patch(). Unsanitized client input must never reach this method.
+	 *
+	 * $restoring is for putting back a checkpoint only. Elementor runs hooks of other plugins after it stored the filtered
+	 * tree. When one of them throws, a new change stops here, but a checkpoint must still be written whole.
+	 *
+	 * @return true|WP_Error
+	 */
+	public static function save_exact( $post_id, $elements, $restoring = false ) {
+		$post_id  = absint( $post_id );
+		$document = self::get_document( $post_id );
+		if ( is_wp_error( $document ) ) { return $document; }
+		$expected = self::as_stored( $elements );
+		if ( is_wp_error( $expected ) ) { return $expected; }
+
+		try {
+			// This also checks that the user may edit the document. Nothing below runs when it refuses.
+			if ( ! $document->save( array( 'elements' => $expected ) ) ) {
+				return new WP_Error( 'wpcmcp_elementor_save_failed', __( 'Elementor did not confirm the document save.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+			}
+		} catch ( Throwable $error ) {
+			if ( ! $restoring ) {
+				return new WP_Error( 'wpcmcp_elementor_save_failed', __( 'Elementor failed while saving the document.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+			}
+		}
+		try {
+			$stored = self::get_raw_data( $post_id );
+			if ( $stored !== $expected ) {
+				update_post_meta( $post_id, self::DATA_META, wp_slash( wp_json_encode( $expected ) ) );
+				$stored = self::get_raw_data( $post_id );
+			}
+		} catch ( Throwable $error ) {
+			return new WP_Error( 'wpcmcp_elementor_save_failed', __( 'Elementor failed while saving the document.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		}
+		if ( $stored !== $expected ) {
+			return new WP_Error( 'wpcmcp_elementor_save_mismatch', __( 'The stored Elementor data does not match the data to save.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		}
+
+		delete_post_meta( $post_id, '_elementor_element_cache' );
+		return self::regenerate_page_css( $post_id );
+	}
+
+	/** The tree as it reads back after storage as JSON, so that two trees can be compared with ===. */
+	public static function as_stored( $elements ) {
+		$json = is_array( $elements ) ? wp_json_encode( $elements ) : false;
+		$out  = is_string( $json ) ? json_decode( $json, true ) : null;
+		if ( ! is_array( $out ) ) {
+			return new WP_Error( 'wpcmcp_elementor_data_invalid', __( 'The Elementor data cannot be encoded.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		}
+		return $out;
+	}
+
+	public static function regenerate_page_css( $post_id ) {
+		if ( ! class_exists( '\\Elementor\\Core\\Files\\CSS\\Post' ) ) {
+			return new WP_Error( 'wpcmcp_elementor_css_unavailable', __( 'Elementor CSS generator is unavailable.', 'wp-control-mcp' ), array( 'status' => 503 ) );
+		}
+		try {
+			\Elementor\Core\Files\CSS\Post::create( $post_id )->update();
+		} catch ( Throwable $error ) {
+			return new WP_Error( 'wpcmcp_elementor_css_failed', __( 'Elementor could not regenerate the page CSS.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		}
+		return true;
 	}
 
 	public static function normalize_nodes( $nodes, $parent_id = '', $depth = 0, $path = '' ) {

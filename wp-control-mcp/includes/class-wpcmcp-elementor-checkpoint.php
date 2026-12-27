@@ -75,34 +75,9 @@ final class WPCMCP_Elementor_Checkpoint {
 			return new WP_Error( 'wpcmcp_checkpoint_corrupt', __( 'Checkpoint data is invalid.', 'wp-control-mcp' ), array( 'status' => 500 ) );
 		}
 
-		$page_id  = absint( $payload['page_id'] );
-		$document = self::get_document( $page_id );
-		if ( is_wp_error( $document ) ) {
-			return $document;
-		}
-
-		try {
-			$saved = $document->save( array( 'elements' => $payload['elements'] ) );
-		} catch ( Throwable $error ) {
-			return new WP_Error( 'wpcmcp_checkpoint_restore_failed', $error->getMessage(), array( 'status' => 500 ) );
-		}
-
-		if ( ! $saved ) {
-			return new WP_Error( 'wpcmcp_checkpoint_restore_failed', __( 'Elementor did not confirm checkpoint restoration.', 'wp-control-mcp' ), array( 'status' => 500 ) );
-		}
-
-		return true;
-	}
-
-	private static function get_document( $page_id ) {
-		if ( ! class_exists( '\\Elementor\\Plugin' ) || ! isset( \Elementor\Plugin::$instance->documents ) ) {
-			return new WP_Error( 'wpcmcp_elementor_unavailable', __( 'Elementor runtime is unavailable.', 'wp-control-mcp' ), array( 'status' => 503 ) );
-		}
-		$document = \Elementor\Plugin::$instance->documents->get( $page_id );
-		if ( ! $document || ! $document->is_editable_by_current_user() ) {
-			return new WP_Error( 'wpcmcp_elementor_document_forbidden', __( 'The Elementor document is unavailable or not editable by the current user.', 'wp-control-mcp' ), array( 'status' => 403 ) );
-		}
-		return $document;
+		// save_exact() calls $document->save() first and writes the exact tree when Elementor changed it.
+		// The snapshot holds only values that were stored on this document.
+		return WPCMCP_Elementor_Support::save_exact( absint( $payload['page_id'] ), $payload['elements'], true );
 	}
 
 	private static function prune( $page_id ) {

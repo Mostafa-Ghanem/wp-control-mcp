@@ -24,11 +24,14 @@ final class WPCMCP_Elementor_Write_Abilities {
 			return new WP_Error( 'wpcmcp_elementor_widget_id_invalid', __( 'A valid Elementor widget ID is required.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
 
-		$patch = isset( $input['settings_patch'] ) ? self::sanitize_patch( $input['settings_patch'] ) : new WP_Error( 'wpcmcp_elementor_patch_required', __( 'settings_patch is required.', 'wp-control-mcp' ), array( 'status' => 400 ) );
+		$patch = isset( $input['settings_patch'] ) ? self::sanitize_settings_patch( $input['settings_patch'] ) : new WP_Error( 'wpcmcp_elementor_patch_required', __( 'settings_patch is required.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		if ( is_wp_error( $patch ) ) { return $patch; }
 		if ( empty( $patch ) ) {
 			return new WP_Error( 'wpcmcp_elementor_patch_empty', __( 'settings_patch must contain at least one setting.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
+
+		$lock = WPCMCP_Page_Support::lock_conflict( $page->ID );
+		if ( is_wp_error( $lock ) ) { return $lock; }
 
 		$document = self::get_document( $page->ID );
 		if ( is_wp_error( $document ) ) { return $document; }
@@ -39,6 +42,8 @@ final class WPCMCP_Elementor_Write_Abilities {
 
 		$raw = WPCMCP_Elementor_Support::get_raw_data( $page->ID );
 		if ( is_wp_error( $raw ) ) { return $raw; }
+		$raw = WPCMCP_Elementor_Support::as_stored( $raw );
+		if ( is_wp_error( $raw ) ) { return $raw; }
 		$current_settings = self::find_widget_settings( $raw, $widget_id );
 		if ( is_wp_error( $current_settings ) ) { return $current_settings; }
 		$widget_type = self::find_widget_type( $raw, $widget_id );
@@ -47,12 +52,17 @@ final class WPCMCP_Elementor_Write_Abilities {
 				return new WP_Error( 'wpcmcp_elementor_setting_not_present', sprintf( __( 'The setting key "%s" is not present on this widget; the safe-write slice only patches existing top-level settings.', 'wp-control-mcp' ), sanitize_text_field( (string) $patch_key ) ), array( 'status' => 400 ) );
 			}
 		}
-		if ( 'form' === $widget_type ) {
+		$dynamic = self::check_dynamic_values( $current_settings, self::merge_patch( $current_settings, $patch ) );
+		if ( is_wp_error( $dynamic ) ) { return $dynamic; }
+		// "form" is the widget of Elementor Pro, "e-form" the form element of Elementor V4.
+		if ( in_array( $widget_type, array( 'form', 'e-form' ), true ) ) {
 			$recipient_confirmation = self::confirm_form_recipient_changes( $current_settings, self::merge_patch( $current_settings, $patch ), $input );
 			if ( is_wp_error( $recipient_confirmation ) ) { return $recipient_confirmation; }
 		}
 		$plan = self::build_widget_patch( $raw, $widget_id, $patch );
 		if ( is_wp_error( $plan ) ) { return $plan; }
+		$planned = WPCMCP_Elementor_Support::as_stored( $plan['elements'] );
+		if ( is_wp_error( $planned ) ) { return $planned; }
 
 		if ( ! empty( $input['dry_run'] ) ) {
 			return array(
@@ -71,25 +81,15 @@ final class WPCMCP_Elementor_Write_Abilities {
 		if ( is_wp_error( $checkpoint_id ) ) { return $checkpoint_id; }
 
 		$before = array( 'widget_id' => $widget_id, 'settings' => $plan['before_settings'] );
-		$save   = self::save_elements( $page->ID, $plan['elements'] );
+		// save_exact() calls $document->save() first. The planned tree holds only stored values and the sanitized patch.
+		$save = WPCMCP_Elementor_Support::save_exact( $page->ID, $planned );
 		if ( is_wp_error( $save ) ) {
-			$rollback = WPCMCP_Elementor_Checkpoint::restore( $checkpoint_id );
-			WPCMCP_Audit::log( 'elementor-update-widget', 'update', 'page', $page->ID, $before, array(), 'failed', $save->get_error_code(), $checkpoint_id );
-			return self::with_rollback_data( $save, $checkpoint_id, $rollback );
+			return self::roll_back( $save, $checkpoint_id, $page->ID, $raw, $before );
 		}
 
-		$verify = self::verify_widget_patch( $page->ID, $widget_id, $patch );
+		$verify = self::verify_saved_tree( $page->ID, $planned, $widget_id );
 		if ( is_wp_error( $verify ) ) {
-			$rollback = WPCMCP_Elementor_Checkpoint::restore( $checkpoint_id );
-			WPCMCP_Audit::log( 'elementor-update-widget', 'update', 'page', $page->ID, $before, array(), 'rolled_back', $verify->get_error_code(), $checkpoint_id );
-			return self::with_rollback_data( $verify, $checkpoint_id, $rollback );
-		}
-
-		$css = self::regenerate_page_css( $page->ID );
-		if ( is_wp_error( $css ) ) {
-			$rollback = WPCMCP_Elementor_Checkpoint::restore( $checkpoint_id );
-			WPCMCP_Audit::log( 'elementor-update-widget', 'update', 'page', $page->ID, $before, array(), 'rolled_back', $css->get_error_code(), $checkpoint_id );
-			return self::with_rollback_data( $css, $checkpoint_id, $rollback );
+			return self::roll_back( $verify, $checkpoint_id, $page->ID, $raw, $before );
 		}
 
 		$after_page = get_post( $page->ID );
@@ -120,7 +120,7 @@ final class WPCMCP_Elementor_Write_Abilities {
 	public static function regenerate_css( $input = array() ) {
 		$page = WPCMCP_Elementor_Support::load_elementor_page( $input );
 		if ( is_wp_error( $page ) ) { return $page; }
-		$result = self::regenerate_page_css( $page->ID );
+		$result = WPCMCP_Elementor_Support::regenerate_page_css( $page->ID );
 		if ( is_wp_error( $result ) ) { return $result; }
 		$request_id = WPCMCP_Audit::log( 'elementor-regenerate-css', 'maintenance', 'page', $page->ID, array(), array( 'css_regenerated' => true ), 'success' );
 		return array( 'page' => WPCMCP_Elementor_Support::page_meta( get_post( $page->ID ) ), 'css_regenerated' => true, 'cache_cleared' => false, 'audit_request_id' => $request_id );
@@ -144,20 +144,6 @@ final class WPCMCP_Elementor_Write_Abilities {
 		return false;
 	}
 
-	private static function save_elements( $page_id, $elements ) {
-		$document = self::get_document( $page_id );
-		if ( is_wp_error( $document ) ) { return $document; }
-		try {
-			$saved = $document->save( array( 'elements' => $elements ) );
-		} catch ( Throwable $error ) {
-			return new WP_Error( 'wpcmcp_elementor_save_failed', $error->getMessage(), array( 'status' => 500 ) );
-		}
-		if ( ! $saved ) {
-			return new WP_Error( 'wpcmcp_elementor_save_failed', __( 'Elementor did not confirm the document save.', 'wp-control-mcp' ), array( 'status' => 500 ) );
-		}
-		return true;
-	}
-
 	private static function get_document( $page_id ) {
 		if ( ! class_exists( '\\Elementor\\Plugin' ) || ! isset( \Elementor\Plugin::$instance->documents ) ) {
 			return new WP_Error( 'wpcmcp_elementor_unavailable', __( 'Elementor runtime is unavailable.', 'wp-control-mcp' ), array( 'status' => 503 ) );
@@ -167,19 +153,6 @@ final class WPCMCP_Elementor_Write_Abilities {
 			return new WP_Error( 'wpcmcp_elementor_document_forbidden', __( 'The Elementor document is unavailable or not editable by the current user.', 'wp-control-mcp' ), array( 'status' => 403 ) );
 		}
 		return $document;
-	}
-
-	private static function regenerate_page_css( $page_id ) {
-		if ( ! class_exists( '\\Elementor\\Core\\Files\\CSS\\Post' ) ) {
-			return new WP_Error( 'wpcmcp_elementor_css_unavailable', __( 'Elementor CSS generator is unavailable.', 'wp-control-mcp' ), array( 'status' => 503 ) );
-		}
-		try {
-			$css_file = \Elementor\Core\Files\CSS\Post::create( $page_id );
-			$css_file->update();
-		} catch ( Throwable $error ) {
-			return new WP_Error( 'wpcmcp_elementor_css_failed', $error->getMessage(), array( 'status' => 500 ) );
-		}
-		return true;
 	}
 
 	private static function clear_page_cache( $page_id ) {
@@ -233,15 +206,27 @@ final class WPCMCP_Elementor_Write_Abilities {
 		}
 	}
 
-	private static function verify_widget_patch( $page_id, $widget_id, $patch ) {
+	// Automatic rollback. What the audit and the client are told comes from reading the tree again, not from the restore call.
+	private static function roll_back( $error, $checkpoint_id, $page_id, $original, $before ) {
+		try {
+			WPCMCP_Elementor_Checkpoint::restore( $checkpoint_id );
+			$now = WPCMCP_Elementor_Support::get_raw_data( $page_id );
+			$now = is_wp_error( $now ) ? $now : WPCMCP_Elementor_Support::as_stored( $now );
+		} catch ( Throwable $failure ) {
+			$now = null;
+		}
+		$restored = is_array( $now ) && $now === $original;
+		WPCMCP_Audit::log( 'elementor-update-widget', 'update', 'page', $page_id, $before, array(), $restored ? 'rolled_back' : 'failed', $error->get_error_code(), $checkpoint_id );
+		return self::with_rollback_data( $error, $checkpoint_id, $restored );
+	}
+
+	private static function verify_saved_tree( $page_id, $planned, $widget_id ) {
 		$raw = WPCMCP_Elementor_Support::get_raw_data( $page_id );
 		if ( is_wp_error( $raw ) ) { return $raw; }
-		$settings = self::find_widget_settings( $raw, $widget_id );
-		if ( is_wp_error( $settings ) ) { return $settings; }
-		if ( ! self::patch_matches( $settings, $patch ) ) {
-			return new WP_Error( 'wpcmcp_elementor_verification_failed', __( 'The saved Elementor widget does not match the requested patch.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		if ( $raw !== $planned ) {
+			return new WP_Error( 'wpcmcp_elementor_verification_failed', __( 'The saved Elementor data does not match the planned change.', 'wp-control-mcp' ), array( 'status' => 500 ) );
 		}
-		return $settings;
+		return self::find_widget_settings( $raw, $widget_id );
 	}
 
 	private static function find_widget_settings( $nodes, $widget_id ) {
@@ -262,7 +247,8 @@ final class WPCMCP_Elementor_Write_Abilities {
 		foreach ( $nodes as $node ) {
 			if ( ! is_array( $node ) ) { continue; }
 			if ( isset( $node['id'] ) && (string) $node['id'] === $widget_id ) {
-				return isset( $node['widgetType'] ) ? sanitize_key( (string) $node['widgetType'] ) : '';
+				$type = ! empty( $node['widgetType'] ) ? $node['widgetType'] : ( isset( $node['elType'] ) ? $node['elType'] : '' );
+				return sanitize_key( (string) $type );
 			}
 			if ( isset( $node['elements'] ) && is_array( $node['elements'] ) ) {
 				$found = self::find_widget_type( $node['elements'], $widget_id );
@@ -317,8 +303,9 @@ final class WPCMCP_Elementor_Write_Abilities {
 			$values = array();
 			array_walk_recursive(
 				$value,
-				static function ( $item ) use ( &$values ) {
-					if ( is_string( $item ) ) { $values[] = $item; }
+				static function ( $item, $key ) use ( &$values ) {
+					// V4 wraps each value as {"$$type": …, "value": …}. The type is not a destination.
+					if ( is_string( $item ) && '$$type' !== $key ) { $values[] = $item; }
 				}
 			);
 			return implode( ', ', $values );
@@ -326,16 +313,31 @@ final class WPCMCP_Elementor_Write_Abilities {
 		return is_scalar( $value ) ? (string) $value : '';
 	}
 
-	private static function patch_matches( $settings, $patch ) {
-		foreach ( $patch as $key => $value ) {
-			if ( ! array_key_exists( $key, $settings ) ) { return false; }
-			if ( is_array( $value ) && self::is_assoc( $value ) ) {
-				if ( ! is_array( $settings[ $key ] ) || ! self::patch_matches( $settings[ $key ], $value ) ) { return false; }
-			} elseif ( $settings[ $key ] !== $value ) {
-				return false;
-			}
+	/** A patch is merged into the stored value, so it could change the tag inside a dynamic value without naming its type. */
+	private static function check_dynamic_values( $before, $after ) {
+		$old = self::dynamic_values( $before );
+		foreach ( self::dynamic_values( $after ) as $path => $value ) {
+			if ( ! array_key_exists( $path, $old ) || $old[ $path ] !== $value ) { return self::dynamic_blocked(); }
 		}
 		return true;
+	}
+
+	private static function dynamic_values( $settings, $path = '' ) {
+		$found = array();
+		foreach ( $settings as $key => $value ) {
+			if ( ! is_array( $value ) ) { continue; }
+			$here = $path . '/' . $key;
+			if ( isset( $value['$$type'] ) && 'dynamic' === $value['$$type'] ) {
+				$found[ $here ] = $value;
+			} else {
+				$found += self::dynamic_values( $value, $here );
+			}
+		}
+		return $found;
+	}
+
+	private static function dynamic_blocked() {
+		return new WP_Error( 'wpcmcp_elementor_setting_blocked', __( 'Dynamic tags cannot be added or changed here. Leave them out of the patch, or replace one with a plain value.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 	}
 
 	private static function merge_patch( $base, $patch ) {
@@ -347,6 +349,16 @@ final class WPCMCP_Elementor_Write_Abilities {
 			}
 		}
 		return $base;
+	}
+
+	/**
+	 * The only way client settings may enter a tree that goes to WPCMCP_Elementor_Support::save_exact().
+	 * The rules do not depend on the widget type yet.
+	 *
+	 * @return array|WP_Error
+	 */
+	public static function sanitize_settings_patch( $patch, $widget_type = '' ) {
+		return self::sanitize_patch( $patch );
 	}
 
 	private static function sanitize_patch( $patch ) {
@@ -368,10 +380,15 @@ final class WPCMCP_Elementor_Write_Abilities {
 			if ( ! is_string( $value ) || ! preg_match( '/^[A-Za-z0-9-]{1,64}$/', $value ) ) {
 				return new WP_Error( 'wpcmcp_elementor_atomic_type_invalid', __( 'Atomic $$type must be a short alphanumeric type identifier.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 			}
-			return sanitize_key( $value );
+			$type = sanitize_key( $value );
+			// The V4 form of __dynamic__: it can render any dynamic tag, also a shortcode.
+			if ( 'dynamic' === $type ) {
+				return self::dynamic_blocked();
+			}
+			return $type;
 		}
 		if ( '' !== $key ) {
-			if ( ! preg_match( '/^[A-Za-z0-9_-]{1,128}$/', $key ) || '__globals__' === $key || preg_match( self::$blocked_key_pattern, $key ) ) {
+			if ( ! preg_match( '/^[A-Za-z0-9_-]{1,128}$/', $key ) || '__globals__' === $key || '__dynamic__' === strtolower( $key ) || preg_match( self::$blocked_key_pattern, $key ) ) {
 				return new WP_Error( 'wpcmcp_elementor_setting_blocked', sprintf( __( 'The Elementor setting key "%s" is blocked in the safe-write slice.', 'wp-control-mcp' ), sanitize_text_field( $key ) ), array( 'status' => 400 ) );
 			}
 		}
@@ -399,11 +416,11 @@ final class WPCMCP_Elementor_Write_Abilities {
 		return array_keys( $array ) !== range( 0, count( $array ) - 1 );
 	}
 
-	private static function with_rollback_data( $error, $checkpoint_id, $rollback ) {
+	private static function with_rollback_data( $error, $checkpoint_id, $restored ) {
 		$data = $error->get_error_data();
 		$data = is_array( $data ) ? $data : array( 'status' => 500 );
 		$data['checkpoint_id']    = (int) $checkpoint_id;
-		$data['rollback_success'] = ! is_wp_error( $rollback );
+		$data['rollback_success'] = (bool) $restored;
 		return new WP_Error( $error->get_error_code(), $error->get_error_message(), $data );
 	}
 
