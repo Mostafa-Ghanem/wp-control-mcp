@@ -12,7 +12,15 @@ namespace RankMath\Redirections {
 	}
 	class Redirection {
 		private $data;
-		public static function from( $data ) { $r = new self(); $r->data = $data; return $r; }
+		public static function from( $data ) {
+			// Like the native model: a leading slash is cut and the rest kept, anything else is URL-decoded.
+			foreach ( $data['sources'] as $i => $s ) {
+				$p = trim( strip_tags( $s['pattern'] ) );
+				if ( 'exact' === $s['comparison'] ) { $p = '/' === $p[0] ? ltrim( $p, '/' ) : urldecode( $p ); }
+				$data['sources'][ $i ] = array( 'ignore' => empty( $s['ignore'] ) ? '' : 'case', 'pattern' => $p, 'comparison' => $s['comparison'] );
+			}
+			$r = new self(); $r->data = $data; return $r;
+		}
 		public function save() {
 			if ( ! empty( $GLOBALS['rm_fail_save'] ) ) { return false; }
 			$d = $this->data; $id = $d['id'] ?? ++$GLOBALS['rm_next'];
@@ -78,6 +86,7 @@ namespace {
 	check( 'unknown module is refused', 'ability_invalid_input' === code( call( 'rank-math-module-set', array( 'module' => 'link-counter', 'active' => false, 'dry_run' => true ) ) ) );
 	check( 'unavailable module is refused', 'wpcmcp_rank_math_unavailable' === code( w( 'rank-math-module-set', array( 'module' => 'image-seo', 'active' => true ) ) ) );
 	check( 'a string boolean is refused', 'ability_invalid_input' === code( call( 'rank-math-module-set', array( 'module' => 'sitemap', 'active' => 'true', 'dry_run' => true ) ) ) );
+	check( 'the callback itself refuses a value that is not a boolean', 'wpcmcp_rank_math_invalid_value' === code( WPCMCP_Rank_Math_Operations::module_set( array( 'module' => 'redirections', 'active' => 'true', 'dry_run' => true ) ) ) );
 	$GLOBALS['wps']['denied'] = array( 'rank_math_sitemap' );
 	check( 'the Rank Math capability is needed', 'wpcmcp_forbidden' === code( w( 'rank-math-module-set', array( 'module' => 'sitemap', 'active' => true ) ) ) );
 	$GLOBALS['wps']['denied'] = array( 'manage_options' );
@@ -98,6 +107,10 @@ namespace {
 	check( 'external destination is refused', is_wp_error( create( '/e', 'https://other.test/' ) ) );
 	$GLOBALS['rm_rows'][50] = array( 'id' => '50', 'sources' => array( array( 'pattern' => 'blog', 'comparison' => 'start' ) ), 'url_to' => 'https://example.test/z', 'header_code' => '301', 'status' => 'active' );
 	check( 'a wildcard match is ambiguous', 'wpcmcp_rank_math_redirect_ambiguous' === code( create( '/blog/post' ) ) );
+	$GLOBALS['rm_rows'][50]['sources'] = array( array( 'pattern' => 'shop/', 'comparison' => 'start' ) );
+	check( 'a start pattern matches without its end slash, as Rank Math does', 'wpcmcp_rank_math_redirect_ambiguous' === code( create( '/shopping' ) ) );
+	$GLOBALS['rm_rows'][50]['sources'] = array( array( 'pattern' => '^news-\\\\d+$', 'comparison' => 'regex' ) );
+	check( 'a regex stored with doubled backslashes still matches', 'wpcmcp_rank_math_redirect_ambiguous' === code( create( '/news-12' ) ) );
 	unset( $GLOBALS['rm_rows'][50] );
 	$GLOBALS['rm_next'] = 1;
 	$x = restore_cp( $cp );
@@ -122,6 +135,16 @@ namespace {
 	unset( $GLOBALS['rm_rows'][ $id ] );
 	$x = restore_cp( $r['checkpoint_id'] );
 	check( 'an expired trash entry fails in a controlled way', is_wp_error( $x ), $x );
+
+	fixture();
+	$r = create( '/%D8%B9%D9%86-old' );
+	check( 'an encoded source is stored decoded, the form Rank Math compares', ! is_wp_error( $r ) && 'عن-old' === $GLOBALS['rm_rows'][1]['sources'][0]['pattern'], $r );
+	$x = is_wp_error( $r ) ? $r : restore_cp( $r['checkpoint_id'] );
+	check( 'an encoded source can be restored', ! is_wp_error( $x ) && 'trashed' === $GLOBALS['rm_rows'][1]['status'], $x );
+	$GLOBALS['rm_rows'][7] = array( 'id' => '7', 'sources' => array( array( 'pattern' => 'a+b%20c', 'comparison' => 'exact', 'ignore' => '' ) ), 'url_to' => 'https://example.test/t', 'header_code' => '301', 'status' => 'active' );
+	$r = w( 'rank-math-redirection-update', array( 'id' => 7, 'code' => 302 ) );
+	check( 'an update keeps the stored pattern as it is', ! is_wp_error( $r ) && 'a+b%20c' === $GLOBALS['rm_rows'][7]['sources'][0]['pattern'], $r );
+	check( 'a source that Rank Math would strip is refused', 'wpcmcp_rank_math_redirect_invalid' === code( create( '/a%3Cb%3E' ) ) && 'wpcmcp_rank_math_redirect_invalid' === code( create( '/a%20' ) ) );
 
 	fixture();
 	$GLOBALS['rm_corrupt'] = true;
@@ -172,5 +195,9 @@ namespace {
 	WPCMCP_Guardrails::save( array(), 'allow' );
 	define( 'REDIRECTION_VERSION', '5.0' );
 	check( 'an active other provider that cannot be read is refused', 'wpcmcp_rank_math_redirect_overlap' === code( create( '/x' ) ) );
+	eval( 'class WPCMCP_Redirect_Support { static function ensure_redirection_available() { return true; } static function fetch_all_redirects() { return array( array( "url" => "/back", "regex" => false ) ); } static function normalize_item( $r ) { return $r; } }' );
+	check( 'a destination that the other provider redirects is refused', 'wpcmcp_rank_math_redirect_overlap' === code( create( '/x', '/back' ) ) );
+	$r = create( '/x', '/free' );
+	check( 'unrelated routes of the other provider do not block', ! is_wp_error( $r ), $r );
 	finish();
 }

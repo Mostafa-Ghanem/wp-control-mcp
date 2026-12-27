@@ -230,7 +230,11 @@ final class WPCMCP_Rank_Math_Operations {
 
 	public static function module_set( $input = array() ) {
 		$slug   = isset( $input['module'] ) ? (string) $input['module'] : '';
-		$active = isset( $input['active'] ) && true === $input['active'];
+		// REST accepts "true" and 1 for a boolean; reading those as false would switch the module off.
+		if ( ! isset( $input['active'] ) || ! is_bool( $input['active'] ) ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'active must be a JSON boolean.', 'wp-control-mcp' ), 400 );
+		}
+		$active = $input['active'];
 		$check  = self::check_module( $slug );
 		if ( is_wp_error( $check ) ) {
 			return $check;
@@ -395,8 +399,10 @@ final class WPCMCP_Rank_Math_Operations {
 	}
 
 	private static function matches( $source, $path ) {
-		$pattern = $source['pattern'];
+		// Rank Math cuts end slashes from these patterns, strips slashes from a regex, and compares the decoded path.
+		$pattern = 'regex' === $source['comparison'] ? $source['pattern'] : rtrim( $source['pattern'], '/' );
 		$needle  = self::key( $pattern );
+		$path    = urldecode( $path );
 		foreach ( array( $path, '/' . $path, $path . '/' ) as $subject ) {
 			switch ( $source['comparison'] ) {
 				case 'exact':
@@ -413,7 +419,10 @@ final class WPCMCP_Rank_Math_Operations {
 					break;
 				default:
 					// A pattern that fails to run counts as a match: overlap cannot be ruled out.
-					$hit = 0 !== @preg_match( '#' . str_replace( '#', '\#', $pattern ) . '#i', $subject ); // phpcs:ignore
+					$hit = false;
+					foreach ( array( $pattern, stripslashes( $pattern ) ) as $regex ) {
+						$hit = $hit || 0 !== @preg_match( '#' . str_replace( '#', '\#', $regex ) . '#i', $subject ); // phpcs:ignore
+					}
 			}
 			if ( $hit ) {
 				return true;
@@ -460,7 +469,7 @@ final class WPCMCP_Rank_Math_Operations {
 	}
 
 	/* Rank Math writes are refused when the Redirection plugin is active and could route the same path. */
-	private static function check_other_provider( $source ) {
+	private static function check_other_provider( $source, $destination ) {
 		$overlap = self::error( 'wpcmcp_rank_math_redirect_overlap', __( 'The Redirection plugin is active and overlapping routing could not be ruled out.', 'wp-control-mcp' ) );
 		$loaded  = class_exists( 'WPCMCP_Redirect_Support' );
 		$present = defined( 'REDIRECTION_VERSION' ) || ( $loaded && true === WPCMCP_Redirect_Support::ensure_redirection_available() );
@@ -476,7 +485,8 @@ final class WPCMCP_Rank_Math_Operations {
 		}
 		foreach ( $all as $raw ) {
 			$item = WPCMCP_Redirect_Support::normalize_item( $raw );
-			if ( $item['regex'] || self::key( (string) parse_url( $item['url'], PHP_URL_PATH ) ) === self::key( $source ) ) {
+			// A destination it routes onward could lead back to the source.
+			if ( $item['regex'] || in_array( self::key( (string) parse_url( $item['url'], PHP_URL_PATH ) ), array( self::key( $source ), self::key( $destination ) ), true ) ) {
 				return $overlap;
 			}
 		}
@@ -485,8 +495,15 @@ final class WPCMCP_Rank_Math_Operations {
 
 	/* Native model save: creates, or updates the given ID. Returns the ID or WP_Error. */
 	private static function save( $record ) {
+		$sources = $record['sources'];
+		foreach ( $sources as $i => $source ) {
+			if ( 'exact' === $source['comparison'] ) {
+				// Without the slash Rank Math decodes the pattern again.
+				$sources[ $i ]['pattern'] = '/' . ltrim( $source['pattern'], '/' );
+			}
+		}
 		$data = array(
-			'sources'     => $record['sources'],
+			'sources'     => $sources,
 			'url_to'      => $record['url_to'],
 			'header_code' => (string) $record['header_code'],
 			'status'      => $record['status'],
@@ -558,6 +575,11 @@ final class WPCMCP_Rank_Math_Operations {
 		if ( is_wp_error( $source ) ) {
 			return $source;
 		}
+		// Rank Math compares with the decoded request path.
+		$source = urldecode( $source );
+		if ( trim( wp_strip_all_tags( $source, true ) ) !== $source || preg_match( '/[<>]/', $source ) || ! preg_match( '//u', $source ) ) {
+			return self::error( 'wpcmcp_rank_math_redirect_invalid', __( 'Rank Math cannot store this source path exactly.', 'wp-control-mcp' ), 400 );
+		}
 		if ( '' === $source || self::protected_path( $source ) ) {
 			return self::protected_error();
 		}
@@ -565,7 +587,7 @@ final class WPCMCP_Rank_Math_Operations {
 		if ( is_wp_error( $destination ) ) {
 			return $destination;
 		}
-		foreach ( array( self::check_route( $source, $destination, 0 ), self::check_other_provider( $source ) ) as $problem ) {
+		foreach ( array( self::check_route( $source, $destination, 0 ), self::check_other_provider( $source, $destination ) ) as $problem ) {
 			if ( is_wp_error( $problem ) ) {
 				return $problem;
 			}
@@ -664,7 +686,8 @@ final class WPCMCP_Rank_Math_Operations {
 		}
 		if ( 'delete' !== $operation ) {
 			$next = array_merge( $record, $changes );
-			foreach ( array( self::check_route( $source, trim( self::path_of( $next['url_to'] ), '/' ), $id ), self::check_other_provider( $source ) ) as $problem ) {
+			$to   = trim( self::path_of( $next['url_to'] ), '/' );
+			foreach ( array( self::check_route( $source, $to, $id ), self::check_other_provider( $source, $to ) ) as $problem ) {
 				if ( is_wp_error( $problem ) ) {
 					return $problem;
 				}

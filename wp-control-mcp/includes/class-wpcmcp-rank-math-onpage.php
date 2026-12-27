@@ -145,6 +145,10 @@ final class WPCMCP_Rank_Math_Onpage {
 		foreach ( $keys as $key ) {
 			$rows = get_post_meta( $post->ID, $key, false );
 			if ( is_array( $rows ) && count( $rows ) > 1 && array_keys( $rows ) === range( 0, count( $rows ) - 1 ) ) {
+				// The Rank Math editor stores two schemas of one type as two rows, and this plugin leaves those alone.
+				if ( 0 === strpos( $key, self::SCHEMA_PREFIX ) && ! array_filter( $rows, array( __CLASS__, 'owned' ) ) ) {
+					continue;
+				}
 				return new WP_Error( 'wpcmcp_seo_ambiguous_meta', __( 'This content has duplicate SEO meta rows. Repair them in WordPress before writing.', 'wp-control-mcp' ), array( 'status' => 409 ) );
 			}
 		}
@@ -379,7 +383,7 @@ final class WPCMCP_Rank_Math_Onpage {
 				if ( ! in_array( $setting, array( '', 'summary_large_image', 'summary' ), true ) ) {
 					return self::invalid( $field );
 				}
-				$writes['rank_math_twitter_card_type'] = '' === $setting ? null : $setting;
+				$writes['rank_math_twitter_card_type'] = '' === $setting ? null : ( 'summary' === $setting ? 'summary_card' : $setting );
 			} else {
 				if ( ! is_int( $setting ) || $setting < 0 ) {
 					return self::invalid( $field );
@@ -498,6 +502,8 @@ final class WPCMCP_Rank_Math_Onpage {
 						$value = 'off' !== $value;
 					} elseif ( 'image_id' === $name ) {
 						$value = (int) $value;
+					} elseif ( 'card_type' === $name && 'summary_card' === $value ) {
+						$value = 'summary';
 					}
 					$out[ $field ][ $name ] = $value;
 					break;
