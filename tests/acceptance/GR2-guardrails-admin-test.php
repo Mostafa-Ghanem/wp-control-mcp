@@ -38,9 +38,10 @@ function delete_user_meta( $user, $key, $value = '' ) {
 	return true;
 }
 
-load_module( 'guardrails' );
+// The harness boots only what is loaded first, and the manifest check sees every loaded module.
 load_module( 'guardrails-admin' );
 manifest_check( 'guardrails-admin' );
+load_module( 'guardrails' );
 
 $G = 'WPCMCP_Guardrails';
 $A = 'WPCMCP_Guardrails_Admin';
