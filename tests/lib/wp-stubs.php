@@ -91,7 +91,8 @@ function current_user_can( $cap, ...$args ) {
 
 /* Options. */
 function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['wps']['options'] ) ? $GLOBALS['wps']['options'][ $k ] : $d; }
-function update_option( $k, $v ) { $GLOBALS['wps']['options'][ $k ] = $v; return true; }
+// WordPress sanitizes every option on write; a test that defines sanitize_option() gets that too.
+function update_option( $k, $v ) { if ( function_exists( 'sanitize_option' ) ) { $v = sanitize_option( $k, $v ); } $GLOBALS['wps']['options'][ $k ] = $v; return true; }
 function delete_option( $k ) { unset( $GLOBALS['wps']['options'][ $k ] ); return true; }
 
 /* Posts and post meta. */
