@@ -300,6 +300,15 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 ### [page-duplicate](docs/abilities/page-duplicate.md)
 - `grenada-wp-control/page-duplicate`
 
+### [rank-math-operations](docs/abilities/rank-math-operations.md)
+- `grenada-wp-control/rank-math-modules-list`
+- `grenada-wp-control/rank-math-module-set`
+- `grenada-wp-control/rank-math-redirections-list`
+- `grenada-wp-control/rank-math-redirection-create`
+- `grenada-wp-control/rank-math-redirection-update`
+- `grenada-wp-control/rank-math-redirection-delete`
+- `grenada-wp-control/rank-math-404-list`
+
 ### [redirect-manage](docs/abilities/redirect-manage.md)
 - `grenada-wp-control/redirect-update`
 - `grenada-wp-control/redirect-delete`

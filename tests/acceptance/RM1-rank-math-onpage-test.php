@@ -14,6 +14,7 @@ need( 'includes/class-wpcmcp-rank-math-onpage.php' );
 need( 'modules/content-read/class-wpcmcp-content-read.php' );
 load_module( 'rollback' );
 load_module( 'seo-content' );
+WPCMCP_SEO_Content::boot(); // The registry boots once per process.
 if ( 'yoast' === $set ) { class WPSEO_Options { public static function get( $k, $d = null ) { return true; } } }
 
 register_post_type( 'post', array( 'public' => true, 'show_ui' => true ) );
@@ -149,6 +150,19 @@ $other = WPCMCP_State_Checkpoint::create( 'content_seo', '1', 'seo-content-updat
 check( 'a checkpoint of the other provider is refused', is_wp_error( restore_cp( $other ) ) && 'Legacy' === m( 'rank_math_title' ) );
 $wrong = WPCMCP_State_Checkpoint::create( 'content_seo', '1', 'seo-content-update', array( 'seo_plugin' => 'rank_math', 'title' => 'W', 'description' => null, 'canonical' => null ) );
 check( 'a wrong resource is refused', is_wp_error( call( 'checkpoint-restore', array( 'checkpoint_id' => $wrong, 'resource_type' => 'content_seo', 'resource_id' => '3', 'dry_run' => true ) ) ) );
+
+/* A half write is compensated; a compensation that fails too is reported as such. */
+fixture();
+update_post_meta( 1, 'rank_math_title', 'Before' );
+$GLOBALS['drop']['rank_math_breadcrumb_title'] = 1;
+$r = upd( 1, array( 'title' => 'After', 'breadcrumb_title' => 'Lost' ) );
+check( 'a half write is rolled back', 'wpcmcp_write_failed' === code( $r ) && true === err( $r, 'rolled_back' ) && 'Before' === m( 'rank_math_title' ) && null === m( 'rank_math_breadcrumb_title' ), $r );
+// The new title is stored; the second field is lost and so is the write that would put the title back.
+$GLOBALS['drop']      = array( 'rank_math_breadcrumb_title' => 1 );
+$GLOBALS['drop_after'] = array( 'rank_math_title' => 1 );
+$r = upd( 1, array( 'title' => 'After', 'breadcrumb_title' => 'Lost' ) );
+check( 'a failed rollback is reported honestly', 'wpcmcp_write_failed' === code( $r ) && false === err( $r, 'rolled_back' ) && 'failed' === last_audit( 'status' ), $r );
+$GLOBALS['drop'] = $GLOBALS['drop_after'] = array();
 
 /* Page tools: same fields, page_seo checkpoint, legacy contract. */
 fixture();

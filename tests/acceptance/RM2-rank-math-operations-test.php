@@ -45,6 +45,7 @@ namespace {
 	load_module( 'rollback' );
 	load_module( 'checkpoint-info' );
 	load_module( 'rank-math-operations' );
+	WPCMCP_Rank_Math_Operations::boot(); // The registry boots once per process.
 	manifest_ops();
 	function manifest_ops() {
 		$want = preg_split( '/\s+/', trim( file_get_contents( dirname( __DIR__ ) . '/manifest/rank-math-operations.txt' ) ) ); $have = array();
@@ -131,8 +132,6 @@ namespace {
 	$GLOBALS['wps']['options']['rank_math_modules'] = array();
 	check( 'an inactive module is refused', 'wpcmcp_rank_math_unavailable' === code( create( '/x' ) ) );
 	fixture();
-	define( 'REDIRECTION_VERSION', '5.0' );
-	check( 'an active other provider that cannot be read is refused', 'wpcmcp_rank_math_redirect_overlap' === code( create( '/x' ) ) );
 	$GLOBALS['wps']['denied'] = array( 'rank_math_redirections' );
 	check( 'redirect capability is needed', 'wpcmcp_forbidden' === code( call( 'rank-math-redirections-list' ) ) );
 
@@ -154,7 +153,7 @@ namespace {
 	WPCMCP_Guardrails::save( array( array( 'type' => 'post', 'value' => 10 ) ), 'allow' );
 	check( 'a post rule blocks a site-wide module write', 'wpcmcp_guardrail_blocked' === code( w( 'rank-math-module-set', array( 'module' => 'sitemap', 'active' => true ) ) ) );
 	check( 'a post rule blocks redirecting to it', 'wpcmcp_guardrail_blocked' === code( create( '/x', '/protected' ) ) );
-	check( 'a post rule allows unrelated redirects', ! is_wp_error( create( '/y' ) ) );
+	$y = create( '/y' ); check( 'a post rule allows unrelated redirects', ! is_wp_error( $y ), $y );
 	WPCMCP_Guardrails::save( array(), 'allow' );
 	$r = create( '/guarded', '/protected' );
 	WPCMCP_Guardrails::save( array( array( 'type' => 'post', 'value' => 10 ) ), 'allow' );
@@ -163,5 +162,15 @@ namespace {
 	check( 'settings resolve conservatively', true === ( $info['site'] ?? false ) && in_array( 'seo', $info['areas'] ?? array(), true ), $info );
 	add_filter( 'wpcmcp_guardrail_resource_targets', static function ( $t, $type, $id ) { return 'custom' === $type ? array( 'posts' => array( 10 ) ) : $t; }, 10, 3 );
 	check( 'the resolver filter gets type and id', array( 'posts' => array( 10 ) ) === WPCMCP_Guardrail_Targets::resource( 'custom', '1' ) );
+	/* A module that is on but whose table is missing. */
+	fixture();
+	$GLOBALS['wpdb'] = new class() { public $prefix = 'wp_'; public function prepare( $q, $v ) { return $v; } public function get_var( $q ) { return null; } };
+	check( 'a missing table is refused', 'wpcmcp_rank_math_unavailable' === code( create( '/x' ) ) && 'wpcmcp_rank_math_unavailable' === code( call( 'rank-math-404-list' ) ) );
+	unset( $GLOBALS['wpdb'] );
+
+	// Last: the constant cannot be unset.
+	WPCMCP_Guardrails::save( array(), 'allow' );
+	define( 'REDIRECTION_VERSION', '5.0' );
+	check( 'an active other provider that cannot be read is refused', 'wpcmcp_rank_math_redirect_overlap' === code( create( '/x' ) ) );
 	finish();
 }

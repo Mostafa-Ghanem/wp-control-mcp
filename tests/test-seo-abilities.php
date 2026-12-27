@@ -74,10 +74,17 @@ function get_posts( $q ) {
 	return $ids;
 }
 function wp_delete_post( $id ) { unset( $GLOBALS['posts'][ $id ], $GLOBALS['meta'][ $id ] ); }
+function apply_filters( $hook, $value = null ) { return $value; }
+function add_filter() {}
+function current_time() { return gmdate( 'Y-m-d H:i:s' ); }
+function get_object_taxonomies() { return array(); }
 
 $inc = dirname( __DIR__ ) . '/wp-control-mcp/includes/';
 require $inc . 'class-wpcmcp-audit.php';
 require $inc . 'class-wpcmcp-page-support.php';
+require $inc . 'class-wpcmcp-state-checkpoint.php';
+require $inc . 'class-wpcmcp-guard.php';
+require $inc . 'class-wpcmcp-rank-math-onpage.php';
 require $inc . 'class-wpcmcp-seo-abilities.php';
 require $inc . 'class-wpcmcp-user-enum-abilities.php';
 require $inc . 'class-wpcmcp-abilities.php';
@@ -152,7 +159,7 @@ if ( 'none' === $scenario || 'both' === $scenario ) {
 	ok( 'wpcmcp_seo_invalid_value' === code( update( array( 'title' => str_repeat( 'a', 501 ) ) ) ), 'title too long' );
 	ok( 'wpcmcp_seo_invalid_value' === code( update( array( 'title' => array( 'x' ) ) ) ), 'non-string title' );
 	ok( 'wpcmcp_seo_invalid_value' === code( update( array( 'title' => '<b></b>' ) ) ), 'markup-only title does not clear' );
-	ok( 0 === count_type( 'wpcmcp_seo_ckpt' ), 'rejected calls create no checkpoint' );
+	ok( 0 === count_type( 'wpcmcp_state_cp' ), 'rejected calls create no checkpoint' );
 
 	reset_state();
 	$title = 'My %date% %%category%% "quoted" \\ title';
@@ -162,7 +169,7 @@ if ( 'none' === $scenario || 'both' === $scenario ) {
 	ok( 'Line one line two bold' === get_post_meta( 5, $keys['description'] ), 'description flattened and stripped' );
 	ok( 'https://example.com/a?b=1&c=2' === get_post_meta( 5, $keys['canonical'] ), 'canonical stored in ' . $keys['canonical'] );
 	ok( array_keys( $r ) === WPCMCP_SEO_Abilities::update_output_schema()['required'], 'update output matches schema' );
-	ok( 1 === count_type( 'wpcmcp_seo_ckpt' ) && $r['checkpoint_id'] > 0, 'checkpoint created' );
+	ok( 1 === count_type( 'wpcmcp_state_cp' ) && $r['checkpoint_id'] > 0, 'checkpoint created' );
 	$audit = last_audit();
 	ok( 'success' === $audit['status'] && $audit['id'] === $r['audit_request_id'] && $audit['checkpoint_id'] === $r['checkpoint_id'], 'success audited' );
 	ok( false === strpos( json_encode( $audit ), 'example.com' ), 'audit holds hashes only' );
@@ -196,7 +203,7 @@ if ( 'none' === $scenario || 'both' === $scenario ) {
 
 	reset_state();
 	for ( $i = 0; $i < 12; $i++ ) { update( array( 'title' => "v$i" ) ); }
-	ok( 10 === count_type( 'wpcmcp_seo_ckpt' ), 'checkpoints pruned to 10' );
+	ok( 10 === count_type( 'wpcmcp_state_cp' ), 'checkpoints pruned to 10' );
 
 	// Field capabilities.
 	reset_state();

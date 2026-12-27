@@ -4,9 +4,9 @@
  * core (single=false returns a list), so duplicate rows can be told apart from one array value.
  */
 $lib     = __DIR__;
-$stubs   = str_replace( 'function get_post_meta(', 'function rm_stub_get_post_meta(', file_get_contents( "$lib/wp-stubs.php" ), $swapped );
+$stubs   = str_replace( array( 'function get_post_meta(', 'function update_post_meta(' ), array( 'function rm_stub_get_post_meta(', 'function rm_stub_update_post_meta(' ), file_get_contents( "$lib/wp-stubs.php" ), $swapped );
 $harness = str_replace( "require_once __DIR__ . '/wp-stubs.php';", '', file_get_contents( "$lib/harness.php" ), $cut );
-if ( 1 !== $swapped || 1 !== $cut ) { echo "FAIL: tests/lib changed; update tests/lib/rank-math-env.php\n"; exit( 1 ); }
+if ( 2 !== $swapped || 1 !== $cut ) { echo "FAIL: tests/lib changed; update tests/lib/rank-math-env.php\n"; exit( 1 ); }
 $harness = str_replace( '__DIR__', var_export( $lib, true ), $harness );
 eval( '?>' . $stubs );
 eval( '?>' . $harness );
@@ -18,6 +18,14 @@ function get_post_meta( $id, $key = '', $single = false ) {
 	if ( $single ) { return $has ? $GLOBALS['wps']['meta'][ $id ][ $key ] : ''; }
 	$rows = $has ? array( $GLOBALS['wps']['meta'][ $id ][ $key ] ) : array();
 	return isset( $GLOBALS['dupes'][ $id ][ $key ] ) ? array_merge( $rows, $GLOBALS['dupes'][ $id ][ $key ] ) : $rows;
+}
+/* $GLOBALS['drop'][key] = n: the next n writes of that key are silently lost, as a blocking hook would do. */
+$GLOBALS['drop'] = $GLOBALS['drop_after'] = array();
+function update_post_meta( $id, $key, $value ) {
+	if ( ! empty( $GLOBALS['drop'][ $key ] ) ) { $GLOBALS['drop'][ $key ]--; return false; }
+	// drop_after: the first write of the key is stored, the next n are lost.
+	if ( isset( $GLOBALS['drop_after'][ $key ] ) ) { $GLOBALS['drop'][ $key ] = $GLOBALS['drop_after'][ $key ]; unset( $GLOBALS['drop_after'][ $key ] ); }
+	return rm_stub_update_post_meta( $id, $key, $value );
 }
 function wp_check_invalid_utf8( $t ) { return 1 === preg_match( '//u', (string) $t ) ? (string) $t : ''; }
 function wp_strip_all_tags( $t ) { return trim( strip_tags( (string) $t ) ); }

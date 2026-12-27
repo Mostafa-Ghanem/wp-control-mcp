@@ -75,3 +75,28 @@ The developer documentation of both plugins leaves most of this out, so it was c
 - Not seen on a real site: real Yoast and Rank Math versions, the indexable update, and PHP 7.4 (the CI matrix includes it; the local PHP is 8.4).
 
 Stub tests show the logic. They do not show behaviour on a real WordPress site. The stub counts `maxLength` in bytes, not characters, so for non-ASCII text its schema check differs from a real site.
+
+## Further on-page fields
+
+`seo-content-update` and `seo-update-meta` (pages) also take the fields below. An omitted field is kept. The stated empty value removes the override, so the site default applies again. Reads return configured overrides under `overrides`; a field that is not listed is inherited. An inherited value does not guarantee indexing.
+
+| Field | Clear with | Rank Math capability |
+| --- | --- | --- |
+| `focus_keyword` (up to 5, no commas) | `[]` | `rank_math_onpage_general` |
+| `pillar_content` (boolean) | `false` | `rank_math_onpage_general` |
+| `primary_term` `{taxonomy, term_id}` | `term_id: 0` | `rank_math_onpage_general` |
+| `robots` (`index`/`noindex`, `nofollow`, `noarchive`, `nosnippet`, `noimageindex`) | `[]` | `rank_math_onpage_advanced` |
+| `advanced_robots` (`max-snippet`, `max-video-preview`, `max-image-preview`) | `{}` | `rank_math_onpage_advanced` |
+| `breadcrumb_title` | `""` | `rank_math_onpage_advanced` |
+| `open_graph` `{title, description, image_id}` | `""` / `0` | `rank_math_onpage_social` |
+| `twitter` (also `use_facebook`, `card_type`) | `""` / `0` / `use_facebook: true` | `rank_math_onpage_social` |
+| `schema` `{type, ...}` (`Article`, `BlogPosting`, `NewsArticle`, `WebPage`, `Service`) | `type: "none"` | `rank_math_onpage_snippet`, module `rich-snippet` |
+
+- Every applicable capability is checked, also in a mixed patch. Fields you may not edit are left out of reads; the version token does not change with permissions.
+- The primary taxonomy must be the one in Rank Math's Titles settings for the post type, and the term must be assigned. Image URLs come from an image attachment.
+- One schema entry is owned by this plugin. Editor-made schemas and site defaults are not changed; a type the editor already uses is refused.
+- Yoast SEO supports `robots` only (with its advanced-field permission). Every other field above is refused with `wpcmcp_seo_field_unsupported`.
+- Keys with more than one row are refused (`wpcmcp_seo_ambiguous_meta`), and a post open in the editor is refused.
+- `seo_hash` and `state_hash` are unchanged while no further override exists.
+- New page checkpoints are state checkpoints of type `page_seo` (`content_seo` for content) and can be restored with `checkpoint-restore`, which rechecks access, provider, lock and capabilities. Older `wpcmcp_seo_ckpt` records stay. A checkpoint without the new fields leaves them as they are.
+- Still to verify on staging: the Twitter inherit value, social image keys, schema storage and rendered JSON-LD, and the Yoast robots round-trip, against the installed releases.
