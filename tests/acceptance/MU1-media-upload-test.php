@@ -231,6 +231,31 @@ foreach ( array(
 	check( "$label is stored without metadata or appended data", ! is_wp_error( $r ) && '' !== t_stored() && false === strpos( t_stored(), 'SECRET' ) && getimagesizefromstring( t_stored() ), is_wp_error( $r ) ? $r : t_stored() );
 }
 
+/* getimagesize() reads the two bytes after a stray restart marker as a length and skips them. A decoder does not, so it would
+   see the 9000 x 9000 frame here while getimagesize() sees the 4 x 4 one that is hidden in a comment. */
+$frame = static function ( $w, $h ) { return t_segment( 0xc0, "\x08" . pack( 'nn', $h, $w ) . "\x01\x01\x11\x00" ); };
+$real  = $frame( 9000, 9000 );
+$trick = "\xff\xd8\xff\xd0" . $real . t_segment( 0xfe, str_repeat( 'a', 0xffc0 - strlen( $real ) - 4 ) . $frame( 4, 4 ) ) . t_segment( 0xda, "\x01\x01\x00\x00\x3f\x00" ) . "\x12\xff\xd9";
+check( 'the trick works on getimagesize()', array( 4, 4 ) === array_slice( (array) @getimagesizefromstring( $trick ), 0, 2 ) );
+t_reset();
+t_clean( 'a JPEG that hides its real size', t_direct( $trick ) );
+check( 'a JPEG that hides its real size: refused before decoding', 0 === $GLOBALS['t_editor_calls'] );
+$parsed = WPCMCP_Media_Image::parse( t_jpeg( 9000, 9000 ), 'image/jpeg' );
+check( 'the frame of a JPEG is measured', 81000000 === $parsed['pixels'], $parsed['pixels'] );
+check( 'a JPEG with two frames is refused', null === WPCMCP_Media_Image::parse( t_jpeg( 4, 4, '', $real ), 'image/jpeg' ) );
+
+/* A query cached before the wait for the lock would hide the attachment that another request just made. */
+t_reset();
+t_direct( $png, 'a.png', array( 'dry_run' => true ) );
+check( 'the search for the same file does not use the query cache', isset( $GLOBALS['wps']['last_query']['cache_results'] ) && false === $GLOBALS['wps']['last_query']['cache_results'], $GLOBALS['wps']['last_query'] );
+
+/* File systems allow 255 bytes, and WordPress adds a suffix such as -scaled or -2048x2048. */
+foreach ( array( '漢', '😀' ) as $letter ) {
+	t_reset();
+	$r = t_direct( $png, str_repeat( $letter, 60 ) . '.png' );
+	check( "a long name of $letter leaves room for the size suffix", ! is_wp_error( $r ) && strlen( basename( $r['attachment']['url'] ) ) <= 220, is_wp_error( $r ) ? $r : strlen( basename( $r['attachment']['url'] ) ) );
+}
+
 /* ---- No editor, and failures after files exist. ---- */
 foreach ( array( 'editor' => 'wpcmcp_upload_no_editor', 'save' => null, 'sideload' => null, 'insert' => null, 'metadata' => null, 'metadata-throws' => null ) as $fail => $want ) {
 	t_reset();
