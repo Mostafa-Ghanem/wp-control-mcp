@@ -1,12 +1,12 @@
 # Grenada WP Control MCP
 
-**Release 1.2.0** is a WordPress plugin that exposes site diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
+**Release 1.3.0** is a WordPress plugin that exposes site diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
 
 Requires WordPress 6.9 or newer, PHP 7.4 or newer, and the official `mcp-adapter` plugin. Third-party providers such as Elementor, Redirection, WPML, WooCommerce, and form plugins are optional; their tools appear only when their supported APIs are available and the current user has permission.
 
 ## Installation & Quick Start
 
-1. **Download the release ZIP:** grab `wp-control-mcp.zip` from [GitHub Releases (v1.2.0)](https://github.com/Mostafa-Ghanem/wp-control-mcp/releases/tag/v1.2.0).
+1. **Download the release ZIP:** grab `wp-control-mcp.zip` from [GitHub Releases (v1.3.0)](https://github.com/Mostafa-Ghanem/wp-control-mcp/releases/tag/v1.3.0).
 2. **Install the required MCP Adapter:** install and activate the official WordPress MCP Adapter (`mcp-adapter`) plugin. WordPress enforces this dependency via `Requires Plugins: mcp-adapter` before activation.
 3. **Upload and activate Grenada WP Control:** in WordPress Admin, go to **Plugins → Add New → Upload Plugin**, upload `wp-control-mcp.zip`, and click **Activate**.
 4. **Verify readiness:** open **Settings → MCP Setup** to run the built-in health checks, create a dedicated user with the `grenada_mcp_service` role if needed, and copy your site's endpoint URLs.
@@ -104,6 +104,13 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 
 ## Changelog
 
+### 1.3.0
+- Site settings: `site-settings-get` and `site-settings-update` for the title, tagline, site icon and front page.
+- Astra 4.14.5 and later 4.x releases: `astra-settings-get` and `astra-settings-update` for fonts, font sizes, line heights, container and sidebar layouts, also with a child theme.
+- WPML: `wpml-strings-search` and `wpml-string-translate` for String Translation, `wpml-menu-translations-get` and `wpml-menu-link` for menus.
+- Elementor: settings of existing sections and columns, reviewed new keys in `elementor-update-widget`, and the `nav-menu` widget.
+- Rank Math modules now load for REST requests, so its tools also work over MCP.
+
 ### 1.2.0
 - Rank Math: extended on-page fields in `seo-get-meta`, `seo-update-meta` and `seo-content-*` (robots, social, schema, primary term), module activation, redirections, the 404 log, and global sitemap, titles and general settings (`rank-math-settings-get`, `rank-math-settings-update`).
 - Elementor: `elementor-page-create` follows the template and layout the site already uses (send `template: default` for the old choice), and `elementor-preview-check`, `elementor-edit` and `wordpress-publish-page` have an optional preflight.
@@ -132,6 +139,10 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 
 ### [admin-setup](docs/abilities/admin-setup.md)
 - wp-admin page (**Settings → MCP Setup**) and Site Health check; no abilities.
+
+### [astra-settings](docs/abilities/astra-settings.md)
+- `grenada-wp-control/astra-settings-get`
+- `grenada-wp-control/astra-settings-update`
 
 ### [audit-read](docs/abilities/audit-read.md)
 - `grenada-wp-control/audit-list`
@@ -348,6 +359,10 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 
 ### [site-context](docs/abilities/site-context.md)
 - `grenada-wp-control/site-context-get`
+
+### [site-settings](docs/abilities/site-settings.md)
+- `grenada-wp-control/site-settings-get`
+- `grenada-wp-control/site-settings-update`
 
 ### [terms](docs/abilities/terms.md)
 - `grenada-wp-control/taxonomy-list`

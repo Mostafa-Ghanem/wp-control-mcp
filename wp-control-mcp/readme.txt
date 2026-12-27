@@ -4,7 +4,7 @@ Tags: mcp, abilities, wordpress, diagnostics
 Requires at least: 6.9
 Requires PHP: 7.4
 Requires Plugins: mcp-adapter
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: GPLv2 or later
 
 Authenticated WordPress diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
@@ -41,6 +41,12 @@ Uninstall removes this plugin's non-backup options (including guardrails and med
 
 == Changelog ==
 
+= 1.3.0 =
+* Add guarded site settings (title, tagline, site icon, front page) and Astra settings (fonts, sizes, line heights, container and sidebar layouts; Astra 4.14.5 or a later 4.x release).
+* Add WPML String Translation search and translation, and WPML menu translation reads and links.
+* Edit the settings of existing Elementor sections and columns, add reviewed new keys in `elementor-update-widget`, and support the `nav-menu` widget.
+* Load the Rank Math modules for REST requests, so that its tools work over MCP.
+
 = 1.2.0 =
 * Add Rank Math support: extended on-page fields (robots, social, schema, primary term), module activation, redirections, the 404 log and global sitemap, titles and general settings, all through the guarded write path.
 * Match new Elementor pages to the template and layout that the site already uses, and add an optional preflight to `elementor-preview-check`, `elementor-edit` and `wordpress-publish-page`.
@@ -56,6 +62,9 @@ Uninstall removes this plugin's non-backup options (including guardrails and med
 * Publish versioned plugin metadata and retain backups by default when uninstalling.
 
 == Upgrade Notice ==
+
+= 1.3.0 =
+The new site and Astra settings tools need `manage_options`, which the service role does not have. Existing guardrails for the front page, pages and post types also block them.
 
 = 1.2.0 =
 New Elementor pages now follow the site's usual template when no template is given; send `template: default` to keep the old choice.
