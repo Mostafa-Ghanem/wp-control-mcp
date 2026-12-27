@@ -25,6 +25,33 @@ final class WPCMCP_Page_Support {
 		return true;
 	}
 
+	public static function lock_conflict( $post_id ) {
+		$post_id = absint( $post_id );
+		if ( ! $post_id ) { return true; }
+		$lock = get_post_meta( $post_id, '_edit_lock', true );
+		if ( ! is_string( $lock ) || '' === $lock ) { return true; }
+		$parts = explode( ':', $lock );
+		if ( 2 !== count( $parts ) || 1 !== preg_match( '/\A[0-9]+\z/', $parts[0] ) || 1 !== preg_match( '/\A[0-9]+\z/', $parts[1] ) ) {
+			return true;
+		}
+		$time = (int) $parts[0];
+		$user = (int) $parts[1];
+		if ( $time <= 0 || $user <= 0 ) { return true; }
+		$window = (int) apply_filters( 'wp_check_post_lock_window', 150 );
+		if ( $window <= 0 ) { return true; }
+		$now = time();
+		if ( $time <= $now - $window ) { return true; }
+		$retry_after = max( 1, ( $time + $window ) - $now );
+		return new WP_Error(
+			'wpcmcp_content_locked',
+			__( 'This content is currently being edited in WordPress. Wait until the editor closes and try again.', 'wp-control-mcp' ),
+			array(
+				'status'      => 409,
+				'retry_after' => $retry_after,
+			)
+		);
+	}
+
 	public static function validate_parent( $parent_id, $page_id = 0 ) {
 		if ( ! $parent_id ) { return true; }
 		if ( $page_id && (int) $parent_id === (int) $page_id ) {

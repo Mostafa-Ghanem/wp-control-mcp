@@ -20,13 +20,22 @@ A WordPress plugin (`wp-control-mcp/`) that registers abilities with the WordPre
 | `includes/class-wpcmcp-abilities.php` | names and registration of the older abilities. Do not add to it |
 | `includes/class-wpcmcp-roles.php` | role `grenada_mcp_service` and its capabilities |
 | `includes/class-wpcmcp-audit.php` | `WPCMCP_Audit::log()`; entries are private posts of type `wpcmcp_audit` with hashes, not content |
-| `includes/class-wpcmcp-page-support.php` | `load_editable_page()`, conflict check, page schemas |
+| `includes/class-wpcmcp-page-support.php` | `load_editable_page()`, conflict check, `lock_conflict()`, page schemas |
 | `includes/class-wpcmcp-content-checkpoint.php` | checkpoints for media alt text and page trash |
 | `includes/class-wpcmcp-code-checkpoint.php`, `-elementor-checkpoint.php` | checkpoints for managed files and Elementor data |
 | `includes/class-wpcmcp-elementor-*.php` | Elementor read, write and helpers |
 | `includes/class-wpcmcp-redirect-support.php` | Redirection plugin API, loop and duplicate checks |
 | `includes/class-wpcmcp-seo-abilities.php` | Yoast and Rank Math meta for pages |
 | `modules/<slug>/` | **all new work goes here** (after F01) |
+| `modules/checkpoint-info/` | Phase 9 (V03): checkpoint description and output contract |
+| `modules/site-context/` | Phase 9 (SC1): `site-context-get` and cache plugin detection |
+| `modules/guardrails/`, `modules/guardrails-admin/` | Phase 9 (GR1, GR2): write guardrail engine and wp-admin settings |
+| `modules/cache-purge/` | Phase 9 (CP1): LiteSpeed Cache and WP Rocket cache purge |
+| `modules/audit-viewer/`, `modules/admin-setup/`, `modules/admin-capabilities/` | Phase 9 (AD2, AD1, AD3): wp-admin audit/checkpoint viewer, setup guide, capability toggles |
+| `modules/elementor-document/`, `-widget-schema/`, `-preview/`, `-page-create/`, `-edit/`, `-kit/` | Phase 9 (ED1, EL1, PV1, EL3, EL4/EL5, KT1): Elementor document state, schema, preview, authoring, and kit updates |
+| `modules/media-upload/` | Phase 9 (MU1): safe image upload |
+
+`WPCMCP_Page_Support::lock_conflict( $post_id )` checks `_edit_lock` (`time:user_id`) using the `wp_check_post_lock_window` filter (default 150s) without calling wp-admin's `wp_check_post_lock()`. It refuses active locks for any user (including the current user) with HTTP 409 `wpcmcp_content_locked` and `retry_after`, and returns `true` when unlocked, expired, or malformed. It never sets or deletes a lock.
 
 ## Foundation contract (built by F01, used by every later task)
 
@@ -145,4 +154,4 @@ The stubs prove our logic, not WordPress itself. There is no local WordPress. In
 - Edit only the files your task owns. If you need another file, stop and ask the coordinator.
 - Never touch technoprint-egypt.com or any live site, and never commit credentials.
 - The disk is nearly full: no large downloads, no `npm install`, no Docker images.
-- Documentation of a module goes in `docs/abilities/<slug>.md`. Only Z01 edits the README.
+- Documentation of a module goes in `docs/abilities/<slug>.md`. The README is closed until Z02.

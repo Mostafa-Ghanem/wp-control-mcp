@@ -170,6 +170,9 @@ check( 'scope response preserves its JSON-RPC request id', $scope_response insta
 check( 'insufficient_scope challenge names the write scope', $scope_response instanceof WP_REST_Response && false !== strpos( $scope_response->get_headers()['WWW-Authenticate'] ?? '', 'scope="write"' ), $scope_response );
 check( 'scope refusal happens before a write callback runs', false === $GLOBALS['oauth_write_ran'] );
 
+$write_token = WPCMCP_OAuth_Resource::issue_token( 7, 'write-client', array( 'write' ), $meta );
+oauth_request( '/wp-json/wp-control-mcp/meta', 'Bearer ' . ( $write_token['access_token'] ?? '' ) );
+WPCMCP_OAuth_Resource::determine_current_user( false );
 $GLOBALS['wps']['caps'] = array();
 $GLOBALS['wps']['user'] = 7;
 $denied = wp_get_ability( WPT_PREFIX . 'oauth-write-test' )->check_permissions();
@@ -275,12 +278,12 @@ function oauth_as( $scopes ) {
 	oauth_request( '/wp-json/wp-control-mcp/meta', 'Bearer ' . $t['access_token'] );
 	$GLOBALS['wps']['user'] = WPCMCP_OAuth_Resource::determine_current_user( false );
 }
-/** Register as WordPress does: the arguments pass through wp_register_ability_args first. */
+/** Register as WordPress does: wp_register_ability() runs wp_register_ability_args itself. */
 function oauth_ability( $name, $meta ) {
-	wp_register_ability( $name, apply_filters( 'wp_register_ability_args', array(
+	wp_register_ability( $name, array(
 		'label' => 'x', 'description' => 'x', 'category' => 'x', 'input_schema' => array( 'type' => 'object' ),
 		'execute_callback' => static function () { return array(); }, 'permission_callback' => static function () { return current_user_can( 'edit_posts' ); }, 'meta' => $meta,
-	), $name ) );
+	) );
 }
 function oauth_allowed( $name ) { return true === wp_get_ability( $name )->check_permissions( array() ); }
 function oauth_dispatch( $name, $type = 'application/json' ) {

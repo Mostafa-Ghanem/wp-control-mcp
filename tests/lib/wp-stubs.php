@@ -220,7 +220,8 @@ class WP_Ability {
 	}
 }
 function wp_register_ability( $n, $a ) {
-	if ( ! preg_match( '#^[a-z0-9-]+(/[a-z0-9-]+)+$#', $n ) || isset( $GLOBALS['wps']['abilities'][ $n ] ) || ! is_callable( isset( $a['execute_callback'] ) ? $a['execute_callback'] : null ) || ! is_callable( isset( $a['permission_callback'] ) ? $a['permission_callback'] : null ) || empty( $a['label'] ) || empty( $a['description'] ) || empty( $a['category'] ) ) { _doing_it_wrong( 'wp_register_ability', $n, '6.9.0' ); return null; }
+	$a = apply_filters( 'wp_register_ability_args', $a, $n );
+	if ( ! is_array( $a ) || ! preg_match( '#^[a-z0-9-]+(/[a-z0-9-]+)+$#', $n ) || isset( $GLOBALS['wps']['abilities'][ $n ] ) || ! is_callable( isset( $a['execute_callback'] ) ? $a['execute_callback'] : null ) || ! is_callable( isset( $a['permission_callback'] ) ? $a['permission_callback'] : null ) || empty( $a['label'] ) || empty( $a['description'] ) || empty( $a['category'] ) ) { _doing_it_wrong( 'wp_register_ability', $n, '6.9.0' ); return null; }
 	return $GLOBALS['wps']['abilities'][ $n ] = new WP_Ability( $n, $a );
 }
 function wp_register_ability_category( $n, $a ) { return true; }

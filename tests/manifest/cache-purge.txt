@@ -1,0 +1,2 @@
+cache-purge
+cache-purge-all

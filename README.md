@@ -273,3 +273,53 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 ### [wpml-write](docs/abilities/wpml-write.md)
 - `grenada-wp-control/wpml-translation-create`
 - `grenada-wp-control/wpml-translation-link`
+
+## Phase 9 (in progress)
+
+These modules and tools are planned for Phase 9 and are not built yet.
+
+### [admin-capabilities](docs/abilities/admin-capabilities.md)
+- Not built yet (no abilities).
+
+### [admin-setup](docs/abilities/admin-setup.md)
+- Not built yet (no abilities).
+
+### [audit-viewer](docs/abilities/audit-viewer.md)
+- Not built yet (no abilities).
+
+### [cache-purge](docs/abilities/cache-purge.md)
+- `grenada-wp-control/cache-purge`
+- `grenada-wp-control/cache-purge-all`
+
+### [checkpoint-info](docs/abilities/checkpoint-info.md)
+- Not built yet (no abilities).
+
+### [elementor-document](docs/abilities/elementor-document.md)
+- Not built yet (no abilities).
+
+### [elementor-edit](docs/abilities/elementor-edit.md)
+- `grenada-wp-control/elementor-edit`
+
+### [elementor-kit](docs/abilities/elementor-kit.md)
+- `grenada-wp-control/elementor-update-kit`
+
+### [elementor-page-create](docs/abilities/elementor-page-create.md)
+- `grenada-wp-control/elementor-page-create`
+
+### [elementor-preview](docs/abilities/elementor-preview.md)
+- `grenada-wp-control/elementor-preview-check`
+
+### [elementor-widget-schema](docs/abilities/elementor-widget-schema.md)
+- `grenada-wp-control/elementor-widget-schema`
+
+### [guardrails](docs/abilities/guardrails.md)
+- `grenada-wp-control/guardrail-list`
+
+### [guardrails-admin](docs/abilities/guardrails-admin.md)
+- Not built yet (no abilities).
+
+### [media-upload](docs/abilities/media-upload.md)
+- `grenada-wp-control/media-upload`
+
+### [site-context](docs/abilities/site-context.md)
+- `grenada-wp-control/site-context-get`
