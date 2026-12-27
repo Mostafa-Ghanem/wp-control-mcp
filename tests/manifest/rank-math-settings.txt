@@ -1,0 +1,2 @@
+rank-math-settings-get
+rank-math-settings-update
