@@ -332,7 +332,7 @@ t_reset();
 $GLOBALS['t_users'][8]['email'] = '';
 check( 'a target without an address counts as a failed email', 'granted_email_failed' === t_grant( T_AUDIT, 8 ) );
 t_reset();
-check( 'one address for both gets one email', 'granted' === t_grant( T_AUDIT, 7, array() ) );
+check( 'an administrator can grant to their own account', 'granted' === t_grant( T_AUDIT, 7 ) );
 t_reset();
 $GLOBALS['wps']['options']['admin_email'] = 'actor@example.test';
 t_grant( T_AUDIT, 7 );
