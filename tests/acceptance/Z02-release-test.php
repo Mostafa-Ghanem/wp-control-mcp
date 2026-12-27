@@ -192,6 +192,57 @@ foreach ( array( 'site-context-get', 'elementor-widget-schema', 'elementor-page-
 }
 check( 'README or playbook records measured sizes for site-context-get and elementor-edit', false !== strpos( $readme_md . "\n" . $playbook, 'bytes' ) && false !== strpos( $readme_md . "\n" . $playbook, 'site-context-get' ) && false !== strpos( $readme_md . "\n" . $playbook, 'elementor-edit' ) );
 
+/* The documents must say what the tools really do. */
+$publish_step = preg_match( '/^7\. .*$/m', str_replace( "\r", '', $playbook ), $m ) ? $m[0] : '';
+check( 'the playbook publishes with wordpress-publish-page and its expected_modified_gmt', false !== strpos( $publish_step, 'wordpress-publish-page' ) && false !== strpos( $publish_step, 'expected_modified_gmt' ), $publish_step );
+check( 'the playbook does not offer content-set-status, which refuses pages', false === strpos( $playbook, 'content-set-status' ) );
+check( 'the playbook does not promise a state hash for every write', false === strpos( $playbook, 'Every write uses' ) );
+check( 'the playbook says that cache-purge-all needs an administrator', 1 === preg_match( '/cache-purge-all[^.]*administrator/', $playbook ) );
+foreach ( array( 'README.md' => $readme_md, 'playbook-elementor.md' => $playbook ) as $name => $text ) {
+	check( "$name has the measured sizes, not only the limits", 1 === preg_match( '/\b662 bytes/', $text ) && 1 === preg_match( '/\b1890 bytes/', $text ) && 1 === preg_match( '/\b5045 bytes/', $text ) );
+}
+check( 'README does not call the capability page read-only', 0 === preg_match( '/Read-only[^\n]*MCP Capabilities/', $readme_md ) );
+check( 'README and SECURITY.md say that the Phase 9 staging checks were not run', false !== strpos( $readme_md, 'tests/staging/phase9/' ) && false !== strpos( $security_md, 'tests/staging/phase9/' ) );
+check( 'project-map.md documents the optional verify of a restorer and the facts of restore', 1 === preg_match( "/wpcmcp_checkpoint_restorers.*`verify`.*css_regenerated/s", $project_map ) );
+
+/* The staging suite, with a fake library and a fake runner. */
+$suite_dir = $tmp_dir . '/suite';
+mkdir( $suite_dir, 0700 );
+copy( $root . '/tests/staging/phase9/Z02.sh', $suite_dir . '/Z02.sh' );
+file_put_contents( $suite_dir . '/lib.sh', 'P9_TMP_DIR="$(dirname "$0")"; MCP_URL=mcp; META_URL=meta
+p9_fail() { echo "FAIL: $*" >&2; exit 1; }
+p9_initialize() { echo s; }
+p9_tools_list() { if [[ "$1" == mcp ]]; then seq 43 > "$4"; else seq 3 > "$4"; fi; }
+p9_json_read() { cat "$1"; }
+' );
+file_put_contents( $suite_dir . '/run.sh', 'echo "RAN $1"; [[ "$1" != "${FAKE_FAIL:-}" ]]' . "\n" );
+$run_suite = static function ( $env ) use ( $suite_dir ) {
+	$names = array( 'WP_ADMIN_USER', 'WP_ADMIN_APP_PASSWORD', 'WP_ADMIN_PASSWORD', 'WP_PATH', 'ED1_POST_ID', 'EL2_SOURCE_ID', 'EL4_SOURCE_ID', 'EL4_IMAGE_ID', 'EL4_IMAGE_URL', 'EL5_SOURCE_ID', 'KT1_COLOR_ID', 'KT1_PAGE_URLS', 'PV1_PUBLISHED_ID', 'FAKE_FAIL' );
+	foreach ( $names as $name ) {
+		putenv( true === $env ? ( 'FAKE_FAIL' === $name ? $name : "$name=x" ) : ( isset( $env[ $name ] ) ? "$name={$env[ $name ]}" : $name ) );
+	}
+	$out = array();
+	// On Windows, plain bash can be the one of WSL.
+	$bash = is_file( 'C:/Program Files/Git/bin/bash.exe' ) ? '"C:/Program Files/Git/bin/bash.exe"' : 'bash';
+	exec( $bash . ' ' . escapeshellarg( str_replace( '\\', '/', $suite_dir ) . '/Z02.sh' ) . ' 2>&1', $out, $status );
+	return array( preg_replace( '/^RAN /', '', array_values( preg_grep( '/^RAN /', $out ) ) ), $status, implode( "\n", $out ) );
+};
+$all_checks = array_values( array_diff( array_map( static function ( $f ) { return basename( $f, '.sh' ); }, glob( $root . '/tests/staging/phase9/*.sh' ) ), array( 'lib', 'run', 'Z02' ) ) );
+sort( $all_checks );
+list( $ran, $status, $out ) = $run_suite( true );
+sort( $ran );
+check( 'the staging suite runs every check of tests/staging/phase9 and passes', $all_checks === $ran && 0 === $status, $out );
+list( $ran, $status, $out ) = $run_suite( array() );
+check( 'without an administrator password, the checks that need one are skipped', $ran && array() === array_intersect( array( 'AD1', 'AD2', 'AD3', 'GR2', 'KT1' ), $ran ), $out );
+check( 'checks without their own variables are skipped by name', array() === array_intersect( array( 'ED1', 'EL2', 'EL4', 'EL5', 'PV1' ), $ran ) && false !== strpos( $out, 'EL5_SOURCE_ID' ), $out );
+check( 'a run with skipped checks is not reported as a pass', 0 !== $status && false === strpos( $out, 'PASS: Z02' ), $out );
+$full = array();
+foreach ( array( 'WP_ADMIN_USER', 'WP_ADMIN_APP_PASSWORD', 'WP_ADMIN_PASSWORD', 'WP_PATH', 'ED1_POST_ID', 'EL2_SOURCE_ID', 'EL4_SOURCE_ID', 'EL4_IMAGE_ID', 'EL4_IMAGE_URL', 'EL5_SOURCE_ID', 'KT1_COLOR_ID', 'KT1_PAGE_URLS', 'PV1_PUBLISHED_ID' ) as $name ) {
+	$full[ $name ] = 'x';
+}
+list( $ran, $status, $out ) = $run_suite( $full + array( 'FAKE_FAIL' => 'E03' ) );
+check( 'one failed check does not hide the others, and the suite fails and names it', count( $all_checks ) === count( $ran ) && 0 !== $status && 1 === preg_match( '/^FAIL: .*\bE03\b/m', $out ), $out );
+
 /* ---- 4. Uninstall cleans up tickets, guardrails, purge lock, cron, post/user meta, and AD3 capabilities ---- */
 $uploads                  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'wpcmcp-z02-uploads-' . bin2hex( random_bytes( 6 ) );
 mkdir( $uploads, 0700, true );
