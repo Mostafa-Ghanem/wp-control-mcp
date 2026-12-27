@@ -1,9 +1,37 @@
 <?php
-/** Elementor 4.4.4 MCP abilities. Only reversible condition updates are enabled. */
+/**
+ * Elementor 4.4.4 MCP abilities. Writes are enabled only when they can be restored.
+ * The V4 names and shapes come from the 4.4.4 source and were not yet seen on a site.
+ */
 
 defined( 'ABSPATH' ) || exit;
 
+// The two native V4 writes: draft pages and templates only, restored through the elementor-document module.
+$write = static function ( $note, $check, $verify ) {
+	return array(
+		'mode'        => 'write',
+		'note'        => $note,
+		'reversible'  => true,
+		'resource'    => array( 'WPCMCP_External_Elementor', 'resource' ),
+		'targets'     => array( 'WPCMCP_External_Elementor', 'targets' ),
+		'state'       => array( 'WPCMCP_External_Elementor', 'state' ),
+		'restore'     => array( 'WPCMCP_External_Elementor', 'restore' ),
+		'pre_execute' => array( 'WPCMCP_External_Elementor', $check ),
+		'verify'      => array( 'WPCMCP_External_Elementor', $verify ),
+	);
+};
+
 return array(
+	'elementor/list-widget-schemas' => array(
+		'mode' => 'read',
+		'note' => 'List the element types that the native Elementor writes accept.',
+	),
+	'elementor/get-widget-schemas'  => array(
+		'mode' => 'read',
+		'note' => 'Get the settings schema of element types.',
+	),
+	'elementor/build-composition'   => $write( 'Add V4 elements to a draft page or template from an XML structure. No custom HTML, shortcode, script or form elements. The native dry_run is refused.', 'check_build', 'verify_build' ),
+	'elementor/manage-elements'     => $write( 'Update, delete, move or duplicate elements of a draft page or template. If one operation fails, none is kept.', 'check_manage', 'verify_manage' ),
 	'elementor/manage-site-parts' => array(
 		'mode'    => 'write',
 		'note'    => 'Updates display conditions for existing Elementor Pro headers, footers, single and archive templates. The profile snapshots their type, status and conditions, then restores conditions through Elementor after a failure. Permanent deletion is blocked because Elementor deletes the post and its conditions.',
