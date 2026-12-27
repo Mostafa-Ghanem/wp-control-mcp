@@ -22,7 +22,7 @@ Documents with status `publish`, `private` or `future` are live. The dry run say
 - When the deletes of one batch together remove more than half of the elements that were on the page, `confirm_large_delete: true` is also needed. Elements added by the same batch do not count.
 - After the save the page is rendered inside WordPress (`Frontend::get_builder_content()`, as `elementor-preview-check` does). When no element of the new tree renders, or a new or copied element is missing, the old tree is put back: `wpcmcp_write_failed` with `rolled_back` and `cause` `wpcmcp_elementor_render_failed` or `_render_missing`. An exception during the render counts as a failed render. A post password does not block the check.
 - A published library template is shown on many pages: the answer has `affects: "template"`, and guardrails treat it as area `templates`.
-- With LiteSpeed Cache or WP Rocket active, an applied batch returns `cache_purge_suggested: {post_ids: [..]}`. Nothing is purged here: call `cache-purge`. For a template, the pages that show it are not listed; use `cache-purge-all`.
+- With LiteSpeed Cache or WP Rocket active, an applied batch returns `cache_purge_suggested: {post_ids: [..]}`, and so do the data of a `wpcmcp_write_failed` error. Nothing is purged here: call `cache-purge`. For a template, the pages that show it are not listed; use `cache-purge-all`.
 
 The status is part of `state_hash`: a page published after the dry run gives `wpcmcp_edit_conflict`.
 

@@ -110,7 +110,9 @@ final class WPCMCP_Elementor_Support {
 			return new WP_Error( 'wpcmcp_elementor_css_unavailable', __( 'Elementor CSS generator is unavailable.', 'wp-control-mcp' ), array( 'status' => 503 ) );
 		}
 		try {
-			\Elementor\Core\Files\CSS\Post::create( $post_id )->update();
+			// Not Post::create(): it returns one object per request, which keeps the rules of a change that was taken back.
+			$css = new \Elementor\Core\Files\CSS\Post( $post_id );
+			$css->update();
 		} catch ( Throwable $error ) {
 			return new WP_Error( 'wpcmcp_elementor_css_failed', __( 'Elementor could not regenerate the page CSS.', 'wp-control-mcp' ), array( 'status' => 500 ) );
 		}

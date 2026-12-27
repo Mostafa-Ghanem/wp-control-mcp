@@ -161,6 +161,10 @@ final class WPCMCP_Elementor_Edit {
 			)
 		);
 		if ( is_wp_error( $result ) ) {
+			// The new tree was live until it was taken back, so a page cache may hold it.
+			if ( 'wpcmcp_write_failed' === $result->get_error_code() && $plan && $plan['live'] && self::has_page_cache() ) {
+				return new WP_Error( $result->get_error_code(), $result->get_error_message(), array( 'cache_purge_suggested' => array( 'post_ids' => array( $post_id ) ) ) + (array) $result->get_error_data() );
+			}
 			return $result;
 		}
 		if ( null === $plan ) {
@@ -180,6 +184,11 @@ final class WPCMCP_Elementor_Edit {
 
 	private static function is_live( $state ) {
 		return in_array( $state['status'], self::LIVE_STATUSES, true );
+	}
+
+	/** Without the site-context module no cache is known. */
+	private static function has_page_cache() {
+		return class_exists( 'WPCMCP_Site_Context' ) && in_array( true, WPCMCP_Site_Context::cache_plugins(), true );
 	}
 
 	private static function is_published_template( $post_type, $status ) {
@@ -315,8 +324,8 @@ final class WPCMCP_Elementor_Edit {
 		if ( $plan['template'] ) {
 			$answer['affects'] = 'template';
 		}
-		// Nothing is purged here. Without the site-context module no cache is known.
-		if ( $applied && $plan['live'] && class_exists( 'WPCMCP_Site_Context' ) && in_array( true, WPCMCP_Site_Context::cache_plugins(), true ) ) {
+		// Nothing is purged here.
+		if ( $applied && $plan['live'] && self::has_page_cache() ) {
 			$answer['cache_purge_suggested'] = array( 'post_ids' => array( $post_id ) );
 		}
 		if ( ! $applied ) {
