@@ -427,6 +427,10 @@ final class WPCMCP_Rank_Math_Operations {
 
 		$submitted = false;
 		try {
+			// Rank Math makes the key when the module loads. In the request that switched the module on there is none yet.
+			if ( is_callable( array( $api, 'get_key' ) ) && ! $api->get_key() ) {
+				return self::error( 'wpcmcp_rank_math_unavailable', __( 'Rank Math has no IndexNow key yet. It makes one on the next request after the module is switched on; try again.', 'wp-control-mcp' ) );
+			}
 			$submitted = true === $api->submit( $urls, true );
 		} catch ( Throwable $error ) {
 			$submitted = false;

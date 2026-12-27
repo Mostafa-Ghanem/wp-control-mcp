@@ -324,6 +324,7 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 ### [rank-math-operations](docs/abilities/rank-math-operations.md)
 - `grenada-wp-control/rank-math-modules-list`
 - `grenada-wp-control/rank-math-module-set`
+- `grenada-wp-control/rank-math-indexnow-submit`
 - `grenada-wp-control/rank-math-redirections-list`
 - `grenada-wp-control/rank-math-redirection-create`
 - `grenada-wp-control/rank-math-redirection-update`
@@ -360,6 +361,7 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 ### [seo-content](docs/abilities/seo-content.md)
 - `grenada-wp-control/seo-content-get`
 - `grenada-wp-control/seo-content-update`
+- `grenada-wp-control/rank-math-seo-audit`
 
 ### [site-context](docs/abilities/site-context.md)
 - `grenada-wp-control/site-context-get`

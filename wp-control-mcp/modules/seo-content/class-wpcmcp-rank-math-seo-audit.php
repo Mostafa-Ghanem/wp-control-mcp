@@ -160,16 +160,19 @@ final class WPCMCP_Rank_Math_SEO_Audit {
 		return $result;
 	}
 
-	/* Public types a visitor can open. Core marks pages as not publicly queryable although they are viewable. */
+	/*
+	 * Public types a visitor can open, without those Rank Math leaves out itself (Elementor templates, for one).
+	 * Core marks pages as not publicly queryable although they are viewable.
+	 */
 	private static function post_types() {
 		$types = array();
-		foreach ( get_post_types( array(), 'objects' ) as $name => $type ) {
-			$viewable = ! empty( $type->publicly_queryable ) || ( ! empty( $type->_builtin ) && ! empty( $type->public ) );
-			if ( $viewable && 'attachment' !== $name ) {
-				$types[] = (string) $name;
+		foreach ( get_post_types( array( 'public' => true ), 'objects' ) as $name => $type ) {
+			if ( ( ! empty( $type->publicly_queryable ) || ! empty( $type->_builtin ) ) && 'attachment' !== $name ) {
+				$types[ $name ] = (string) $name;
 			}
 		}
-		return $types;
+		$kept = apply_filters( 'rank_math/excluded_post_types', $types );
+		return array_values( array_intersect( $types, is_array( $kept ) ? $kept : array() ) );
 	}
 
 	/* The SQL condition for one language, or WP_Error. Polylang is checked first: it also imitates WPML. */

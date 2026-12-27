@@ -25,6 +25,7 @@ Module and redirection writes use the usual flow: `dry_run=true`, then `confirm=
 - Accepts a closed object with exactly one of `urls` (1 to 20 canonical absolute HTTP(S) URLs on this site, max 2048 bytes each) or `post_ids` (1 to 20 published, public, non-password-protected post IDs), plus optional boolean `dry_run` and `confirm`.
 - Verifies exact origin (`scheme`, `host`, effective `port`) against `home_url`, rejects userinfo, fragments, mismatched paths, and arbitrary query variations, checks generated permalinks against the same origin, and deduplicates after validation.
 - `dry_run=true` returns `{dry_run: true, urls, submitted_count: 0}` without calling `Api::get()`, generating keys, or making network requests.
+- Without a native IndexNow key (Rank Math makes it on the first request after the module is switched on) a live call is refused with `wpcmcp_rank_math_unavailable`.
 - Live calls require literal `confirm=true`, make one call to `RankMath\Instant_Indexing\Api::get()->submit($urls, true)`, and return `{dry_run: false, urls, submitted_count, response_code}` or a sanitized `WP_Error` on failure. Never fetches submitted URLs or exposes native keys, payloads, or raw upstream errors. Audits both live outcomes with actor, count, and status.
 
 ## Rank Math setup not finished

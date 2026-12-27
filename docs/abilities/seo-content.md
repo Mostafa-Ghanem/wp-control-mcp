@@ -23,7 +23,7 @@ A read-only list of SEO flags for published items. Class `WPCMCP_Rank_Math_SEO_A
 |---|---|
 | `page` | from 1, default 1 |
 | `per_page` | 1–50, default 20 |
-| `post_type` | one public, viewable post type (not attachments). Default: all of them |
+| `post_type` | one public, viewable post type (not attachments, nor types that Rank Math excludes, such as Elementor templates). Default: all of them |
 | `language` | a WPML or Polylang language code. Refused without one of those plugins |
 | `only_issues` | default `false`. `true` keeps items with a missing title, description or focus keyword, or noindex |
 
