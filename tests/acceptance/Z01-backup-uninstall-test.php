@@ -10,6 +10,7 @@ if ( ! function_exists( 'wp_upload_dir' ) ) {
 }
 
 function get_users( $args = array() ) { return array(); }
+function wp_delete_file( $file ) { return @unlink( $file ); }
 function wp_unschedule_hook( $hook ) { return 0; }
 function wp_roles() { return (object) array( 'roles' => array() ); }
 
