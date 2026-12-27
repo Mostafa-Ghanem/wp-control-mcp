@@ -4,11 +4,19 @@ Change one Elementor page or template, draft or live, with a batch of 1 to 50 op
 
 ## Use
 
-1. Call with `post_id`, `operations`, `dry_run: true`. The answer has `state_hash` and `plan` (counts, existing IDs that change, warnings).
+1. Call with `post_id`, `operations`, `dry_run: true`. The answer has `state_hash` and `plan` (counts, existing IDs that change, warnings). Set `require_preflight: true` to render and inspect the exact planned candidate during the dry run.
 2. Call again with `confirm: true` and `expected_state_hash`.
 3. The answer has a new `state_hash`. The next batch can use it without a dry run.
 
 A page of 30 elements needs these two calls after the page exists. To undo a batch, call `checkpoint-restore` with its `checkpoint_id`.
+
+## Required preflight and publication
+
+`require_preflight: true` opts an edit into strict preflight. A dry run reports the planned candidate's `preflight`. On apply, the same check runs after write permissions, lock, live confirmations, guardrails and state validation, but before the first content mutation. If it fails or is inconclusive, no content is changed and no checkpoint is created. After a successful save, the stored tree is rendered and checked again; a failed or inconclusive post-save check uses the existing guarded rollback and returns `wpcmcp_write_failed` with `cause: wpcmcp_preflight_post_save_failed` and `rolled_back`.
+
+The preflight hash is under `preflight.elementor_hash`; on a successful apply it matches the returned post-save `state_hash`. To publish an Elementor draft, use `wordpress-publish-page` with `confirm: true`, the current `expected_modified_gmt`, `require_preflight: true`, and `expected_elementor_hash` copied from a fresh passing `elementor-preview-check` result. The publish ability rechecks the Elementor hash before and after rendering and rechecks the page version and lock before changing status. A missing/stale hash, failed check or inconclusive check blocks publication. If a transition error returns after a hook changes the post status, the error data includes `actual_status`. Publishing a non-Elementor page keeps the existing contract when `require_preflight` is omitted; strict preflight is only available for Elementor pages.
+
+`expected_template` and `expected_sidebar` can be supplied to `elementor-preview-check`, `elementor-edit` or strict publication to require supported layout evidence. See [elementor-preview](elementor-preview.md) for status values, checked enums and preflight limits. The report is a bounded content/layout check and does not render the full theme or client-side scripts.
 
 Widget names and settings: `elementor-widget-schema`.
 
@@ -76,7 +84,7 @@ Other statuses such as `pending` or `trash` (`wpcmcp_elementor_status_refused`),
 
 ## Answer
 
-`applied`, `dry_run`, `state_hash`, `checkpoint_id`, `checkpoint`, `audit_request_id`, `css_regenerated`, `element_count`, `live`, `url` (live only), `affects` (published templates), `cache_purge_suggested`, `id_map` (ref to ID), `changed_ids` (added, updated, moved, copied and deleted; at most 200, with `changed_total` and `changed_truncated`), `plan` (dry run only), `before` and `after`. `before` and `after` never hold settings; their `title` and `template` are cut to 80 characters.
+`applied`, `dry_run`, `state_hash`, `checkpoint_id`, `checkpoint`, `audit_request_id`, `css_regenerated`, `element_count`, `live`, `url` (live only), `affects` (published templates), `cache_purge_suggested`, `id_map` (ref to ID), `changed_ids` (added, updated, moved, copied and deleted; at most 200, with `changed_total` and `changed_truncated`), optional `preflight`, `plan` (dry run only), `before` and `after`. `before` and `after` never hold settings; their `title` and `template` are cut to 80 characters.
 
 In a dry run `changed_ids` lists only elements that already exist, because new IDs are made again on apply. The source of a `duplicate` does not change and is not listed.
 
@@ -99,6 +107,8 @@ In a dry run `changed_ids` lists only elements that already exist, because new I
 | `wpcmcp_elementor_live_operations_limit` | over 20 operations on a live document |
 | `wpcmcp_elementor_large_delete_confirmation_required` | over half deleted, no `confirm_large_delete: true`; `operation_index` is the delete that passed half |
 | `wpcmcp_elementor_render_unavailable` | Elementor cannot render, so nothing was saved |
+| `wpcmcp_elementor_preflight_failed` | the planned candidate failed a required preflight, so no content was changed |
+| `wpcmcp_preflight_post_save_failed` | the stored result failed a required preflight; it is reported as the `cause` of `wpcmcp_write_failed` and the guard attempts rollback |
 | `wpcmcp_edit_conflict` | the page changed: read the hash again |
 | `wpcmcp_write_failed` | save, check or CSS failed; `rolled_back` says whether the old tree is back |
 
