@@ -15,6 +15,7 @@ if ( 'constant-valid' === $scenario ) {
 /* Functions the whole plugin needs that the stubs do not have. */
 if ( ! function_exists( 'get_bloginfo' ) ) { function get_bloginfo( $k = '' ) { return '6.9'; } }
 function register_setting() {}
+function sanitize_post_field( $field, $value, $post_id, $context = 'display' ) { return (string) $value; }
 function url_to_postid( $url ) { return isset( $GLOBALS['t_urls'][ (string) parse_url( $url, PHP_URL_PATH ) ] ) ? $GLOBALS['t_urls'][ (string) parse_url( $url, PHP_URL_PATH ) ] : 0; }
 function wp_get_current_user() { return (object) array( 'ID' => get_current_user_id(), 'roles' => isset( $GLOBALS['t_roles'] ) ? $GLOBALS['t_roles'] : array( 'administrator' ) ); }
 
@@ -359,6 +360,39 @@ foreach ( array( 'SELECT post_title FROM wp_posts WHERE post_title = \'update\''
 foreach ( array( 'SELECT 1; DELETE FROM wp_posts', 'WITH a AS (SELECT 1) DELETE FROM wp_posts', 'SELECT * FROM wp_posts INTO OUTFILE \'x\'', 'EXPLAIN ANALYZE DELETE FROM wp_posts', '/*!50000 DELETE FROM wp_posts */' ) as $sql ) {
 	$refused( "a writing query is refused: $sql", t_run( 'code-query-sql', array( 'sql' => $sql, 'confirm' => true ) ) );
 }
+
+/* Review: the Elementor document state of ED1, on both layers. */
+t_site();
+t_rules( array( t_rule( 'front_page' ) ) );
+$doc_cp   = WPCMCP_State_Checkpoint::create( 'elementor_document', '10', 'elementor-edit', array( 'id' => 10 ) );
+$other_cp = WPCMCP_State_Checkpoint::create( 'elementor_document', '12', 'elementor-edit', array( 'id' => 12 ) );
+$refused( 'restore of an elementor_document checkpoint of the front page is refused', t_run( 'checkpoint-restore', array( 'checkpoint_id' => $doc_cp, 'dry_run' => true ) ) );
+$allowed( 'restore of an elementor_document checkpoint of another page passes', t_run( 'checkpoint-restore', array( 'checkpoint_id' => $other_cp, 'dry_run' => true ) ) );
+$spec = array( 'ability' => 'elementor-edit', 'resource_type' => 'elementor_document', 'resource_id' => '10', 'input' => array( 'dry_run' => true ), 'read' => static function () { return array( 'a' => 1 ); } );
+$refused( 'layer 2 covers resource type elementor_document', WPCMCP_Guard::run_write( $spec ) );
+
+/* Review: a new template is a change of the templates area too. */
+t_site();
+t_rules( array( t_rule( 'area', 'templates' ) ) );
+$refused( 'area templates refuses creating a template', t_run( 'content-create', array( 'post_type' => 'elementor_library', 'title' => 'x', 'dry_run' => true ) ) );
+$refused( 'area templates refuses duplicating a template', t_run( 'page-duplicate', array( 'source_id' => 20, 'dry_run' => true ) ) );
+$allowed( 'area templates allows creating a post', t_run( 'content-create', array( 'post_type' => 'post', 'title' => 'x', 'dry_run' => true ) ) );
+
+/* Review: /ar/ is the translated front page, and url_to_postid() does not know it. */
+t_site();
+$languages = static function () { return array( 'en' => array( 'language_code' => 'en', 'url' => home_url( '/' ) ), 'ar' => array( 'language_code' => 'ar', 'url' => home_url( '/ar/' ) ) ); };
+$localize  = static function ( $url, $code = '' ) { return 'ar' === $code ? str_replace( home_url( '/' ), home_url( '/ar/' ), $url ) : $url; };
+add_filter( 'wpml_active_languages', $languages );
+add_filter( 'wpml_permalink', $localize, 10, 2 );
+foreach ( array( 'front_page' => t_rule( 'front_page' ), 'post' => t_rule( 'post', 11 ) ) as $label => $rule ) {
+	t_rules( array( $rule ) );
+	foreach ( array( '/ar/', '/ar', '/AR/', home_url( '/ar/' ), '/' ) as $url ) {
+		$refused( "$label rule: redirect from the language home $url is refused", t_run( 'redirect-create', array( 'url' => $url, 'target_url' => '/x/', 'dry_run' => true ) ) );
+	}
+	$allowed( "$label rule: redirect from another Arabic URL passes", t_run( 'redirect-create', array( 'url' => '/ar/old/', 'target_url' => '/x/', 'dry_run' => true ) ) );
+}
+remove_filter( 'wpml_active_languages', $languages );
+remove_filter( 'wpml_permalink', $localize, 10 );
 
 /* managed_code = block. */
 t_site();
