@@ -97,6 +97,7 @@ namespace {
 			if ( 'delete' === $op['action'] ) { array_pop( $tree[0]['elements'] ); }
 			$rows[] = array( 'index' => $i, 'action' => $op['action'], 'status' => 'ok', 'element_id' => $op['element_id'] );
 		}
+		if ( 'moved' === $GLOBALS['el2_mode'] ) { $tree = array( el2_box( 'box', array( el2_start()[0]['elements'][0] ) ) ); } // "text" went into "old", then "old" was deleted.
 		el2_put( $input['post_id'], $tree );
 		$response = array( 'status' => $bad ? ( $bad < count( $rows ) ? 'partial_error' : 'error' ) : 'ok', 'results' => $rows, 'post_id' => $input['post_id'] );
 		if ( 'save_error' === $GLOBALS['el2_mode'] ) { $response['status'] = 'error'; $response['save_error'] = 'no'; }
@@ -300,6 +301,9 @@ namespace {
 		'form markup'   => '<form action="/x"><input></form>',
 		'event handler' => '<span onmouseover="x()">a</span>',
 		'quoted handler' => '<span title="a>b"onclick="x()">a</span>',
+		'handler after a quoted <' => '<a title="<" onclick="x()">a</a>',
+		'handler glued to a quoted <' => "<b title='<'onmouseover=x()>a</b>",
+		'handler on a later line' => "<b title='<'\n\nonclick\n=x()>a</b>",
 		'js link'       => '<a href="JavaScript:x()">a</a>',
 		'style close'   => 'color:red;} </style><script>x()</script>',
 		'shortcode'     => 'انظر [gallery ids="1"]',
@@ -327,6 +331,41 @@ namespace {
 		el2_reset();
 		$r = $manage( array( $operation ) );
 		check( "an existing HTML element cannot be written: $label", 'wpcmcp_elementor_input_blocked' === $error_of( $r ) && array() === $GLOBALS['el2_ran'], $r );
+	}
+
+	// Operations apply in order to one tree, so a move decides what a later operation copies or removes.
+	$to = static function ( $id, $parent ) use ( $op ) { return $op( 'move', $id, array( 'new_parent_id' => $parent ) ); };
+	foreach ( array(
+		'the element'          => array( $to( 'raw', 'box' ), $op( 'duplicate', 'box' ) ),
+		'its parent'           => array( $to( 'old', 'box' ), $op( 'duplicate', 'box' ) ),
+		'through another move' => array( $to( 'old', 'text' ), $to( 'text', 'document' ), $op( 'duplicate', 'text' ) ),
+	) as $label => $operations ) {
+		el2_reset();
+		$r = $manage( $operations );
+		check( "an HTML element cannot be copied after a move of $label", 'wpcmcp_elementor_input_blocked' === $error_of( $r ) && array() === $GLOBALS['el2_ran'], $r );
+	}
+	el2_reset();
+	$r = $manage( array( $to( 'raw', 'document' ), $op( 'delete', 'raw' ) ) );
+	check( 'moving and deleting an HTML element is not refused by the check', array( 'manage' ) === $GLOBALS['el2_ran'], $r );
+	el2_reset();
+	$r = $manage( array( $to( 'box', 'text' ), $to( 'text', 'box' ), $op( 'duplicate', 'box' ) ) );
+	check( 'a move into itself does not hang the check', array( 'manage' ) === $GLOBALS['el2_ran'], $r );
+	el2_reset();
+	$GLOBALS['el2_mode'] = 'moved';
+	$r = $manage( array( $to( 'text', 'old' ), $op( 'delete', 'old' ) ) );
+	check( 'an element moved into a deleted one was asked for', 'ok' === $r['status'] && 1 === count( el2_tree( 5 ) ), $r );
+	el2_reset();
+	$GLOBALS['el2_mode'] = 'moved';
+	$r = $manage( array( $op( 'delete', 'old' ) ) );
+	check( 'without the move the lost element fails the write', true === ( $r['error']['data']['rolled_back'] ?? null ) && el2_tree( 5 ) === el2_start(), $r );
+
+	// The kit holds the global styles of the whole site.
+	foreach ( array( 'option', 'meta' ) as $by ) {
+		el2_reset( 'draft', 'elementor_library' );
+		'option' === $by ? update_option( 'elementor_active_kit', '5' ) : update_post_meta( 5, '_elementor_template_type', 'kit' );
+		foreach ( array( $build(), $manage( array( $op( 'delete', 'text' ) ) ) ) as $r ) {
+			check( "the kit is refused by $by", 'wpcmcp_elementor_kit_refused' === $error_of( $r ) && array() === $GLOBALS['el2_ran'], $r );
+		}
 	}
 
 	// A guardrail on the page.
