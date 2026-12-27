@@ -249,6 +249,14 @@ namespace {
 	$GLOBALS['pv2_css_path'] = '';
 	$css_missing = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
 	check( 'missing external Elementor CSS fails even when metadata says file', 'fail' === $css_missing['preflight']['checks']['css']['status'] && 'wpcmcp_preflight_css_missing' === $css_missing['preflight']['checks']['css']['code'], $css_missing );
+	pv2_setup();
+	$GLOBALS['wps']['options']['elementor_css_print_method'] = 'internal';
+	update_post_meta( 5, '_elementor_css', array( 'status' => 'inline', 'css' => '.elementor-5{color:red}' ) );
+	$inline_css = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'internal CSS mode requires stored inline CSS evidence', 'pass' === $inline_css['preflight']['checks']['css']['status'] && 1 === $inline_css['preflight']['checks']['css']['count'], $inline_css );
+	update_post_meta( 5, '_elementor_css', array( 'status' => 'file' ) );
+	$inline_css_missing = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'internal CSS mode does not accept stale external CSS metadata', 'fail' === $inline_css_missing['preflight']['checks']['css']['status'] && 'wpcmcp_preflight_css_missing' === $inline_css_missing['preflight']['checks']['css']['code'], $inline_css_missing );
 
 	pv2_setup();
 	$GLOBALS['pv2_fail_title'] = 'Decorative divider';
@@ -306,6 +314,24 @@ namespace {
 	$fresh_hash = isset( $fresh['preflight']['elementor_hash'] ) ? $fresh['preflight']['elementor_hash'] : '';
 	$published = WPCMCP_Write_Abilities::publish_page( array( 'page_id' => 5, 'confirm' => true, 'expected_modified_gmt' => $modified, 'require_preflight' => true, 'expected_elementor_hash' => $fresh_hash ) );
 	check( 'checked Elementor draft can publish after a fresh strict preflight', ! is_wp_error( $published ) && 'publish' === $published['page']['status'] && 'pass' === $fresh['preflight']['status'], $published );
+	pv2_setup();
+	$GLOBALS['pv2_fail_title'] = 'Saved title';
+	$failed_preview = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	$failed_hash = $failed_preview['preflight']['elementor_hash'];
+	$failed_publish = WPCMCP_Write_Abilities::publish_page( array( 'page_id' => 5, 'confirm' => true, 'expected_modified_gmt' => get_post( 5 )->post_modified_gmt, 'require_preflight' => true, 'expected_elementor_hash' => $failed_hash ) );
+	check( 'failed required preflight leaves an Elementor draft nonpublic', 'wpcmcp_elementor_preflight_failed' === code( $failed_publish ) && 'draft' === get_post( 5 )->post_status && $failed_hash === pv2_state_hash(), $failed_publish );
+	pv2_setup();
+	$fresh = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	$GLOBALS['wps']['denied'] = array( 'publish_pages' );
+	$render_calls = \Elementor\Plugin::$instance->frontend->calls;
+	$denied_publish = WPCMCP_Write_Abilities::publish_page( array( 'page_id' => 5, 'confirm' => true, 'expected_modified_gmt' => get_post( 5 )->post_modified_gmt, 'require_preflight' => true, 'expected_elementor_hash' => $fresh['preflight']['elementor_hash'] ) );
+	check( 'publish permission is enforced before strict preflight or transition', 'wpcmcp_publish_forbidden' === code( $denied_publish ) && 'draft' === get_post( 5 )->post_status && $render_calls === \Elementor\Plugin::$instance->frontend->calls, $denied_publish );
+	pv2_setup();
+	$fresh = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	$render_calls = \Elementor\Plugin::$instance->frontend->calls;
+	update_post_meta( 5, '_edit_lock', time() . ':2' );
+	$locked_publish = WPCMCP_Write_Abilities::publish_page( array( 'page_id' => 5, 'confirm' => true, 'expected_modified_gmt' => get_post( 5 )->post_modified_gmt, 'require_preflight' => true, 'expected_elementor_hash' => $fresh['preflight']['elementor_hash'] ) );
+	check( 'publication lock is checked before strict preflight or transition', 'wpcmcp_content_locked' === code( $locked_publish ) && 'draft' === get_post( 5 )->post_status && $render_calls === \Elementor\Plugin::$instance->frontend->calls, $locked_publish );
 
 	pv2_setup();
 	$GLOBALS['pv2_http_response'] = array( 'response' => array( 'code' => 404 ), 'headers' => array( 'content-type' => 'text/html' ), 'body' => '<html>private body</html>' );
