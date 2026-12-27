@@ -168,6 +168,13 @@ namespace {
 	check( 'the new state hash is the hash of the page', el4_hash() === $r['state_hash'] );
 	check( 'changed IDs are reported', 4 === $r['changed_total'] && ! array_diff( $ids, $r['changed_ids'] ), $r['changed_ids'] );
 
+	el4_setup( 'draft', array() );
+	$n = el4_apply( array( el4_add( 'document', 0, array( 'type' => 'container', 'ref' => '0' ) ) ) );
+	check( 'id_map stays an object for a numeric ref', ! is_wp_error( $n ) && '{"0":"' === substr( wp_json_encode( $n['id_map'] ), 0, 6 ), $n );
+	el4_setup( 'draft', array() );
+	$r   = el4_apply( $hero );
+	$map = (array) $r['id_map'];
+
 	// Two batches with the hash from the first answer.
 	$second = el4_apply( array( array( 'op' => 'update', 'element_id' => $map['title'], 'settings' => array( 'title' => 'ثاني' ) ) ), $r['state_hash'] );
 	check( 'the second batch needs no dry run', ! is_wp_error( $second ) && 'ثاني' === el4_find( $map['title'] )['settings']['title'], $second );
@@ -348,8 +355,9 @@ namespace {
 	el4_setup( 'draft', $big );
 	$GLOBALS['wps']['posts'][5]->post_title = str_repeat( 'ع', 2000 );
 	$ops = array();
-	for ( $i = 0; $i < 38; $i++ ) { $ops[] = el4_add( 'c0', 0, array( 'type' => 'heading', 'ref' => str_pad( "r$i", 32, 'r' ) ) ); }
-	for ( $i = 1; $i < 13; $i++ ) { $ops[] = array( 'op' => 'delete', 'element_id' => 'c' . ( $i - 1 ? $i - 1 : 11 ), 'expected_descendants' => 30 ); }
+	for ( $i = 0; $i < 39; $i++ ) { $ops[] = el4_add( 'c0', 0, array( 'type' => 'heading', 'ref' => str_pad( "r$i", 32, 'r' ) ) ); }
+	for ( $i = 1; $i < 12; $i++ ) { $ops[] = array( 'op' => 'delete', 'element_id' => "c$i", 'expected_descendants' => 30 ); }
+	check( 'the batch has 50 operations', 50 === count( $ops ) );
 	$dry = el4_dry( $ops );
 	$r   = el4_apply( $ops );
 	foreach ( array( 'dry run' => $dry, 'apply' => $r ) as $what => $answer ) {

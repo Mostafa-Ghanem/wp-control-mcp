@@ -1,0 +1,836 @@
+<?php
+/**
+ * EL4: elementor-edit: change a draft with one batch of operations.
+ * One hash, one checkpoint, one save. Task: docs/tasks/EL4.md, use: docs/abilities/elementor-edit.md.
+ *
+ * The batch is planned on a copy of the tree inside the first read of the guarded write, so that an invalid operation is
+ * refused before any checkpoint and the plan is made from exactly the state whose hash is checked.
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+final class WPCMCP_Elementor_Edit {
+	const NAME           = 'elementor-edit';
+	const CAPABILITY     = 'edit_pages';
+	const MAX_OPERATIONS = 50;
+	const MAX_REFS       = 60;
+	const MAX_REPORTED   = 200;
+	const MAX_WARNINGS   = 10;
+	const MAX_TITLE      = 80;
+
+	/* Widgets that a duplicate may not copy: ED1 never lets them be written. "wp-widget-" and "e-" are prefixes. */
+	const NEVER_COPY = array( 'html', 'shortcode', 'form', 'global', 'template', 'code-highlight' );
+
+	/* The keys of each operation besides "op". */
+	const KEYS = array(
+		'add'       => array( 'parent_id', 'position', 'element' ),
+		'update'    => array( 'element_id', 'settings', 'unset' ),
+		'move'      => array( 'element_id', 'parent_id', 'position' ),
+		'duplicate' => array( 'element_id' ),
+		'delete'    => array( 'element_id', 'expected_descendants' ),
+	);
+
+	/* What may hold what. A widget holds nothing that this module can change. */
+	const CHILDREN = array(
+		'document'  => array( 'container', 'section' ),
+		'container' => array( 'container', 'widget' ),
+		'section'   => array( 'column' ),
+		'column'    => array( 'widget' ),
+	);
+
+	public static function abilities() {
+		return array(
+			array(
+				'name'          => self::NAME,
+				'label'         => 'Edit Elementor Draft',
+				'description'   => 'Change one Elementor draft with 1 to 50 operations (add, update, move, duplicate, delete) in one save with one checkpoint. All or nothing. Call with dry_run first for state_hash, then confirm; the answer holds the next state_hash. Call elementor-widget-schema for widget names and settings. Published pages are refused.',
+				'mode'          => 'write',
+				'capability'    => self::CAPABILITY,
+				'callback'      => array( __CLASS__, 'edit' ),
+				'input_schema'  => self::input_schema(),
+				'output_schema' => self::output_schema(),
+				'keywords'      => array( 'elementor', 'edit', 'batch', 'add', 'move', 'duplicate', 'delete', 'layout', 'widget', 'container' ),
+				'destructive'   => true,
+				'idempotent'    => false,
+			),
+		);
+	}
+
+	public static function boot() {
+		add_filter( 'wpcmcp_guardrail_targets', array( __CLASS__, 'guardrail_targets' ) );
+	}
+
+	public static function guardrail_targets( $map ) {
+		$map = is_array( $map ) ? $map : array();
+
+		$map[ 'grenada-wp-control/' . self::NAME ] = static function ( $input ) {
+			$id = is_array( $input ) && isset( $input['post_id'] ) && is_scalar( $input['post_id'] ) ? absint( $input['post_id'] ) : 0;
+			return $id ? array( 'posts' => array( $id ) ) : null;
+		};
+		return $map;
+	}
+
+	public static function edit( $input = array() ) {
+		$input      = is_array( $input ) ? $input : array();
+		$post_id    = isset( $input['post_id'] ) ? absint( $input['post_id'] ) : 0;
+		$operations = isset( $input['operations'] ) ? $input['operations'] : null;
+		if ( ! class_exists( 'WPCMCP_Elementor_Document' ) || ! class_exists( 'WPCMCP_Elementor_Policy' ) || ! class_exists( 'WPCMCP_Elementor_Support' ) ) {
+			return self::error( 'wpcmcp_elementor_unavailable', __( 'Elementor authoring is unavailable.', 'wp-control-mcp' ), 503 );
+		}
+		if ( ! self::is_list( $operations ) || ! $operations || count( $operations ) > self::MAX_OPERATIONS ) {
+			return self::error( 'wpcmcp_elementor_operations_invalid', __( 'operations must be a list of 1 to 50 operations.', 'wp-control-mcp' ), 400 );
+		}
+
+		$plan   = null;
+		$first  = true;
+		$read   = static function () use ( $post_id, $operations, $input, &$plan, &$first ) {
+			$state = WPCMCP_Elementor_Document::state( $post_id );
+			if ( is_wp_error( $state ) || ! $first ) {
+				return $state;
+			}
+			$first   = false;
+			$allowed = self::check_target( $state );
+			if ( is_wp_error( $allowed ) ) {
+				return $allowed;
+			}
+			$planned = self::plan( $state['elements'], $operations );
+			if ( ! is_wp_error( $planned ) ) {
+				$plan = $planned;
+				return $state;
+			}
+			// A stale hash explains most operation errors, so let the guard report the conflict. It writes nothing then.
+			$stale = empty( $input['dry_run'] ) && isset( $input['expected_state_hash'] ) && WPCMCP_Guard::state_hash( $state ) !== $input['expected_state_hash'];
+			return $stale ? $state : $planned;
+		};
+
+		$result = WPCMCP_Guard::run_write(
+			array(
+				'ability'       => self::NAME,
+				'operation'     => 'update',
+				'resource_type' => WPCMCP_Elementor_Document::RESOURCE_TYPE,
+				'resource_id'   => (string) $post_id,
+				'input'         => $input,
+				'read'          => $read,
+				// The plan holds stored values, server IDs and settings that passed ED1's policy. Nothing else.
+				'apply'         => static function () use ( $post_id, &$plan ) {
+					if ( null === $plan ) {
+						return self::error( 'wpcmcp_elementor_plan_missing', __( 'The batch was not planned.', 'wp-control-mcp' ), 500 );
+					}
+					return WPCMCP_Elementor_Support::save_exact( $post_id, $plan['elements'] );
+				},
+				// The tree must be exactly the planned one, and everything else as before.
+				'verify'        => static function ( $after, $before ) use ( &$plan ) {
+					$expected             = $before;
+					$expected['elements'] = $plan['elements'];
+					return $after['elements'] === $plan['elements'] && WPCMCP_Elementor_Document::same( $after, $expected );
+				},
+				'restore'       => static function ( $before ) use ( $post_id ) { return WPCMCP_Elementor_Document::restore( $post_id, $before ); },
+				'same'          => static function ( $now, $before ) { return WPCMCP_Elementor_Document::same( $now, $before ); },
+			)
+		);
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( null === $plan ) {
+			return self::error( 'wpcmcp_elementor_plan_missing', __( 'The batch was not planned.', 'wp-control-mcp' ), 500 );
+		}
+		return self::answer( $result, $plan );
+	}
+
+	/** Only drafts, never the kit. */
+	private static function check_target( $state ) {
+		if ( 'draft' !== $state['status'] ) {
+			return self::error( 'wpcmcp_elementor_draft_only', __( 'Only drafts can be changed with this tool.', 'wp-control-mcp' ), 409 );
+		}
+		if ( 'elementor_library' === $state['post_type'] && ( (int) get_option( 'elementor_active_kit', 0 ) === $state['id'] || 'kit' === get_post_meta( $state['id'], '_elementor_template_type', true ) ) ) {
+			return self::error( 'wpcmcp_elementor_kit_refused', __( 'The Elementor kit cannot be changed with this tool.', 'wp-control-mcp' ), 403 );
+		}
+		return true;
+	}
+
+	private static function answer( $result, $plan ) {
+		$applied = true === $result['applied'];
+		$changed = array_map( 'strval', array_keys( $applied ? $plan['changed'] : $plan['changed_existing'] ) );
+		$answer  = array(
+			'applied'           => $applied,
+			'dry_run'           => (bool) $result['dry_run'],
+			'state_hash'        => $result['state_hash'],
+			'checkpoint_id'     => (int) $result['checkpoint_id'],
+			'audit_request_id'  => (string) $result['audit_request_id'],
+			'css_regenerated'   => $applied, // save_exact() fails the write when the CSS cannot be built.
+			'element_count'     => $plan['counts']['elements_after'],
+			'id_map'            => (object) ( $applied ? $plan['refs'] : array() ), // Always an object, also for refs such as "0".
+			'changed_ids'       => array_slice( $changed, 0, self::MAX_REPORTED ),
+			'changed_total'     => count( $changed ),
+			'changed_truncated' => count( $changed ) > self::MAX_REPORTED,
+			'before'            => self::view( $result['before'] ),
+			'after'             => self::view( $result['after'] ),
+		);
+		if ( ! $applied ) {
+			$warnings = array_slice( $plan['warnings'], 0, self::MAX_WARNINGS );
+			// New IDs are made again when the batch is applied, so only existing ones are listed here.
+			if ( $plan['counts']['added'] || $plan['counts']['duplicated'] ) {
+				array_unshift( $warnings, __( 'New elements get their IDs when the batch is applied.', 'wp-control-mcp' ) );
+			}
+			$answer['plan'] = array(
+				'counts'      => $plan['counts'],
+				'changed_ids' => $answer['changed_ids'],
+				'warnings'    => $warnings,
+			);
+		}
+		return $answer;
+	}
+
+	/** ED1's public view, with the two free texts cut so that the answer stays small. */
+	private static function view( $state ) {
+		$view = WPCMCP_Elementor_Document::public_view( $state );
+		foreach ( array( 'title', 'template' ) as $key ) {
+			if ( preg_match( '/\A.{' . self::MAX_TITLE . '}/us', $view[ $key ], $match ) ) {
+				$view[ $key ] = $match[0];
+			}
+		}
+		return $view;
+	}
+
+	/* ---- Planning. Nothing here writes. ---- */
+
+	/**
+	 * @return array|WP_Error The planned tree with what changed, or the error of the first invalid operation.
+	 */
+	private static function plan( $current, $operations ) {
+		$ctx = array(
+			'tree'             => $current,
+			'used'             => array(), // Every ID that was or is in the tree. A deleted ID is not given out again.
+			'refs'             => array(),
+			'copies'           => array(),
+			'existing'         => array(),
+			'changed'          => array(),
+			'changed_existing' => array(),
+			'warnings'         => array(),
+			'counts'           => array( 'added' => 0, 'updated' => 0, 'moved' => 0, 'duplicated' => 0, 'deleted' => 0 ),
+		);
+		foreach ( self::ids( $current ) as $id ) {
+			$ctx['used'][ $id ]     = true;
+			$ctx['existing'][ $id ] = true;
+		}
+
+		foreach ( $operations as $number => $operation ) {
+			$index = $number + 1; // Operations are counted from 1.
+			$done  = self::operation( $ctx, $operation );
+			if ( ! is_wp_error( $done ) ) {
+				// Limits of the whole tree and the types of new and changed elements. A checked copy counts as known.
+				$done = WPCMCP_Elementor_Policy::check_tree( $ctx['tree'], array_merge( $current, $ctx['copies'] ) );
+			}
+			if ( is_wp_error( $done ) ) {
+				return self::at( $done, $index );
+			}
+		}
+
+		$elements = WPCMCP_Elementor_Support::as_stored( $ctx['tree'] );
+		if ( is_wp_error( $elements ) ) {
+			return $elements;
+		}
+		$ctx['counts']['elements_before'] = count( self::ids( $current ) );
+		$ctx['counts']['elements_after']  = count( self::ids( $elements ) );
+
+		return array(
+			'elements'         => $elements,
+			'refs'             => $ctx['refs'],
+			'changed'          => $ctx['changed'],
+			'changed_existing' => $ctx['changed_existing'],
+			'warnings'         => $ctx['warnings'],
+			'counts'           => $ctx['counts'],
+		);
+	}
+
+	private static function operation( &$ctx, $operation ) {
+		$op = is_array( $operation ) && isset( $operation['op'] ) && is_string( $operation['op'] ) ? $operation['op'] : '';
+		if ( ! isset( self::KEYS[ $op ] ) || array_diff( array_keys( $operation ), self::KEYS[ $op ], array( 'op' ) ) ) {
+			return self::invalid( __( 'Unknown operation, or a key that this operation does not take.', 'wp-control-mcp' ) );
+		}
+		switch ( $op ) {
+			case 'add':
+				return self::add( $ctx, $operation );
+			case 'update':
+				return self::update( $ctx, $operation );
+			case 'move':
+				return self::move( $ctx, $operation );
+			case 'duplicate':
+				return self::duplicate( $ctx, $operation );
+		}
+		return self::delete( $ctx, $operation );
+	}
+
+	private static function add( &$ctx, $operation ) {
+		$parent = self::parent_path( $ctx, $operation );
+		if ( is_wp_error( $parent ) ) {
+			return $parent;
+		}
+		$spec    = isset( $operation['element'] ) ? $operation['element'] : null;
+		$inner   = array() !== $parent;
+		$refs    = array();
+		$element = self::build( $ctx, $spec, $inner, 1, $refs );
+		if ( is_wp_error( $element ) ) {
+			return $element;
+		}
+		$placed = self::insert( $ctx, $parent, $operation, $element );
+		if ( is_wp_error( $placed ) ) {
+			return $placed;
+		}
+		// Refs become usable only after their own add.
+		foreach ( $refs as $ref => $id ) {
+			$ctx['refs'][ $ref ] = $id;
+		}
+		foreach ( self::ids( array( $element ) ) as $id ) {
+			$ctx['changed'][ $id ] = true;
+			++$ctx['counts']['added'];
+		}
+		return true;
+	}
+
+	/** A new element from a client description. The server sets the ID and every structural key. */
+	private static function build( &$ctx, $spec, $inner, $depth, &$refs ) {
+		if ( is_array( $spec ) && array_key_exists( 'id', $spec ) ) {
+			return self::error( 'wpcmcp_elementor_client_id', __( 'The server makes element IDs. Use ref to name a new element.', 'wp-control-mcp' ), 400 );
+		}
+		if ( ! is_array( $spec ) || array_diff( array_keys( $spec ), array( 'type', 'settings', 'children', 'ref' ) ) || $depth > WPCMCP_Elementor_Policy::MAX_DEPTH ) {
+			return self::invalid( __( 'element takes type, settings, children and ref, at most 12 levels deep.', 'wp-control-mcp' ) );
+		}
+		if ( count( $ctx['used'] ) > WPCMCP_Elementor_Policy::MAX_ELEMENTS * 2 ) {
+			return self::invalid( __( 'The batch makes too many elements.', 'wp-control-mcp' ) );
+		}
+		$type = isset( $spec['type'] ) ? $spec['type'] : '';
+		if ( ! WPCMCP_Elementor_Policy::widget_allowed( $type ) ) {
+			return self::not_allowed();
+		}
+		$settings = isset( $spec['settings'] ) ? self::client_settings( $type, $spec['settings'] ) : array();
+		if ( is_wp_error( $settings ) ) {
+			return $settings;
+		}
+		$children = isset( $spec['children'] ) ? $spec['children'] : array();
+		if ( ! self::is_list( $children ) || ( $children && 'container' !== $type ) ) {
+			return self::invalid( __( 'children must be a list, and only a container has them.', 'wp-control-mcp' ) );
+		}
+
+		$id      = self::new_id( $ctx );
+		$element = 'container' === $type
+			? array( 'id' => $id, 'elType' => 'container', 'settings' => $settings, 'elements' => array(), 'isInner' => (bool) $inner )
+			: array( 'id' => $id, 'elType' => 'widget', 'widgetType' => $type, 'settings' => $settings, 'elements' => array(), 'isInner' => false );
+
+		if ( array_key_exists( 'ref', $spec ) ) {
+			$ref = $spec['ref'];
+			if ( ! is_string( $ref ) || ! preg_match( '/\A[A-Za-z0-9_-]{1,32}\z/', $ref ) || isset( $ctx['refs'][ $ref ] ) || isset( $refs[ $ref ] ) || count( $ctx['refs'] ) + count( $refs ) >= self::MAX_REFS ) {
+				return self::error( 'wpcmcp_elementor_ref_invalid', __( 'A ref must be new, 1 to 32 letters, digits, hyphens or underscores, with at most 60 refs in a batch.', 'wp-control-mcp' ), 400 );
+			}
+			$refs[ $ref ] = $id;
+		}
+		foreach ( $children as $child ) {
+			$built = self::build( $ctx, $child, true, $depth + 1, $refs );
+			if ( is_wp_error( $built ) ) {
+				return $built;
+			}
+			$element['elements'][] = $built;
+		}
+		return $element;
+	}
+
+	private static function update( &$ctx, $operation ) {
+		$path = self::target_path( $ctx, $operation );
+		if ( is_wp_error( $path ) ) {
+			return $path;
+		}
+		$element = self::get( $ctx['tree'], $path );
+		$type    = 'widget' === self::el_type( $element ) ? ( isset( $element['widgetType'] ) ? $element['widgetType'] : '' ) : self::el_type( $element );
+		if ( ! WPCMCP_Elementor_Policy::widget_allowed( $type ) ) {
+			return self::not_allowed();
+		}
+		$patch = isset( $operation['settings'] ) ? $operation['settings'] : array();
+		$unset = isset( $operation['unset'] ) ? $operation['unset'] : array();
+		if ( ! is_array( $patch ) || ! self::is_list( $unset ) || ( ! $patch && ! $unset ) ) {
+			return self::invalid( __( 'update needs settings to merge or a list of keys in unset.', 'wp-control-mcp' ) );
+		}
+		$before = isset( $element['settings'] ) && is_array( $element['settings'] ) ? $element['settings'] : array();
+		$after  = $before;
+		foreach ( $unset as $key ) {
+			// Keys that start with "__" hold the links to global styles and dynamic tags.
+			if ( ! is_string( $key ) || ! preg_match( '/\A[A-Za-z0-9_-]{1,128}\z/', $key ) || 0 === strpos( $key, '__' ) || array_key_exists( $key, $patch ) ) {
+				return self::invalid( __( 'unset takes setting keys that settings does not name, and none that start with "__".', 'wp-control-mcp' ) );
+			}
+			if ( ! array_key_exists( $key, $after ) ) {
+				/* translators: %s: setting key. */
+				$ctx['warnings'][] = sprintf( __( 'unset: "%s" is not set on this element.', 'wp-control-mcp' ), $key );
+			}
+			unset( $after[ $key ] );
+		}
+		if ( $patch ) {
+			$clean = self::client_settings( $type, $patch );
+			if ( is_wp_error( $clean ) ) {
+				return $clean;
+			}
+			$after = self::merge( $after, $clean );
+			$media = self::check_merged_media( $type, $clean, $after );
+			if ( is_wp_error( $media ) ) {
+				return $media;
+			}
+		}
+		// A patch is merged into the stored value, so it could change a dynamic value without naming its type.
+		$old = self::dynamic_values( $before );
+		foreach ( self::dynamic_values( $after ) as $where => $value ) {
+			if ( ! array_key_exists( $where, $old ) || $old[ $where ] !== $value ) {
+				return self::error( 'wpcmcp_elementor_setting_blocked', __( 'Dynamic tags cannot be added or changed here. Leave them out of the patch, or replace one with a plain value.', 'wp-control-mcp' ), 400 );
+			}
+		}
+
+		$element['settings'] = $after;
+		self::set( $ctx['tree'], $path, $element );
+		self::changed( $ctx, (string) $element['id'] );
+		++$ctx['counts']['updated'];
+		return true;
+	}
+
+	private static function move( &$ctx, $operation ) {
+		$path = self::target_path( $ctx, $operation );
+		if ( is_wp_error( $path ) ) {
+			return $path;
+		}
+		$element = self::get( $ctx['tree'], $path );
+		$id      = (string) $element['id'];
+		$parent  = self::parent_path( $ctx, $operation, self::el_type( $element ) );
+		if ( is_wp_error( $parent ) ) {
+			return $parent;
+		}
+		if ( array_slice( $parent, 0, count( $path ) ) === $path ) {
+			return self::error( 'wpcmcp_elementor_move_into_self', __( 'An element cannot be moved into itself or its own descendant.', 'wp-control-mcp' ), 400 );
+		}
+		$parent_id = $parent ? (string) self::get( $ctx['tree'], $parent )['id'] : '';
+		self::remove( $ctx['tree'], $path );
+		// Removing shifts the paths behind it.
+		$parent = '' === $parent_id ? array() : self::find( $ctx['tree'], $parent_id )[0];
+
+		if ( 'container' === self::el_type( $element ) && ! empty( $element['isInner'] ) !== ( array() !== $parent ) ) {
+			$element['isInner'] = array() !== $parent;
+		}
+		$placed = self::insert( $ctx, $parent, $operation, $element );
+		if ( is_wp_error( $placed ) ) {
+			return $placed;
+		}
+		self::changed( $ctx, $id );
+		++$ctx['counts']['moved'];
+		return true;
+	}
+
+	private static function duplicate( &$ctx, $operation ) {
+		$path = self::target_path( $ctx, $operation );
+		if ( is_wp_error( $path ) ) {
+			return $path;
+		}
+		$element = self::get( $ctx['tree'], $path );
+		if ( self::holds_uncopyable( $element ) ) {
+			return self::error( 'wpcmcp_elementor_duplicate_refused', __( 'This element is or holds an HTML, form, shortcode, template, global, code or atomic widget, which cannot be duplicated.', 'wp-control-mcp' ), 400 );
+		}
+		$copy     = self::renumber( $ctx, $element );
+		$position = array_pop( $path );
+		self::splice( $ctx['tree'], $path, $position + 1, 0, array( $copy ) );
+		$ctx['copies'][] = $copy;
+
+		$changed_source = (string) $element['id'];
+		if ( isset( $ctx['existing'][ $changed_source ] ) ) {
+			$ctx['changed_existing'][ $changed_source ] = true;
+		}
+		foreach ( self::ids( array( $copy ) ) as $id ) {
+			$ctx['changed'][ $id ] = true;
+			++$ctx['counts']['duplicated'];
+		}
+		return true;
+	}
+
+	private static function delete( &$ctx, $operation ) {
+		$path = self::target_path( $ctx, $operation );
+		if ( is_wp_error( $path ) ) {
+			return $path;
+		}
+		$element  = self::get( $ctx['tree'], $path );
+		$ids      = self::ids( array( $element ) );
+		$expected = self::number( $operation, 'expected_descendants' );
+		if ( count( $ids ) - 1 !== $expected ) {
+			return new WP_Error(
+				'wpcmcp_elementor_descendants_mismatch',
+				__( 'expected_descendants does not match the number of elements inside this element.', 'wp-control-mcp' ),
+				array( 'status' => 409, 'descendants' => count( $ids ) - 1 )
+			);
+		}
+		self::remove( $ctx['tree'], $path );
+		foreach ( $ids as $id ) {
+			self::changed( $ctx, $id );
+			++$ctx['counts']['deleted'];
+		}
+		return true;
+	}
+
+	/* ---- Client values. ---- */
+
+	/** The only way client settings enter the tree. */
+	private static function client_settings( $type, $settings ) {
+		if ( self::has_script( $settings ) ) {
+			return self::error( 'wpcmcp_elementor_setting_unsafe', __( 'The Elementor setting contains blocked executable markup.', 'wp-control-mcp' ), 400 );
+		}
+		return WPCMCP_Elementor_Policy::check_settings( $type, $settings );
+	}
+
+	/* kses would strip the tags and keep the code as text, so a script is refused and not silently rewritten. */
+	private static function has_script( $value ) {
+		if ( is_array( $value ) ) {
+			foreach ( $value as $item ) {
+				if ( self::has_script( $item ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return is_string( $value ) && 1 === preg_match( '#<\s*/?\s*script\b#i', $value );
+	}
+
+	/**
+	 * A patch can set only the ID of a stored media value, and then the check of the patch alone sees no media. Every value
+	 * with an ID and a URL that the patch touched must still point at an attachment.
+	 */
+	private static function check_merged_media( $type, $patch, $merged ) {
+		foreach ( $patch as $key => $value ) {
+			if ( ! is_array( $value ) || ! isset( $merged[ $key ] ) || ! is_array( $merged[ $key ] ) ) {
+				continue;
+			}
+			if ( array_key_exists( 'id', $value ) && array_key_exists( 'url', $merged[ $key ] ) ) {
+				$checked = WPCMCP_Elementor_Policy::check_settings( $type, array( 'image' => array( 'id' => $merged[ $key ]['id'], 'url' => '' ) ) );
+				if ( is_wp_error( $checked ) ) {
+					return $checked;
+				}
+			}
+			$deeper = self::check_merged_media( $type, $value, $merged[ $key ] );
+			if ( is_wp_error( $deeper ) ) {
+				return $deeper;
+			}
+		}
+		return true;
+	}
+
+	/** Like elementor-update-widget: objects are merged, lists and plain values are replaced. */
+	private static function merge( $base, $patch ) {
+		foreach ( $patch as $key => $value ) {
+			if ( is_array( $value ) && ! self::is_list( $value ) && isset( $base[ $key ] ) && is_array( $base[ $key ] ) && ! self::is_list( $base[ $key ] ) ) {
+				$base[ $key ] = self::merge( $base[ $key ], $value );
+			} else {
+				$base[ $key ] = $value;
+			}
+		}
+		return $base;
+	}
+
+	private static function dynamic_values( $settings, $path = '' ) {
+		$found = array();
+		foreach ( $settings as $key => $value ) {
+			if ( ! is_array( $value ) ) {
+				continue;
+			}
+			$here = $path . '/' . $key;
+			if ( isset( $value['$$type'] ) && 'dynamic' === $value['$$type'] ) {
+				$found[ $here ] = $value;
+			} else {
+				$found += self::dynamic_values( $value, $here );
+			}
+		}
+		return $found;
+	}
+
+	/* ---- The tree. A path is the list of child positions from the root. ---- */
+
+	/** The path of the element that element_id or @ref names. */
+	private static function target_path( &$ctx, $operation ) {
+		$path = self::resolve( $ctx, isset( $operation['element_id'] ) ? $operation['element_id'] : null );
+		if ( is_wp_error( $path ) ) {
+			return $path;
+		}
+		$element = self::get( $ctx['tree'], $path );
+		if ( 0 === strpos( self::el_type( $element ), 'e-' ) || ( isset( $element['widgetType'] ) && 0 === strpos( (string) $element['widgetType'], 'e-' ) ) ) {
+			return self::error( 'wpcmcp_elementor_atomic', __( 'Atomic elements are changed with the Elementor V4 abilities, not with this tool.', 'wp-control-mcp' ), 400 );
+		}
+		if ( count( $path ) > 1 && 'widget' === self::el_type( self::get( $ctx['tree'], array_slice( $path, 0, -1 ) ) ) ) {
+			return self::error( 'wpcmcp_elementor_widget_child', __( 'The direct children of a widget cannot be changed here.', 'wp-control-mcp' ), 400 );
+		}
+		return $path;
+	}
+
+	/** The path of parent_id ("document" is the root), when it may hold the element. */
+	private static function parent_path( &$ctx, $operation, $kind = null ) {
+		$parent_id = isset( $operation['parent_id'] ) ? $operation['parent_id'] : null;
+		$path      = array();
+		$holder    = 'document';
+		if ( 'document' !== $parent_id ) {
+			$path = self::resolve( $ctx, $parent_id );
+			if ( is_wp_error( $path ) ) {
+				return $path;
+			}
+			$holder = self::el_type( self::get( $ctx['tree'], $path ) );
+		}
+		if ( null === $kind ) {
+			$spec = isset( $operation['element'] ) && is_array( $operation['element'] ) && isset( $operation['element']['type'] ) ? $operation['element']['type'] : '';
+			$kind = 'container' === $spec ? 'container' : 'widget';
+		}
+		if ( ! isset( self::CHILDREN[ $holder ] ) || ! in_array( $kind, self::CHILDREN[ $holder ], true ) ) {
+			return self::error( 'wpcmcp_elementor_parent_invalid', __( 'This parent cannot hold the element. A widget holds nothing, and only containers go at the document root.', 'wp-control-mcp' ), 400 );
+		}
+		return $path;
+	}
+
+	/** An ID or @ref to the path of exactly one element. */
+	private static function resolve( &$ctx, $id ) {
+		if ( is_string( $id ) && 0 === strpos( $id, '@' ) ) {
+			$ref = substr( $id, 1 );
+			if ( ! isset( $ctx['refs'][ $ref ] ) ) {
+				return self::error( 'wpcmcp_elementor_ref_unknown', __( 'This ref was not defined by an earlier add.', 'wp-control-mcp' ), 400 );
+			}
+			$id = $ctx['refs'][ $ref ];
+		}
+		$paths = is_string( $id ) && '' !== $id ? self::find( $ctx['tree'], $id ) : array();
+		if ( ! $paths ) {
+			return self::error( 'wpcmcp_elementor_element_not_found', __( 'No element with this ID is on the page.', 'wp-control-mcp' ), 404 );
+		}
+		if ( 1 !== count( $paths ) ) {
+			return self::error( 'wpcmcp_elementor_id_not_unique', __( 'More than one element has this ID.', 'wp-control-mcp' ), 409 );
+		}
+		return $paths[0];
+	}
+
+	private static function find( $elements, $id, $prefix = array() ) {
+		$paths = array();
+		foreach ( $elements as $position => $element ) {
+			if ( ! is_array( $element ) ) {
+				continue;
+			}
+			$path = array_merge( $prefix, array( $position ) );
+			if ( isset( $element['id'] ) && (string) $element['id'] === $id ) {
+				$paths[] = $path;
+			}
+			if ( ! empty( $element['elements'] ) && is_array( $element['elements'] ) ) {
+				$paths = array_merge( $paths, self::find( $element['elements'], $id, $path ) );
+			}
+		}
+		return $paths;
+	}
+
+	private static function get( $tree, $path ) {
+		$element = $tree[ array_shift( $path ) ];
+		foreach ( $path as $position ) {
+			$element = $element['elements'][ $position ];
+		}
+		return $element;
+	}
+
+	private static function set( &$tree, $path, $element ) {
+		$position = array_pop( $path );
+		self::splice( $tree, $path, $position, 1, array( $element ) );
+	}
+
+	private static function remove( &$tree, $path ) {
+		$position = array_pop( $path );
+		self::splice( $tree, $path, $position, 1, array() );
+	}
+
+	/** array_splice() on the child list of the element at $parent, or on the root list. */
+	private static function splice( &$tree, $parent, $position, $length, $insert ) {
+		if ( ! $parent ) {
+			array_splice( $tree, $position, $length, $insert );
+			return;
+		}
+		$next = array_shift( $parent );
+		if ( ! isset( $tree[ $next ]['elements'] ) ) {
+			$tree[ $next ]['elements'] = array();
+		}
+		self::splice( $tree[ $next ]['elements'], $parent, $position, $length, $insert );
+	}
+
+	/** Put an element at operation.position in the child list of $parent. */
+	private static function insert( &$ctx, $parent, $operation, $element ) {
+		$list     = $parent ? self::get( $ctx['tree'], $parent ) : array( 'elements' => $ctx['tree'] );
+		$count    = isset( $list['elements'] ) && is_array( $list['elements'] ) ? count( $list['elements'] ) : 0;
+		$position = self::number( $operation, 'position' );
+		if ( null === $position || $position < 0 || $position > $count ) {
+			return new WP_Error(
+				'wpcmcp_elementor_position_invalid',
+				__( 'position must be from 0 to the number of children of the parent.', 'wp-control-mcp' ),
+				array( 'status' => 400, 'maximum' => $count )
+			);
+		}
+		self::splice( $ctx['tree'], $parent, $position, 0, array( $element ) );
+		return true;
+	}
+
+	/** A copy with a new ID on every element. Settings stay as they are. */
+	private static function renumber( &$ctx, $element ) {
+		$element['id'] = self::new_id( $ctx );
+		if ( ! empty( $element['elements'] ) && is_array( $element['elements'] ) ) {
+			foreach ( $element['elements'] as $position => $child ) {
+				$element['elements'][ $position ] = self::renumber( $ctx, $child );
+			}
+		}
+		return $element;
+	}
+
+	private static function new_id( &$ctx ) {
+		do {
+			$id = substr( bin2hex( random_bytes( 4 ) ), 0, 7 );
+		} while ( isset( $ctx['used'][ $id ] ) );
+		$ctx['used'][ $id ] = true;
+		return $id;
+	}
+
+	private static function holds_uncopyable( $element ) {
+		$el_type = self::el_type( $element );
+		$widget  = isset( $element['widgetType'] ) ? (string) $element['widgetType'] : '';
+		if ( in_array( $widget, self::NEVER_COPY, true ) || 0 === strpos( $widget, 'wp-widget-' ) || 0 === strpos( $widget, 'e-' ) || 0 === strpos( $el_type, 'e-' ) ) {
+			return true;
+		}
+		foreach ( isset( $element['elements'] ) && is_array( $element['elements'] ) ? $element['elements'] : array() as $child ) {
+			if ( ! is_array( $child ) || self::holds_uncopyable( $child ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The IDs of these elements and all their descendants. */
+	private static function ids( $elements ) {
+		$ids = array();
+		foreach ( is_array( $elements ) ? $elements : array() as $element ) {
+			if ( ! is_array( $element ) ) {
+				continue;
+			}
+			$ids[] = isset( $element['id'] ) ? (string) $element['id'] : '';
+			if ( isset( $element['elements'] ) ) {
+				$ids = array_merge( $ids, self::ids( $element['elements'] ) );
+			}
+		}
+		return $ids;
+	}
+
+	private static function changed( &$ctx, $id ) {
+		$ctx['changed'][ $id ] = true;
+		if ( isset( $ctx['existing'][ $id ] ) ) {
+			$ctx['changed_existing'][ $id ] = true;
+		}
+	}
+
+	private static function el_type( $element ) {
+		return isset( $element['elType'] ) && is_string( $element['elType'] ) ? $element['elType'] : '';
+	}
+
+	/** An integer, also as a string of digits with an optional minus sign. Null when it is neither. */
+	private static function number( $operation, $key ) {
+		$value = isset( $operation[ $key ] ) ? $operation[ $key ] : null;
+		return is_int( $value ) || ( is_string( $value ) && preg_match( '/\A-?[0-9]{1,6}\z/', $value ) ) ? (int) $value : null;
+	}
+
+	private static function is_list( $value ) {
+		return is_array( $value ) && ( array() === $value || array_keys( $value ) === range( 0, count( $value ) - 1 ) );
+	}
+
+	/* ---- Errors and schemas. ---- */
+
+	/** The same error with the number of the operation that caused it. */
+	private static function at( $error, $index ) {
+		$data                    = $error->get_error_data();
+		$data                    = is_array( $data ) ? $data : array( 'status' => 400 );
+		$data['operation_index'] = $index;
+		return new WP_Error( $error->get_error_code(), $error->get_error_message(), $data );
+	}
+
+	private static function not_allowed() {
+		return self::error( 'wpcmcp_elementor_widget_not_allowed', __( 'Elements of this type cannot be added or updated here. They can only be moved, duplicated or deleted.', 'wp-control-mcp' ), 400 );
+	}
+
+	private static function invalid( $message ) {
+		return self::error( 'wpcmcp_elementor_operation_invalid', $message, 400 );
+	}
+
+	private static function error( $code, $message, $status ) {
+		return new WP_Error( $code, $message, array( 'status' => (int) $status ) );
+	}
+
+	/* Not translated: modules load before the text domain may be used. Operations are checked by hand, to report their number. */
+	private static function input_schema() {
+		return WPCMCP_Guard::write_schema(
+			array(
+				'post_id'    => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'A draft page or template built with Elementor.' ),
+				'operations' => array(
+					'type'        => 'array',
+					'minItems'    => 1,
+					'maxItems'    => self::MAX_OPERATIONS,
+					'description' => 'Applied in order, all or nothing. Errors count operations from 1. add: parent_id, position, element. update: element_id, settings and/or unset. move: element_id, parent_id, position. duplicate: element_id (copy goes right after). delete: element_id, expected_descendants.',
+					'items'       => array(
+						'type'                 => 'object',
+						'properties'           => array(
+							'op'                   => array( 'type' => 'string', 'enum' => array_keys( self::KEYS ) ),
+							'element_id'           => array( 'type' => 'string', 'description' => 'An element ID, or @ref of an earlier add.' ),
+							'parent_id'            => array( 'type' => 'string', 'description' => '"document", an element ID, or @ref. Only containers go at the document root.' ),
+							'position'             => array( 'type' => 'integer', 'description' => '0 to the number of children. For move, counted after the element is taken out.' ),
+							'element'              => array( 'type' => 'object', 'additionalProperties' => true, 'description' => '{type, settings?, children?, ref?}. type is container or an allowed widget. The server makes the IDs.' ),
+							'settings'             => array( 'type' => 'object', 'additionalProperties' => true, 'description' => 'Merged into the settings; lists are replaced.' ),
+							'unset'                => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+							'expected_descendants' => array( 'type' => 'integer', 'description' => 'Number of elements inside the deleted one, at any depth.' ),
+						),
+						'required'             => array( 'op' ),
+						'additionalProperties' => true,
+					),
+				),
+			),
+			array( 'post_id', 'operations' )
+		);
+	}
+
+	private static function output_schema() {
+		$view = array(
+			'type'                 => 'object',
+			'properties'           => array(
+				'state_hash'    => array( 'type' => 'string' ),
+				'status'        => array( 'type' => 'string' ),
+				'title'         => array( 'type' => 'string' ),
+				'element_count' => array( 'type' => 'integer' ),
+				'template'      => array( 'type' => 'string' ),
+			),
+			'required'             => array( 'state_hash', 'status', 'title', 'element_count', 'template' ),
+			'additionalProperties' => false,
+		);
+		$list       = array( 'type' => 'array', 'items' => array( 'type' => 'string' ) );
+		$properties = array(
+			'applied'           => array( 'type' => 'boolean' ),
+			'dry_run'           => array( 'type' => 'boolean' ),
+			'state_hash'        => array( 'type' => 'string' ),
+			'checkpoint_id'     => array( 'type' => 'integer' ),
+			'audit_request_id'  => array( 'type' => 'string' ),
+			'css_regenerated'   => array( 'type' => 'boolean' ),
+			'element_count'     => array( 'type' => 'integer' ),
+			'id_map'            => array( 'type' => 'object', 'additionalProperties' => true ),
+			'changed_ids'       => $list,
+			'changed_total'     => array( 'type' => 'integer' ),
+			'changed_truncated' => array( 'type' => 'boolean' ),
+			'before'            => $view,
+			'after'             => $view,
+		);
+		$required            = array_keys( $properties );
+		$properties['plan']  = array(
+			'type'                 => 'object',
+			'properties'           => array(
+				'counts'      => array( 'type' => 'object', 'additionalProperties' => true ),
+				'changed_ids' => $list,
+				'warnings'    => $list,
+			),
+			'required'             => array( 'counts', 'changed_ids', 'warnings' ),
+			'additionalProperties' => false,
+		);
+		return array(
+			'type'                 => 'object',
+			'properties'           => $properties,
+			'required'             => $required,
+			'additionalProperties' => false,
+		);
+	}
+}
