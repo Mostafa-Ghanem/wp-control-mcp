@@ -242,8 +242,10 @@ final class WPCMCP_Elementor_Kit {
 			return $result;
 		}
 
-		$result['before']                = self::public_view( $result['before'] );
-		$result['after']                 = self::public_view( $result['after'] );
+		foreach ( array( 'before', 'after' ) as $side ) {
+			$view            = self::public_view( $result[ $side ] );
+			$result[ $side ] = $view ? $view : new stdClass(); // An empty array would become a JSON list.
+		}
 		$result['changes']               = $plan['changes'];
 		$result['references']            = $references;
 		$result['css_regenerated']       = $result['applied'] && $css;
@@ -262,7 +264,23 @@ final class WPCMCP_Elementor_Kit {
 	 * @return array|WP_Error
 	 */
 	public static function state( $kit_id ) {
-		$kit_id = absint( $kit_id );
+		$kit_id   = absint( $kit_id );
+		$document = self::target( $kit_id );
+		if ( is_wp_error( $document ) ) {
+			return $document;
+		}
+		$lock = WPCMCP_Page_Support::lock_conflict( $kit_id );
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
+		if ( ( method_exists( $document, 'get_newer_autosave' ) && $document->get_newer_autosave() ) || self::has_newer_autosave( get_post( $kit_id ) ) ) {
+			return self::error( 'wpcmcp_elementor_staged_changes', __( 'The site settings have unpublished changes in an autosave. Publish or discard them in Elementor first.', 'wp-control-mcp' ), 409 );
+		}
+		return self::raw_state( $kit_id );
+	}
+
+	/** The document of the active kit, when this user may change it. */
+	private static function target( $kit_id ) {
 		if ( ! current_user_can( self::CAPABILITY ) ) {
 			return self::error( 'wpcmcp_forbidden', __( 'You cannot change the site design.', 'wp-control-mcp' ), 403 );
 		}
@@ -277,18 +295,7 @@ final class WPCMCP_Elementor_Kit {
 			return self::error( 'wpcmcp_forbidden', __( 'You cannot edit the active Elementor kit.', 'wp-control-mcp' ), 403 );
 		}
 		// Also asks is_editable_by_current_user().
-		$document = WPCMCP_Elementor_Support::get_document( $kit_id );
-		if ( is_wp_error( $document ) ) {
-			return $document;
-		}
-		$lock = WPCMCP_Page_Support::lock_conflict( $kit_id );
-		if ( is_wp_error( $lock ) ) {
-			return $lock;
-		}
-		if ( ( method_exists( $document, 'get_newer_autosave' ) && $document->get_newer_autosave() ) || self::has_newer_autosave( $post ) ) {
-			return self::error( 'wpcmcp_elementor_staged_changes', __( 'The site settings have unpublished changes in an autosave. Publish or discard them in Elementor first.', 'wp-control-mcp' ), 409 );
-		}
-		return self::raw_state( $kit_id );
+		return WPCMCP_Elementor_Support::get_document( $kit_id );
 	}
 
 	/** Settings are null when the meta does not exist, so that a restore removes it again. */
@@ -311,14 +318,20 @@ final class WPCMCP_Elementor_Kit {
 		return false;
 	}
 
-	/** Put a checkpoint state back. The kit must still be the active one. */
+	/**
+	 * Put a checkpoint state back. The kit must still be the active one. It does not check the lock or autosaves, which
+	 * state() did before: it also has to take back a restore that is already half done.
+	 *
+	 * @return array|WP_Error Facts for the answer of checkpoint-restore.
+	 */
 	public static function restore( $kit_id, $state ) {
 		$kit_id = absint( $kit_id );
 		if ( ! is_array( $state ) || ! isset( $state['kit_id'] ) || $state['kit_id'] !== $kit_id || ! array_key_exists( 'settings', $state ) || ( null !== $state['settings'] && ! is_array( $state['settings'] ) ) ) {
 			return self::error( 'wpcmcp_checkpoint_corrupt', __( 'The saved state does not belong to this kit or is incomplete.', 'wp-control-mcp' ), 500 );
 		}
-		$allowed = self::state( $kit_id );
-		return is_wp_error( $allowed ) ? $allowed : self::put( $kit_id, $state['settings'], true );
+		$allowed = self::target( $kit_id );
+		$done    = is_wp_error( $allowed ) ? $allowed : self::put( $kit_id, $state['settings'], true );
+		return true === $done ? array( 'css_regenerated' => true, 'cache_purge_suggested' => 'all' ) : $done;
 	}
 
 	/** Colors and typography only: the kit also holds custom CSS, site identity and settings of other plugins. */
@@ -411,21 +424,21 @@ final class WPCMCP_Elementor_Kit {
 
 	/** Every page uses the kit's variables, so the CSS of the whole site is cleared and the kit's is built again. */
 	private static function regenerate_css( $kit_id, $started ) {
+		if ( ! class_exists( '\\Elementor\\Core\\Files\\CSS\\Post' ) ) {
+			return self::error( 'wpcmcp_elementor_css_unavailable', __( 'Elementor CSS generator is unavailable.', 'wp-control-mcp' ), 503 );
+		}
 		try {
 			// A new instance, so that the CSS is not built from the settings that the cached one holds.
 			\Elementor\Plugin::$instance->documents->get( $kit_id, false );
 			if ( isset( \Elementor\Plugin::$instance->files_manager ) ) {
 				\Elementor\Plugin::$instance->files_manager->clear_cache();
 			}
-			if ( class_exists( '\\Elementor\\Core\\Files\\CSS\\Post' ) ) {
-				\Elementor\Core\Files\CSS\Post::create( $kit_id )->delete();
-			}
+			// Not Post::create(): it returns one object per request, which keeps the rules of settings that were taken back.
+			$css = new \Elementor\Core\Files\CSS\Post( $kit_id );
+			$css->delete();
+			$css->update();
 		} catch ( Throwable $error ) {
-			return self::error( 'wpcmcp_elementor_css_failed', __( 'Elementor could not clear the CSS.', 'wp-control-mcp' ), 500 );
-		}
-		$built = WPCMCP_Elementor_Support::regenerate_page_css( $kit_id );
-		if ( is_wp_error( $built ) ) {
-			return $built;
+			return self::error( 'wpcmcp_elementor_css_failed', __( 'Elementor could not rebuild the CSS.', 'wp-control-mcp' ), 500 );
 		}
 		$meta = get_post_meta( $kit_id, self::CSS_META, true );
 		if ( ! is_array( $meta ) || ! isset( $meta['time'] ) || (int) $meta['time'] < $started ) {
@@ -593,15 +606,20 @@ final class WPCMCP_Elementor_Kit {
 				'suppress_filters' => true, // Also the documents in other languages.
 			)
 		);
-		$count = 0;
+		$count  = 0;
+		$shared = wp_using_ext_object_cache();
 		foreach ( array_slice( $ids, 0, self::MAX_DOCUMENTS ) as $id ) {
 			if ( (int) $id === $kit_id ) {
 				continue;
 			}
 			$data     = get_post_meta( $id, WPCMCP_Elementor_Support::DATA_META, true );
-			$elements = is_string( $data ) ? json_decode( $data, true ) : null;
+			$elements = is_string( $data ) && false !== strpos( $data, '?id=' ) ? json_decode( $data, true ) : null;
 			if ( self::refers( $elements, $wanted ) || self::refers( get_post_meta( $id, self::SETTINGS_META, true ), $wanted ) ) {
 				$count++;
+			}
+			// WordPress would keep the content of all these pages in memory until the request ends.
+			if ( ! $shared ) {
+				wp_cache_delete( $id, 'post_meta' );
 			}
 		}
 		return array( 'documents' => $count, 'more' => count( $ids ) > self::MAX_DOCUMENTS );

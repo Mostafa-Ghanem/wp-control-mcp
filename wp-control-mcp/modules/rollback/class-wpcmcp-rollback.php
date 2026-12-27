@@ -73,6 +73,7 @@ final class WPCMCP_Rollback {
 						'resource_type'          => array( 'type' => 'string' ),
 						'resource_id'            => array( 'type' => 'string' ),
 						'css_regenerated'        => array( 'type' => 'boolean' ),
+						'cache_purge_suggested'  => array( 'type' => 'string', 'enum' => array( 'all' ), 'description' => 'Present when the restore changed the whole site, so all page caches need a purge.' ),
 						'not_restored'           => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
 						'restore_info'           => array( 'type' => 'object', 'additionalProperties' => true ),
 					),
@@ -290,7 +291,13 @@ final class WPCMCP_Rollback {
 		$result['restored_checkpoint_id'] = $checkpoint_id;
 		$result['resource_type']          = $resource_type;
 		$result['resource_id']            = $resource_id;
-		$result['css_regenerated']        = ! $result['dry_run'] && ( in_array( $resource_type, array( 'elementor', 'elementor_document' ), true ) || ( 'content' === $resource_type && self::is_elementor_state( $target['state'] ) ) );
+		// A restorer reports these two itself. They have their own fields in the answer.
+		$css = isset( $info['css_regenerated'] ) && true === $info['css_regenerated'];
+		if ( isset( $info['cache_purge_suggested'] ) && 'all' === $info['cache_purge_suggested'] ) {
+			$result['cache_purge_suggested'] = 'all';
+		}
+		unset( $info['css_regenerated'], $info['cache_purge_suggested'] );
+		$result['css_regenerated']        = ! $result['dry_run'] && ( $css || in_array( $resource_type, array( 'elementor', 'elementor_document' ), true ) || ( 'content' === $resource_type && self::is_elementor_state( $target['state'] ) ) );
 		$result['not_restored']           = $not_restored;
 		$result['restore_info']           = $info;
 		return $result;

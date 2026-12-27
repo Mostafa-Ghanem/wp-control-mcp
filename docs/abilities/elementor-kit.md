@@ -33,7 +33,7 @@ Elementor filters all settings on save for a user without `unfiltered_html`. Whe
 
 ## Undo
 
-`checkpoint-restore` with the checkpoint ID puts back the raw settings exactly, including removing a list or the whole meta that did not exist before. Its answer has no `cache_purge_suggested`: purge all caches after it too.
+`checkpoint-restore` with the checkpoint ID puts back the raw settings exactly, including removing a list or the whole meta that did not exist before. Its answer has `css_regenerated: true` and `cache_purge_suggested: "all"`: purge all caches after it too.
 
 ## Refused when
 

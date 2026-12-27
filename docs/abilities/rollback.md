@@ -26,6 +26,8 @@ Any other type works when its module registers a restorer on `wpcmcp_checkpoint_
 
 The answer has `not_restored`, the list of what this checkpoint does not hold, and `restore_info`, facts from the restorer. For a menu these are `id_changes` (deleted items come back with a new ID) and `status_unknown`. Elementor data and revisioned meta are never returned; `before` and `after` hold `elementor_hash` and `revision_meta_hash` instead (unless overridden by a restorer `public` callback). The `state_hash` for these resources must come from `dry_run`.
 
+When the array that a restorer's `restore` returns has `css_regenerated: true` or `cache_purge_suggested: "all"`, they become fields of the answer instead of part of `restore_info`. `elementor_kit` does this: its restore changes the whole site, so purge all page caches after it.
+
 Permissions are always checked on the resolved target before any state, type, ID, or hash is returned to the caller.
 
 The checkpoint to restore is kept while the present state is saved, also when it is the oldest of the 10 that are kept.

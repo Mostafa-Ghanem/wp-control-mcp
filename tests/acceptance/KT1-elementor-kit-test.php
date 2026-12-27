@@ -429,7 +429,7 @@ namespace {
 	$r = kt1_dry( $red );
 	check( 'search stops at 500 and says more', ! is_wp_error( $r ) && true === $r['references']['more'] && $r['references']['documents'] <= 500, $r );
 
-	check( 'the content of the searched pages does not stay in memory', 500 <= count( $GLOBALS['kt1_uncached'] ) && array( 100, 'post_meta' ) === $GLOBALS['kt1_uncached'][ array_search( 100, array_column( $GLOBALS['kt1_uncached'], 0 ), true ) ], count( $GLOBALS['kt1_uncached'] ) );
+	check( 'the content of the searched pages does not stay in memory', 500 <= count( $GLOBALS['kt1_uncached'] ) && array( 'post_meta' ) === array_values( array_unique( array_column( $GLOBALS['kt1_uncached'], 1 ) ) ) && in_array( 400, array_map( 'intval', array_column( $GLOBALS['kt1_uncached'], 0 ) ), true ), array_slice( $GLOBALS['kt1_uncached'], 0, 8 ) );
 	$GLOBALS['kt1_uncached']  = array();
 	$GLOBALS['kt1_ext_cache'] = true;
 	kt1_dry( $red );
