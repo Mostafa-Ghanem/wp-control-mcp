@@ -20,7 +20,7 @@ Input: `checkpoint_id`, optional `resource_type` and `resource_id`, and the guar
 - `content`: a `wpcmcp_state_cp` content state, including the checkpoints created by `revision-restore`.
 - `menu`: a `wpcmcp_state_cp` menu state. It uses the menu restorer registered by the menus module.
 - `page` or `media`: a `wpcmcp_state_cp` state or a legacy `wpcmcp_content_cp` checkpoint.
-- `elementor`: a `wpcmcp_state_cp` Elementor state or a legacy `wpcmcp_checkpoint` Elementor checkpoint, for both `page` and `elementor_library` posts (requiring `edit_post` on the object).
+- `elementor`: a `wpcmcp_state_cp` Elementor state or a legacy `wpcmcp_checkpoint` Elementor checkpoint, for both `page` and `elementor_library` posts (requiring `edit_post` on the object). The exact saved tree is written back even when a save hook of another plugin throws.
 
 Any other type works when its module registers a restorer on `wpcmcp_checkpoint_restorers`. A restorer may provide an optional `public` callback (`fn( $state )`) to shape `before` and `after` for the client. For any type outside the built-in set (`content`, `menu`, `page`, `media`, `elementor`, `contact-form-7-form`) without a `public` callback, `before` and `after` return only `array( 'state_hash' => ... )`.
 

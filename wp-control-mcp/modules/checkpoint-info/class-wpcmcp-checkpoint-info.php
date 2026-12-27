@@ -204,7 +204,11 @@ final class WPCMCP_Checkpoint_Info {
 		if ( ! is_string( $resource_type ) || '' === $resource_type || 'external' === $resource_type ) {
 			return false;
 		}
-		$restorers = apply_filters( 'wpcmcp_checkpoint_restorers', array() );
+		try {
+			$restorers = apply_filters( 'wpcmcp_checkpoint_restorers', array() );
+		} catch ( Throwable $error ) {
+			return false; // The write is already done. A broken restorer of another module must not hide its result.
+		}
 		if ( ! is_array( $restorers ) || ! isset( $restorers[ $resource_type ] ) || ! is_array( $restorers[ $resource_type ] ) ) {
 			return false;
 		}

@@ -440,7 +440,7 @@ final class WPCMCP_Rollback {
 		$problem   = null;
 		if ( $elementor ) {
 			// Before the content: this save writes to post_content too.
-			$saved   = self::save_elementor( $post_id, $state['elementor_data'] );
+			$saved   = self::save_elementor( $post_id, $state['elementor_data'], true );
 			$problem = is_wp_error( $saved ) ? $saved : null;
 			self::put_meta( $post_id, isset( $state['elementor_settings'] ) ? $state['elementor_settings'] : array() );
 		}
@@ -644,32 +644,16 @@ final class WPCMCP_Rollback {
 		if ( ! is_array( $state ) ) {
 			return self::error( 'wpcmcp_checkpoint_corrupt', 'The Elementor checkpoint data is invalid.', 500 );
 		}
-		$saved = self::save_elementor( $page_id, $state );
-		return is_wp_error( $saved ) ? $saved : self::regenerate_css( $page_id );
+		return self::save_elementor( $page_id, $state, true );
 	}
 
-	private static function save_elementor( $page_id, $elements ) {
+	/* The elements were stored on this site before, so they go back unchanged. $restoring is for a checkpoint: it is written whole
+	 * even when a hook of another plugin throws after Elementor stored its filtered copy. */
+	private static function save_elementor( $page_id, $elements, $restoring = false ) {
 		if ( ! is_array( $elements ) ) {
 			return self::error( 'wpcmcp_revision_elementor_data_corrupt', 'The Elementor revision data is invalid.', 500 );
 		}
-		$document = WPCMCP_Elementor_Support::get_document( $page_id );
-		if ( is_wp_error( $document ) ) {
-			return $document;
-		}
-		try {
-			$saved = $document->save( array( 'elements' => $elements ) );
-		} catch ( Throwable $error ) {
-			return self::error( 'wpcmcp_elementor_restore_failed', 'The Elementor document could not be restored.', 500 );
-		}
-		if ( ! $saved ) {
-			return self::error( 'wpcmcp_elementor_restore_failed', 'Elementor did not confirm document restoration.', 500 );
-		}
-		// Elementor filters the elements for a user without unfiltered_html. These were stored before, so they go back unchanged.
-		$stored = json_decode( (string) get_post_meta( $page_id, self::ELEMENTOR_META, true ), true );
-		if ( ! is_array( $stored ) || ! self::equal( $stored, $elements ) ) {
-			update_post_meta( $page_id, self::ELEMENTOR_META, wp_slash( wp_json_encode( $elements ) ) );
-		}
-		return true;
+		return WPCMCP_Elementor_Support::save_exact( $page_id, $elements, $restoring );
 	}
 
 	private static function regenerate_css( $page_id ) {
