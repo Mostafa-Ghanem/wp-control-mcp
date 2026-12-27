@@ -11,17 +11,24 @@ require_once dirname( __DIR__, 2 ) . '/includes/class-wpcmcp-rank-math-onpage.ph
 final class WPCMCP_Rank_Math_Operations {
 	/* slug => the Rank Math capability asked for on top of manage_options. */
 	const MODULES = array(
-		'sitemap'      => 'rank_math_sitemap',
-		'local-seo'    => 'rank_math_titles',
-		'redirections' => 'rank_math_redirections',
-		'rich-snippet' => 'rank_math_general',
-		'404-monitor'  => 'rank_math_404_monitor',
-		'image-seo'    => 'rank_math_general',
+		'sitemap'          => 'rank_math_sitemap',
+		'local-seo'        => 'rank_math_titles',
+		'redirections'     => 'rank_math_redirections',
+		'rich-snippet'     => 'rank_math_general',
+		'404-monitor'      => 'rank_math_404_monitor',
+		'image-seo'        => 'rank_math_general',
+		'llms-txt'         => 'rank_math_general',
+		'instant-indexing' => 'rank_math_general',
+		'woocommerce'      => 'rank_math_general',
+		'acf'              => 'rank_math_general',
 	);
-	const SCAN_PER_PAGE = 100;
-	const SCAN_PAGES    = 10;
-	const MAX_PATH      = 180;
-	const DB_CLASS      = '\\RankMath\\Redirections\\DB';
+	const SCAN_PER_PAGE      = 100;
+	const SCAN_PAGES         = 10;
+	const MAX_PATH           = 180;
+	const INDEXNOW_MAX_ITEMS = 20;
+	const INDEXNOW_MAX_URL   = 2048;
+	const DB_CLASS           = '\\RankMath\\Redirections\\DB';
+	const INDEXNOW_API_CLASS = '\\RankMath\\Instant_Indexing\\Api';
 
 	/* ---- Registration. ---- */
 
@@ -37,6 +44,7 @@ final class WPCMCP_Rank_Math_Operations {
 		return array(
 			self::read_ability( 'rank-math-modules-list', 'List Rank Math Modules', 'List the manageable Rank Math modules with availability, active state and writability.', 'modules_list', array(), array( 'modules' => array( 'type' => 'array', 'items' => array( 'type' => 'object', 'additionalProperties' => true ) ) ) ),
 			self::write_ability( 'rank-math-module-set', 'Switch a Rank Math Module', 'Activate or deactivate one Rank Math module. Run dry_run first and pass its state_hash. Activation can create tables; deactivation and restore never drop them.', 'module_set', array( 'module' => array( 'type' => 'string', 'enum' => array_keys( self::MODULES ) ), 'active' => array( 'type' => 'boolean' ) ), array( 'module', 'active' ), array( 'module' => array( 'type' => 'string' ), 'active' => array( 'type' => 'boolean' ) ), true ),
+			self::indexnow_ability(),
 			self::read_ability( 'rank-math-redirections-list', 'List Rank Math Redirections', 'List redirections stored by Rank Math. These are separate from the Redirection plugin that redirect-list reads.', 'redirections_list', array( 'page' => $page, 'per_page' => $size, 'status' => array( 'type' => 'string', 'enum' => array( 'any', 'active', 'inactive', 'trashed' ) ) ), self::list_output() ),
 			self::write_ability( 'rank-math-redirection-create', 'Create a Rank Math Redirection', 'Create an exact same-site redirection in Rank Math. source and destination are site paths such as /old-page. Run dry_run first.', 'redirection_create', array( 'source' => $path, 'destination' => $path, 'code' => $code, 'status' => $status ), array( 'source', 'destination' ), self::redirect_output(), false ),
 			self::write_ability( 'rank-math-redirection-update', 'Update a Rank Math Redirection', 'Change the destination, code or status of one exact Rank Math redirection. Run dry_run first.', 'redirection_update', array( 'id' => $id, 'destination' => $path, 'code' => $code, 'status' => $status ), array( 'id' ), self::redirect_output(), true ),
@@ -88,6 +96,54 @@ final class WPCMCP_Rank_Math_Operations {
 		);
 	}
 
+	private static function indexnow_ability() {
+		return array(
+			'name'          => 'rank-math-indexnow-submit',
+			'label'         => 'Submit URLs to IndexNow',
+			'description'   => 'Submit 1 to 20 published canonical site URLs (by urls or post_ids) to Rank Math Instant Indexing (IndexNow). Non-idempotent and not reversible; run dry_run first, then pass confirm=true.',
+			'mode'          => 'write',
+			'capability'    => 'manage_options',
+			'callback'      => array( __CLASS__, 'indexnow_submit' ),
+			'input_schema'  => array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'urls'     => array(
+						'type'        => 'array',
+						'minItems'    => 1,
+						'maxItems'    => self::INDEXNOW_MAX_ITEMS,
+						'items'       => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => self::INDEXNOW_MAX_URL ),
+						'description' => '1 to 20 canonical absolute HTTP(S) URLs on this site. Mutually exclusive with post_ids.',
+					),
+					'post_ids' => array(
+						'type'        => 'array',
+						'minItems'    => 1,
+						'maxItems'    => self::INDEXNOW_MAX_ITEMS,
+						'items'       => array( 'type' => 'integer', 'minimum' => 1 ),
+						'description' => '1 to 20 published public post IDs. Mutually exclusive with urls.',
+					),
+					'dry_run'  => array( 'type' => 'boolean', 'description' => 'Validate and resolve canonical URLs without network calls or key generation. Wins over confirm.' ),
+					'confirm'  => array( 'type' => 'boolean', 'description' => 'Set to true to submit the validated URLs to IndexNow.' ),
+				),
+				'required'             => array(),
+				'additionalProperties' => false,
+			),
+			'output_schema' => array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'dry_run'         => array( 'type' => 'boolean' ),
+					'urls'            => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+					'submitted_count' => array( 'type' => 'integer', 'minimum' => 0 ),
+					'response_code'   => array( 'type' => 'integer' ),
+				),
+				'required'             => array( 'dry_run', 'urls', 'submitted_count' ),
+				'additionalProperties' => false,
+			),
+			'keywords'      => array( 'seo', 'rank math', 'indexnow', 'instant indexing', 'indexing', 'submit' ),
+			'idempotent'    => false,
+			'destructive'   => false,
+		);
+	}
+
 	private static function list_output() {
 		return array(
 			'redirections' => array( 'type' => 'array', 'items' => array( 'type' => 'object', 'additionalProperties' => true ) ),
@@ -103,6 +159,53 @@ final class WPCMCP_Rank_Math_Operations {
 
 	public static function boot() {
 		add_filter( 'wpcmcp_checkpoint_restorers', array( __CLASS__, 'restorers' ) );
+		add_filter( 'wpcmcp_guardrail_targets', array( __CLASS__, 'guardrail_targets' ) );
+		add_filter( 'wpcmcp_guardrail_resource_targets', array( __CLASS__, 'guardrail_resource_targets' ), 10, 3 );
+	}
+
+	public static function guardrail_targets( $map ) {
+		$map = is_array( $map ) ? $map : array();
+		$map['grenada-wp-control/rank-math-module-set']    = static function ( $input ) {
+			return self::module_guardrail_targets( is_array( $input ) && isset( $input['module'] ) ? (string) $input['module'] : '' );
+		};
+		$map['grenada-wp-control/rank-math-indexnow-submit'] = array( __CLASS__, 'indexnow_guardrail_targets' );
+		return $map;
+	}
+
+	public static function guardrail_resource_targets( $targets, $type, $id ) {
+		if ( 'rank_math_module' === $type && isset( self::MODULES[ (string) $id ] ) ) {
+			return self::module_guardrail_targets( (string) $id );
+		}
+		return $targets;
+	}
+
+	private static function module_guardrail_targets( $slug ) {
+		if ( ! isset( self::MODULES[ $slug ] ) ) {
+			return null;
+		}
+		$areas = 'redirections' === $slug ? array( 'seo', 'redirects' ) : array( 'seo' );
+		return array( 'areas' => $areas, 'site' => true );
+	}
+
+	public static function indexnow_guardrail_targets( $input ) {
+		$posts = array();
+		if ( is_array( $input ) && isset( $input['post_ids'] ) && is_array( $input['post_ids'] ) ) {
+			foreach ( $input['post_ids'] as $id ) {
+				if ( is_int( $id ) && $id > 0 ) {
+					$posts[] = $id;
+				}
+			}
+		} elseif ( is_array( $input ) && isset( $input['urls'] ) && is_array( $input['urls'] ) ) {
+			foreach ( $input['urls'] as $url ) {
+				if ( is_string( $url ) && '' !== $url ) {
+					$post_id = self::resolve_url_post_id( $url );
+					if ( $post_id > 0 ) {
+						$posts[] = $post_id;
+					}
+				}
+			}
+		}
+		return array( 'posts' => array_values( array_unique( $posts ) ), 'areas' => array( 'seo' ) );
 	}
 
 	/* ---- Shared checks. ---- */
@@ -224,7 +327,7 @@ final class WPCMCP_Rank_Math_Operations {
 	private static function switch_module( $slug, $active ) {
 		$state = $active ? 'on' : 'off';
 		\RankMath\Helper::update_modules( array( $slug => $state ) );
-		if ( 'sitemap' === $slug ) {
+		if ( in_array( $slug, array( 'sitemap', 'llms-txt' ), true ) ) {
 			delete_option( 'rewrite_rules' );
 		}
 		do_action( 'rank_math/module_changed', $slug, $state );
@@ -276,6 +379,231 @@ final class WPCMCP_Rank_Math_Operations {
 			return $result;
 		}
 		return array( 'module' => $slug, 'active' => (bool) $result['after']['active'] ) + self::meta_of( $result );
+	}
+
+	/* ---- IndexNow. ---- */
+
+	public static function indexnow_submit( $input = array() ) {
+		$input   = is_array( $input ) ? $input : array();
+		$allowed = self::allow( self::MODULES['instant-indexing'] );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
+		}
+		if ( WPCMCP_Rank_Math_Onpage::setup_pending() ) {
+			return self::error( 'wpcmcp_rank_math_unavailable', __( 'Rank Math setup must be completed before submitting to IndexNow.', 'wp-control-mcp' ) );
+		}
+		if ( ! self::is_active( 'instant-indexing' ) || ! class_exists( self::INDEXNOW_API_CLASS ) || ! is_callable( array( self::INDEXNOW_API_CLASS, 'get' ) ) || ! method_exists( self::INDEXNOW_API_CLASS, 'submit' ) ) {
+			return self::error( 'wpcmcp_rank_math_unavailable', __( 'The Rank Math Instant Indexing module or API is not available.', 'wp-control-mcp' ) );
+		}
+		if ( isset( $input['dry_run'] ) && ! is_bool( $input['dry_run'] ) ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'dry_run must be a JSON boolean.', 'wp-control-mcp' ), 400 );
+		}
+		if ( isset( $input['confirm'] ) && ! is_bool( $input['confirm'] ) ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'confirm must be a JSON boolean.', 'wp-control-mcp' ), 400 );
+		}
+
+		$dry = isset( $input['dry_run'] ) && true === $input['dry_run'];
+		if ( ! $dry && ( ! array_key_exists( 'confirm', $input ) || true !== $input['confirm'] ) ) {
+			return self::error( 'wpcmcp_confirmation_required', __( 'Set confirm to true to submit URLs to IndexNow.', 'wp-control-mcp' ), 400 );
+		}
+
+		$urls = self::resolve_indexnow_urls( $input );
+		if ( is_wp_error( $urls ) ) {
+			return $urls;
+		}
+
+		if ( $dry ) {
+			return array(
+				'dry_run'         => true,
+				'urls'            => $urls,
+				'submitted_count' => 0,
+			);
+		}
+
+		$api = call_user_func( array( self::INDEXNOW_API_CLASS, 'get' ) );
+		if ( ! is_object( $api ) || ! is_callable( array( $api, 'submit' ) ) ) {
+			return self::error( 'wpcmcp_rank_math_unavailable', __( 'The Rank Math Instant Indexing API is not callable.', 'wp-control-mcp' ) );
+		}
+
+		$submitted = false;
+		try {
+			// Rank Math makes the key when the module loads. In the request that switched the module on there is none yet.
+			if ( is_callable( array( $api, 'get_key' ) ) && ! $api->get_key() ) {
+				return self::error( 'wpcmcp_rank_math_unavailable', __( 'Rank Math has no IndexNow key yet. It makes one on the next request after the module is switched on; try again.', 'wp-control-mcp' ) );
+			}
+			$submitted = true === $api->submit( $urls, true );
+		} catch ( Throwable $error ) {
+			$submitted = false;
+		}
+
+		$response_code = 0;
+		if ( is_callable( array( $api, 'get_response_code' ) ) ) {
+			$response_code = (int) $api->get_response_code();
+		} elseif ( isset( $api->last_response_header_code ) ) {
+			$response_code = (int) $api->last_response_header_code;
+		}
+
+		$count       = count( $urls );
+		$resource_id = sprintf( 'count:%d status:%d', $count, $response_code );
+		$summary     = array( 'count' => $count, 'response_code' => $response_code );
+
+		if ( ! $submitted ) {
+			WPCMCP_Audit::log( 'rank-math-indexnow-submit', 'submit', 'rank_math_indexnow', $resource_id, null, $summary, 'failed', 'wpcmcp_indexnow_submit_failed', 0 );
+			$error_data = array( 'status' => 502 );
+			if ( $response_code > 0 ) {
+				$error_data['response_code'] = $response_code;
+			}
+			return new WP_Error( 'wpcmcp_indexnow_submit_failed', __( 'IndexNow submission failed. Check Rank Math Instant Indexing settings and history in wp-admin.', 'wp-control-mcp' ), $error_data );
+		}
+
+		WPCMCP_Audit::log( 'rank-math-indexnow-submit', 'submit', 'rank_math_indexnow', $resource_id, null, $summary, 'success', '', 0 );
+		return array(
+			'dry_run'         => false,
+			'urls'            => $urls,
+			'submitted_count' => $count,
+			'response_code'   => $response_code,
+		);
+	}
+
+	private static function resolve_indexnow_urls( $input ) {
+		$has_urls = array_key_exists( 'urls', $input );
+		$has_ids  = array_key_exists( 'post_ids', $input );
+		if ( $has_urls === $has_ids ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'Supply exactly one of urls or post_ids.', 'wp-control-mcp' ), 400 );
+		}
+
+		$home = self::parse_origin( home_url( '/' ) );
+		if ( null === $home ) {
+			return self::error( 'wpcmcp_rank_math_unavailable', __( 'Site home URL could not be validated.', 'wp-control-mcp' ) );
+		}
+
+		$resolved = array();
+		if ( $has_ids ) {
+			$ids = $input['post_ids'];
+			if ( ! is_array( $ids ) || count( $ids ) < 1 || count( $ids ) > self::INDEXNOW_MAX_ITEMS || array_keys( $ids ) !== range( 0, count( $ids ) - 1 ) ) {
+				return self::error( 'wpcmcp_rank_math_invalid_value', __( 'post_ids must contain 1 to 20 positive integers.', 'wp-control-mcp' ), 400 );
+			}
+			foreach ( $ids as $id ) {
+				if ( ! is_int( $id ) || $id < 1 ) {
+					return self::error( 'wpcmcp_rank_math_invalid_value', __( 'Each post_id must be a positive integer.', 'wp-control-mcp' ), 400 );
+				}
+				$canonical = self::canonical_url_for_post( get_post( $id ), $home );
+				if ( is_wp_error( $canonical ) ) {
+					return $canonical;
+				}
+				$resolved[] = $canonical;
+			}
+		} else {
+			$raw_urls = $input['urls'];
+			if ( ! is_array( $raw_urls ) || count( $raw_urls ) < 1 || count( $raw_urls ) > self::INDEXNOW_MAX_ITEMS || array_keys( $raw_urls ) !== range( 0, count( $raw_urls ) - 1 ) ) {
+				return self::error( 'wpcmcp_rank_math_invalid_value', __( 'urls must contain 1 to 20 absolute site URLs.', 'wp-control-mcp' ), 400 );
+			}
+			foreach ( $raw_urls as $url ) {
+				$canonical = self::canonical_url_for_input( $url, $home );
+				if ( is_wp_error( $canonical ) ) {
+					return $canonical;
+				}
+				$resolved[] = $canonical;
+			}
+		}
+
+		return array_values( array_unique( $resolved ) );
+	}
+
+	private static function parse_origin( $url ) {
+		if ( ! is_string( $url ) || '' === $url || strlen( $url ) > self::INDEXNOW_MAX_URL || false !== strpos( $url, '#' ) || preg_match( '/[\x00-\x20\x7f]/', $url ) ) {
+			return null;
+		}
+		$parts = parse_url( $url );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) || isset( $parts['user'] ) || isset( $parts['pass'] ) || isset( $parts['fragment'] ) ) {
+			return null;
+		}
+		$scheme = strtolower( (string) $parts['scheme'] );
+		if ( 'http' !== $scheme && 'https' !== $scheme ) {
+			return null;
+		}
+		$query = isset( $parts['query'] ) ? (string) $parts['query'] : '';
+		if ( false !== strpos( $url, '?' ) && '' === $query ) {
+			return null;
+		}
+		$port = isset( $parts['port'] ) ? (int) $parts['port'] : ( 'https' === $scheme ? 443 : 80 );
+		return array(
+			'scheme' => $scheme,
+			'host'   => strtolower( (string) $parts['host'] ),
+			'port'   => $port,
+			'path'   => isset( $parts['path'] ) && '' !== $parts['path'] ? (string) $parts['path'] : '/',
+			'query'  => $query,
+		);
+	}
+
+	private static function same_origin( $parts, $home ) {
+		return is_array( $parts ) && $parts['scheme'] === $home['scheme'] && $parts['host'] === $home['host'] && $parts['port'] === $home['port'];
+	}
+
+	private static function is_eligible_indexnow_post( $post ) {
+		if ( ! is_object( $post ) || empty( $post->ID ) || 'publish' !== $post->post_status || '' !== (string) $post->post_password ) {
+			return false;
+		}
+		$type = get_post_type_object( (string) $post->post_type );
+		if ( ! is_object( $type ) || empty( $type->public ) ) {
+			return false;
+		}
+		if ( function_exists( 'is_post_type_viewable' ) ) {
+			return is_post_type_viewable( $type );
+		}
+		return ! isset( $type->publicly_queryable ) || false !== $type->publicly_queryable || 'page' === $post->post_type;
+	}
+
+	private static function canonical_url_for_post( $post, $home ) {
+		if ( ! self::is_eligible_indexnow_post( $post ) ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'Every target must be a published, public, non-password-protected post.', 'wp-control-mcp' ), 400 );
+		}
+		$permalink = get_permalink( $post );
+		$parts     = is_string( $permalink ) ? self::parse_origin( $permalink ) : null;
+		if ( ! self::same_origin( $parts, $home ) ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'A resolved permalink does not match the site origin.', 'wp-control-mcp' ), 400 );
+		}
+		return $permalink;
+	}
+
+	private static function resolve_url_post_id( $url ) {
+		$post_id = function_exists( 'url_to_postid' ) ? absint( url_to_postid( $url ) ) : 0;
+		if ( $post_id > 0 ) {
+			return $post_id;
+		}
+		$parts = self::parse_origin( $url );
+		if ( null !== $parts && '/' === $parts['path'] && preg_match( '/\A(?:p|page_id)=([1-9][0-9]*)\z/', $parts['query'], $match ) ) {
+			return (int) $match[1];
+		}
+		$front_id = absint( get_option( 'page_on_front', 0 ) );
+		if ( $front_id > 0 && null !== $parts ) {
+			$front_url   = get_permalink( $front_id );
+			$front_parts = is_string( $front_url ) ? self::parse_origin( $front_url ) : null;
+			if ( null !== $front_parts && $parts['path'] === $front_parts['path'] && $parts['query'] === $front_parts['query'] ) {
+				return $front_id;
+			}
+		}
+		return 0;
+	}
+
+	private static function canonical_url_for_input( $url, $home ) {
+		$input_parts = self::parse_origin( $url );
+		if ( ! self::same_origin( $input_parts, $home ) ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'Every URL must be a valid canonical same-origin HTTP(S) URL without userinfo or fragments.', 'wp-control-mcp' ), 400 );
+		}
+		$post_id = self::resolve_url_post_id( $url );
+		if ( $post_id < 1 ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'Every URL must resolve to a published public post on this site.', 'wp-control-mcp' ), 400 );
+		}
+		$canonical = self::canonical_url_for_post( get_post( $post_id ), $home );
+		if ( is_wp_error( $canonical ) ) {
+			return $canonical;
+		}
+		$canon_parts = self::parse_origin( $canonical );
+		if ( null === $canon_parts || $input_parts['path'] !== $canon_parts['path'] || $input_parts['query'] !== $canon_parts['query'] ) {
+			return self::error( 'wpcmcp_rank_math_invalid_value', __( 'Every URL must exactly match the canonical permalink without path or query variations.', 'wp-control-mcp' ), 400 );
+		}
+		return $canonical;
 	}
 
 	/* ---- Redirection records. ---- */

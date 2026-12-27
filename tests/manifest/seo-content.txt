@@ -1,2 +1,3 @@
 seo-content-get
 seo-content-update
+rank-math-seo-audit

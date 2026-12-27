@@ -16,6 +16,9 @@ final class WPCMCP_Rank_Math_Settings {
 	const MAX_EXCLUDES  = 100;
 	const MAX_XML_BYTES = 262144;
 	const MAX_TEXT      = 2048;
+	const MAX_LLMS_ITEMS = 50;
+	const MAX_LLMS_TEXT  = 4096;
+	const MAX_ROBOTS_TEXT = 16384;
 	const GROUPS        = array( 'sitemap', 'titles', 'general' );
 	const GROUP_CAPS    = array( 'sitemap' => 'rank_math_sitemap', 'titles' => 'rank_math_titles', 'general' => 'rank_math_general' );
 	const TOKEN_KEYS    = array(
@@ -29,17 +32,20 @@ final class WPCMCP_Rank_Math_Settings {
 	const LOCAL_TITLE_KEYS = array(
 		'knowledgegraph_type', 'knowledgegraph_name', 'website_name', 'website_alternate_name',
 		'knowledgegraph_logo', 'knowledgegraph_logo_id', 'local_address', 'email', 'url', 'phone',
-		'phone_numbers', 'local_business_type',
+		'phone_numbers', 'local_business_type', 'opening_hours', 'opening_hours_format', 'geo', 'price_range',
+		'local_seo_about_page', 'local_seo_contact_page',
 	);
 	const IMAGE_SEO_KEYS = array( 'add_img_alt', 'img_alt_format', 'add_img_title', 'img_title_format' );
 	const MONITOR_KEYS   = array( '404_monitor_mode', '404_monitor_limit', '404_monitor_ignore_query_parameters' );
+	const LLMS_KEYS      = array( 'llms_post_types', 'llms_taxonomies', 'llms_limit', 'llms_extra_content' );
+	const ROBOTS_KEYS    = array( 'robots_txt_content' );
 
 	public static function abilities() {
 		return array(
 			array(
 				'name'          => 'rank-math-settings-get',
 				'label'         => 'Get Rank Math Settings',
-				'description'   => 'Read the supported Rank Math sitemap, titles and Local SEO, or general settings. The group is required. Webmaster verification values are returned as presence flags only. For sitemap, probe_sitemap=true performs a separately reported, read-only request to the native sitemap index.',
+				'description'   => 'Read the supported Rank Math sitemap, titles and Local SEO, or general settings. The group is required. Webmaster verification values are returned as presence flags only. General reads include llms.txt settings and virtual robots.txt physical-file status. For sitemap, probe_sitemap=true performs a separately reported, read-only request to the native sitemap index.',
 				'mode'          => 'read',
 				'capability'    => 'manage_options',
 				'callback'      => array( __CLASS__, 'get_settings' ),
@@ -59,7 +65,7 @@ final class WPCMCP_Rank_Math_Settings {
 			array(
 				'name'          => 'rank-math-settings-update',
 				'label'         => 'Update Rank Math Settings',
-				'description'   => 'Apply one typed patch to one Rank Math settings group. Call first with dry_run=true, then confirm=true and expected_state_hash from the read or dry run. Sitewide noindex and permalink-changing settings require their explicit acknowledgements. Each write checkpoints exact managed key presence, verifies the patched option, and preserves unrelated option siblings.',
+				'description'   => 'Apply one typed patch to one Rank Math settings group. Call first with dry_run=true, then confirm=true and expected_state_hash from the read or dry run. Sitewide noindex, permalink changes, and a robots.txt root block require their explicit acknowledgements. Each write checkpoints exact managed key presence, verifies the patched option, and preserves unrelated option siblings.',
 				'mode'          => 'write',
 				'capability'    => 'manage_options',
 				'callback'      => array( __CLASS__, 'update_settings' ),
@@ -69,6 +75,7 @@ final class WPCMCP_Rank_Math_Settings {
 						'settings'                   => array( 'type' => 'object', 'description' => 'A bounded patch for exactly one group. The callback rejects every key outside its versioned adapter contract.' ),
 						'allow_sitewide_noindex'      => array( 'type' => 'boolean', 'description' => 'Must be true when robots_global includes noindex.' ),
 						'acknowledge_permalink_change' => array( 'type' => 'boolean', 'description' => 'Must be true when changing category-base or attachment redirect behavior.' ),
+						'acknowledge_robots_block_all' => array( 'type' => 'boolean', 'description' => 'Must be literal true when robots_txt_content contains a Disallow rule for the entire site root.' ),
 					),
 					array( 'group', 'settings' )
 				),
@@ -169,6 +176,7 @@ final class WPCMCP_Rank_Math_Settings {
 			'front_page_note'             => self::has_static_front_page() ? 'Use the front page on-page SEO fields for a static front page.' : '',
 			'sitemap_url'                 => 'sitemap' === $group ? self::sitemap_url() : '',
 			'sitemap_probe'               => array( 'state' => 'not_requested', 'http_status' => 0, 'index_observed' => false, 'child_sitemaps_observed' => false, 'url_entries_observed' => false, 'note' => '' ),
+			'robots_txt_status'           => 'general' === $group ? self::robots_txt_status() : array( 'state' => 'not_applicable', 'site_public' => self::robots_site_public() ),
 			'setup_pending'               => WPCMCP_Rank_Math_Onpage::setup_pending(),
 		);
 		if ( 'sitemap' === $group && ! empty( $input['probe_sitemap'] ) ) {
@@ -179,11 +187,11 @@ final class WPCMCP_Rank_Math_Settings {
 
 	public static function update_settings( $input = array() ) {
 		$input = is_array( $input ) ? $input : array();
-		$allowed = array( 'group', 'settings', 'allow_sitewide_noindex', 'acknowledge_permalink_change', 'confirm', 'dry_run', 'expected_state_hash' );
+		$allowed = array( 'group', 'settings', 'allow_sitewide_noindex', 'acknowledge_permalink_change', 'acknowledge_robots_block_all', 'confirm', 'dry_run', 'expected_state_hash' );
 		if ( ! self::only_keys( $input, $allowed ) || ! isset( $input['group'], $input['settings'] ) || ! is_string( $input['group'] ) || ! in_array( $input['group'], self::GROUPS, true ) || ! is_array( $input['settings'] ) || array() === $input['settings'] || self::is_list( $input['settings'] ) ) {
 			return self::error( 'wpcmcp_rank_math_settings_input_invalid', 'The Rank Math settings patch is invalid.', 400 );
 		}
-		foreach ( array( 'allow_sitewide_noindex', 'acknowledge_permalink_change', 'confirm', 'dry_run' ) as $flag ) {
+		foreach ( array( 'allow_sitewide_noindex', 'acknowledge_permalink_change', 'acknowledge_robots_block_all', 'confirm', 'dry_run' ) as $flag ) {
 			if ( array_key_exists( $flag, $input ) && ! is_bool( $input[ $flag ] ) ) {
 				return self::error( 'wpcmcp_rank_math_settings_input_invalid', 'A settings acknowledgement must be a boolean.', 400 );
 			}
@@ -213,7 +221,13 @@ final class WPCMCP_Rank_Math_Settings {
 			'resource_type' => self::RESOURCE_TYPE,
 			'resource_id'   => $group_id,
 			'input'         => $input,
-			'read'          => static function () use ( $group_id ) { return self::read_state( $group_id ); },
+			'read'          => static function () use ( $group_id, $patch ) {
+				if ( array_key_exists( 'robots_txt_content', $patch['writes'] ) ) {
+					$gate = self::robots_write_gate( $patch['writes']['robots_txt_content'], ! empty( $patch['acknowledge_robots_block_all'] ) );
+					if ( is_wp_error( $gate ) ) { return $gate; }
+				}
+				return self::read_state( $group_id );
+			},
 			'apply'         => static function ( $before ) use ( $group_id, $patch, $rewrite ) { return self::apply_patch( $group_id, $patch, $before, $rewrite ); },
 			'verify'        => static function ( $after, $before ) use ( $patch, $rewrite ) { return self::verify_patch( $after, $before, $patch, $rewrite ); },
 			'restore'       => static function ( $before ) use ( $group_id, $patch, $rewrite ) { return self::compensate_patch( $group_id, $before, $patch, $rewrite ); },
@@ -239,6 +253,7 @@ final class WPCMCP_Rank_Math_Settings {
 			'checkpoint_id'               => (int) $result['checkpoint_id'],
 			'audit_request_id'            => (string) $result['audit_request_id'],
 			'changed_fields'              => array_values( $patch['public_fields'] ),
+			'settings_preview'            => self::object_map( self::settings_preview( $input['settings'] ) ),
 			'option_exists'               => ! empty( $result['after']['option_exists'] ),
 			'webmaster_verification'      => self::object_map( self::state_token_presence( $result['after'] ) ),
 			'setup_pending'               => WPCMCP_Rank_Math_Onpage::setup_pending(),
@@ -260,9 +275,10 @@ final class WPCMCP_Rank_Math_Settings {
 				'front_page_note'        => array( 'type' => 'string' ),
 				'sitemap_url'            => array( 'type' => 'string' ),
 				'sitemap_probe'          => $object,
+				'robots_txt_status'      => $object,
 				'setup_pending'          => array( 'type' => 'boolean', 'description' => 'True: Rank Math still waits for its setup (connect or skip in wp-admin). Changes are stored, but no Rank Math feature runs on the site.' ),
 			),
-			'required'             => array( 'group', 'option_exists', 'state_hash', 'settings', 'webmaster_verification', 'providers', 'static_front_page', 'front_page_note', 'sitemap_url', 'sitemap_probe', 'setup_pending' ),
+			'required'             => array( 'group', 'option_exists', 'state_hash', 'settings', 'webmaster_verification', 'providers', 'static_front_page', 'front_page_note', 'sitemap_url', 'sitemap_probe', 'robots_txt_status', 'setup_pending' ),
 			'additionalProperties' => false,
 		);
 	}
@@ -278,11 +294,12 @@ final class WPCMCP_Rank_Math_Settings {
 				'checkpoint_id'          => array( 'type' => 'integer' ),
 				'audit_request_id'       => array( 'type' => 'string' ),
 				'changed_fields'         => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+				'settings_preview'       => array( 'type' => 'object', 'additionalProperties' => true ),
 				'option_exists'          => array( 'type' => 'boolean' ),
 				'webmaster_verification' => array( 'type' => 'object', 'additionalProperties' => array( 'type' => 'boolean' ) ),
 				'setup_pending'          => array( 'type' => 'boolean', 'description' => 'True: Rank Math still waits for its setup (connect or skip in wp-admin). Changes are stored, but no Rank Math feature runs on the site.' ),
 			),
-			'required'             => array( 'applied', 'dry_run', 'group', 'state_hash', 'checkpoint_id', 'audit_request_id', 'changed_fields', 'option_exists', 'webmaster_verification', 'setup_pending' ),
+			'required'             => array( 'applied', 'dry_run', 'group', 'state_hash', 'checkpoint_id', 'audit_request_id', 'changed_fields', 'settings_preview', 'option_exists', 'webmaster_verification', 'setup_pending' ),
 			'additionalProperties' => false,
 		);
 	}
@@ -307,6 +324,12 @@ final class WPCMCP_Rank_Math_Settings {
 		}
 		if ( 'general' === $group ) {
 			foreach ( (array) $keys as $key ) {
+				if ( in_array( $key, self::LLMS_KEYS, true ) && ! self::module_active( 'llms-txt' ) ) {
+					return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'The Rank Math llms.txt module is not active.', 409 );
+				}
+				if ( in_array( $key, self::ROBOTS_KEYS, true ) && ! self::module_active( 'robots-txt' ) ) {
+					return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'This Rank Math installation has no robots.txt module.', 409 );
+				}
 				if ( in_array( $key, self::IMAGE_SEO_KEYS, true ) && ! self::module_active( 'image-seo' ) ) {
 					return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'The Rank Math Image SEO module is not active.', 409 );
 				}
@@ -418,7 +441,8 @@ final class WPCMCP_Rank_Math_Settings {
 				'homepage_title', 'homepage_description', 'robots_global', 'advanced_robots_global',
 				'knowledgegraph_type', 'knowledgegraph_name', 'website_name', 'website_alternate_name',
 				'knowledgegraph_logo', 'knowledgegraph_logo_id', 'local_address', 'email', 'url', 'phone',
-				'phone_numbers', 'local_business_type',
+				'phone_numbers', 'local_business_type', 'opening_hours', 'opening_hours_format', 'geo', 'price_range',
+				'local_seo_about_page', 'local_seo_contact_page',
 			);
 			foreach ( self::title_post_types() as $slug ) {
 				foreach ( array( 'title', 'description', 'custom_robots', 'robots', 'advanced_robots' ) as $suffix ) {
@@ -445,6 +469,12 @@ final class WPCMCP_Rank_Math_Settings {
 			}
 			if ( self::module_active( '404-monitor' ) && current_user_can( 'rank_math_404_monitor' ) ) {
 				$keys = array_merge( $keys, self::MONITOR_KEYS, array( '404_monitor_exclude' ) );
+			}
+			if ( self::module_active( 'llms-txt' ) ) {
+				$keys = array_merge( $keys, self::LLMS_KEYS );
+			}
+			if ( self::module_active( 'robots-txt' ) ) {
+				$keys = array_merge( $keys, self::ROBOTS_KEYS );
 			}
 		}
 		return array_values( array_unique( $keys ) );
@@ -480,6 +510,12 @@ final class WPCMCP_Rank_Math_Settings {
 				if ( array_key_exists( $key, $effective ) && ( ! in_array( $key, self::LOCAL_TITLE_KEYS, true ) || self::module_active( 'local-seo' ) ) ) { $out[ $key ] = $effective[ $key ]; }
 			}
 			if ( self::module_active( 'local-seo' ) ) {
+				$out['opening_hours'] = self::opening_hours_view( isset( $effective['opening_hours'] ) ? $effective['opening_hours'] : array() );
+				$out['opening_hours_format'] = isset( $effective['opening_hours_format'] ) && self::native_bool( $effective['opening_hours_format'] ) ? '12h' : '24h';
+				$out['geo'] = self::geo_view( isset( $effective['geo'] ) ? $effective['geo'] : '' );
+				$out['price_range'] = isset( $effective['price_range'] ) && is_string( $effective['price_range'] ) ? $effective['price_range'] : '';
+				$out['local_seo_about_page'] = isset( $effective['local_seo_about_page'] ) ? absint( $effective['local_seo_about_page'] ) : 0;
+				$out['local_seo_contact_page'] = isset( $effective['local_seo_contact_page'] ) ? absint( $effective['local_seo_contact_page'] ) : 0;
 				$logo_id = isset( $effective['knowledgegraph_logo_id'] ) ? absint( $effective['knowledgegraph_logo_id'] ) : 0;
 				if ( $logo_id && function_exists( 'wp_attachment_is_image' ) && wp_attachment_is_image( $logo_id ) ) {
 					$url = function_exists( 'wp_get_attachment_url' ) ? wp_get_attachment_url( $logo_id ) : false;
@@ -512,6 +548,15 @@ final class WPCMCP_Rank_Math_Settings {
 		if ( self::module_active( '404-monitor' ) && current_user_can( 'rank_math_404_monitor' ) ) {
 			foreach ( self::MONITOR_KEYS as $key ) { if ( array_key_exists( $key, $effective ) ) { $out[ $key ] = '404_monitor_ignore_query_parameters' === $key ? self::native_bool( $effective[ $key ] ) : $effective[ $key ]; } }
 			$out['404_monitor_excludes'] = self::exclude_paths( isset( $effective['404_monitor_exclude'] ) ? $effective['404_monitor_exclude'] : array() );
+		}
+		if ( self::module_active( 'llms-txt' ) ) {
+			$out['llms_post_types'] = self::llms_list_view( 'post_types', isset( $effective['llms_post_types'] ) ? $effective['llms_post_types'] : array() );
+			$out['llms_taxonomies'] = self::llms_list_view( 'taxonomies', isset( $effective['llms_taxonomies'] ) ? $effective['llms_taxonomies'] : array() );
+			$out['llms_limit'] = self::llms_limit_view();
+			$out['llms_extra_content'] = isset( $effective['llms_extra_content'] ) && is_string( $effective['llms_extra_content'] ) ? $effective['llms_extra_content'] : '';
+		}
+		if ( self::module_active( 'robots-txt' ) ) {
+			$out['robots_txt_content'] = isset( $effective['robots_txt_content'] ) && is_string( $effective['robots_txt_content'] ) ? $effective['robots_txt_content'] : '';
 		}
 		return $out;
 	}
@@ -564,7 +609,8 @@ final class WPCMCP_Rank_Math_Settings {
 		$static = array(
 			'knowledgegraph_type', 'knowledgegraph_name', 'website_name', 'website_alternate_name', 'email', 'url', 'phone',
 			'phone_numbers', 'local_address', 'local_business_type', 'homepage_title', 'homepage_description',
-			'robots_global', 'advanced_robots_global', 'logo_attachment_id',
+			'robots_global', 'advanced_robots_global', 'logo_attachment_id', 'opening_hours', 'opening_hours_format',
+			'geo', 'price_range', 'local_seo_about_page', 'local_seo_contact_page',
 		);
 		foreach ( $settings as $field => $value ) {
 			if ( ! is_string( $field ) ) { return self::invalid_field( 'Title fields must be named.' ); }
@@ -618,6 +664,27 @@ final class WPCMCP_Rank_Math_Settings {
 		}
 		if ( in_array( $field, self::LOCAL_TITLE_KEYS, true ) && ! self::module_active( 'local-seo' ) ) { return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'The Rank Math Local SEO module is not active.', 409 ); }
 		if ( in_array( $field, array( 'homepage_title', 'homepage_description' ), true ) && self::has_static_front_page() ) { return self::error( 'wpcmcp_rank_math_settings_front_page_managed_by_page', 'Use the static front page on-page SEO fields instead of Rank Math homepage templates.', 409 ); }
+		if ( 'opening_hours' === $field ) {
+			$hours = self::validate_opening_hours( $value );
+			return is_wp_error( $hours ) ? $hours : array( $native_key => $hours );
+		}
+		if ( 'opening_hours_format' === $field ) {
+			if ( ! in_array( $value, array( '12h', '24h' ), true ) ) { return self::invalid_value( 'opening_hours_format must be 12h or 24h.' ); }
+			return array( $native_key => '12h' === $value ? 'on' : 'off' );
+		}
+		if ( 'geo' === $field ) {
+			$coordinates = self::validate_geo( $value );
+			return is_wp_error( $coordinates ) ? $coordinates : array( $native_key => $coordinates );
+		}
+		if ( 'price_range' === $field ) {
+			$price = self::bounded_text( $value, 80 );
+			if ( ! is_wp_error( $price ) && preg_match( '/[\x00-\x1F\x7F]/', $price ) ) { return self::invalid_value( 'price_range must be safe single-line plain text.' ); }
+			return is_wp_error( $price ) ? $price : array( $native_key => $price );
+		}
+		if ( in_array( $field, array( 'local_seo_about_page', 'local_seo_contact_page' ), true ) ) {
+			if ( ! is_int( $value ) || $value < 0 || ( 0 !== $value && ! self::published_page( $value ) ) ) { return self::invalid_value( $field . ' must be zero or the ID of a published page.' ); }
+			return array( $native_key => $value );
+		}
 		if ( 'knowledgegraph_type' === $field ) {
 			if ( ! in_array( $value, array( 'person', 'company' ), true ) ) { return self::invalid_value( 'knowledgegraph_type must be person or company.' ); }
 			return array( $native_key => $value );
@@ -681,7 +748,7 @@ final class WPCMCP_Rank_Math_Settings {
 			'attachment_redirect_default' => 2048,
 		);
 		$writes = array(); $public = array(); $keys = array();
-		$allowed = array_merge( $bools, array_keys( $texts ), array( 'breadcrumbs_separator', 'breadcrumbs_home_link', 'nofollow_domains', 'nofollow_exclude_domains', 'webmaster_verification', '404_monitor_mode', '404_monitor_limit', '404_monitor_excludes' ) );
+		$allowed = array_merge( $bools, array_keys( $texts ), array( 'breadcrumbs_separator', 'breadcrumbs_home_link', 'nofollow_domains', 'nofollow_exclude_domains', 'webmaster_verification', '404_monitor_mode', '404_monitor_limit', '404_monitor_excludes', 'llms_post_types', 'llms_taxonomies', 'llms_limit', 'llms_extra_content', 'robots_txt_content' ) );
 		if ( ! self::only_keys( $settings, $allowed ) ) { return self::error( 'wpcmcp_rank_math_settings_field_unsupported', 'The general patch contains an unsupported field.', 400 ); }
 		foreach ( $bools as $field ) {
 			if ( ! array_key_exists( $field, $settings ) ) { continue; }
@@ -704,6 +771,30 @@ final class WPCMCP_Rank_Math_Settings {
 				}
 			}
 			$writes[ $field ] = $v; $public[] = $field; $keys[] = $field;
+		}
+		foreach ( array( 'llms_post_types' => 'post_types', 'llms_taxonomies' => 'taxonomies' ) as $field => $kind ) {
+			if ( ! array_key_exists( $field, $settings ) ) { continue; }
+			$list = self::validate_llms_list( $settings[ $field ], $kind );
+			if ( is_wp_error( $list ) ) { return $list; }
+			$writes[ $field ] = $list; $public[] = $field; $keys[] = $field;
+		}
+		if ( array_key_exists( 'llms_limit', $settings ) ) {
+			$limit = $settings['llms_limit'];
+			if ( ! is_int( $limit ) || $limit < 1 || $limit > 100 ) { return self::invalid_value( 'llms_limit must be an integer from 1 to 100.' ); }
+			$writes['llms_limit'] = $limit; $public[] = 'llms_limit'; $keys[] = 'llms_limit';
+		}
+		if ( array_key_exists( 'llms_extra_content', $settings ) ) {
+			$text = self::multiline_text( $settings['llms_extra_content'], self::MAX_LLMS_TEXT );
+			if ( is_wp_error( $text ) ) { return $text; }
+			$writes['llms_extra_content'] = $text; $public[] = 'llms_extra_content'; $keys[] = 'llms_extra_content';
+		}
+		$robots_acknowledged = isset( $input['acknowledge_robots_block_all'] ) && true === $input['acknowledge_robots_block_all'];
+		if ( array_key_exists( 'robots_txt_content', $settings ) ) {
+			$robots = self::validate_robots_content( $settings['robots_txt_content'] );
+			if ( is_wp_error( $robots ) ) { return $robots; }
+			$gate = self::robots_write_gate( $robots['text'], $robots_acknowledged, $robots['blocks_all'] );
+			if ( is_wp_error( $gate ) ) { return $gate; }
+			$writes['robots_txt_content'] = $robots['text']; $public[] = 'robots_txt_content'; $keys[] = 'robots_txt_content';
 		}
 		if ( array_key_exists( 'breadcrumbs_separator', $settings ) ) {
 			$choices = self::native_choices( 'choices_separator', isset( $effective['breadcrumbs_separator'] ) ? $effective['breadcrumbs_separator'] : '-' );
@@ -750,7 +841,9 @@ final class WPCMCP_Rank_Math_Settings {
 			$writes['404_monitor_exclude'] = $rows; $keys[] = '404_monitor_exclude'; $public[] = '404_monitor_excludes';
 		}
 		if ( array() === $writes ) { return self::invalid_field( 'The patch must include at least one supported field.' ); }
-		return self::patch_result( $writes, $public, $keys );
+		$result = self::patch_result( $writes, $public, $keys );
+		if ( ! is_wp_error( $result ) ) { $result['acknowledge_robots_block_all'] = $robots_acknowledged; }
+		return $result;
 	}
 
 	private static function apply_patch( $group, $patch, $before, $rewrite ) {
@@ -762,6 +855,10 @@ final class WPCMCP_Rank_Math_Settings {
 		$current = is_array( $native['option'] ) ? $native['option'] : array();
 		$map = $current;
 		foreach ( $patch['writes'] as $key => $value ) { $map[ $key ] = $value; }
+		if ( array_key_exists( 'robots_txt_content', $patch['writes'] ) ) {
+			$gate = self::robots_write_gate( $patch['writes']['robots_txt_content'], ! empty( $patch['acknowledge_robots_block_all'] ) );
+			if ( is_wp_error( $gate ) ) { return $gate; }
+		}
 		if ( $map !== $current ) {
 			$updated = update_option( self::option_name( $group ), $map );
 			if ( false === $updated && self::option_map( $group ) !== $map ) { return self::error( 'wpcmcp_rank_math_settings_write_failed', 'The Rank Math option did not accept the patch.', 500 ); }
@@ -1124,6 +1221,261 @@ final class WPCMCP_Rank_Math_Settings {
 		return $out;
 	}
 
+	private static function validate_opening_hours( $value ) {
+		$days = array( 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday' );
+		if ( ! is_array( $value ) || ! self::is_list( $value ) || count( $value ) > 28 ) { return self::invalid_value( 'opening_hours must be a list of at most 28 day and time rows.' ); }
+		$out = array();
+		foreach ( $value as $row ) {
+			if ( ! is_array( $row ) || self::is_list( $row ) || ! self::only_keys( $row, array( 'day', 'time' ) ) || 2 !== count( $row ) || ! isset( $row['day'], $row['time'] ) || ! is_string( $row['day'] ) || ! in_array( $row['day'], $days, true ) || ! is_string( $row['time'] ) || ! preg_match( '/\A((?:[01][0-9]|2[0-3]):[0-5][0-9])-((?:[01][0-9]|2[0-3]):[0-5][0-9])\z/', $row['time'], $parts ) ) {
+				return self::invalid_value( 'Each opening_hours row needs an English weekday and a 24-hour HH:MM-HH:MM range.' );
+			}
+			$out[] = array( 'day' => $row['day'], 'time' => $row['time'] );
+		}
+		return $out;
+	}
+
+	private static function validate_geo( $value ) {
+		if ( ! is_array( $value ) || self::is_list( $value ) || 2 !== count( $value ) || ! self::only_keys( $value, array( 'latitude', 'longitude' ) ) || ! array_key_exists( 'latitude', $value ) || ! array_key_exists( 'longitude', $value ) ) {
+			return self::invalid_value( 'geo must contain numeric latitude and longitude values.' );
+		}
+		$latitude = $value['latitude'];
+		$longitude = $value['longitude'];
+		if ( ( ! is_int( $latitude ) && ! is_float( $latitude ) ) || ( ! is_int( $longitude ) && ! is_float( $longitude ) ) || ! is_finite( (float) $latitude ) || ! is_finite( (float) $longitude ) || $latitude < -90 || $latitude > 90 || $longitude < -180 || $longitude > 180 ) {
+			return self::invalid_value( 'geo coordinates must be finite numbers within latitude ±90 and longitude ±180.' );
+		}
+		return self::coordinate_text( $latitude ) . ',' . self::coordinate_text( $longitude );
+	}
+
+	private static function coordinate_text( $value ) {
+		$value = (float) $value;
+		if ( floor( $value ) === $value ) { return (string) (int) $value; }
+		$text = rtrim( rtrim( number_format( $value, 10, '.', '' ), '0' ), '.' );
+		return '' === $text || '-0' === $text ? '0' : $text;
+	}
+
+	private static function geo_view( $value ) {
+		if ( ! is_string( $value ) || 2 !== count( explode( ',', $value ) ) ) { return null; }
+		$parts = array_map( 'trim', explode( ',', $value ) );
+		if ( ! is_numeric( $parts[0] ) || ! is_numeric( $parts[1] ) ) { return null; }
+		$latitude = (float) $parts[0];
+		$longitude = (float) $parts[1];
+		if ( ! is_finite( $latitude ) || ! is_finite( $longitude ) || $latitude < -90 || $latitude > 90 || $longitude < -180 || $longitude > 180 ) { return null; }
+		return array( 'latitude' => $latitude, 'longitude' => $longitude );
+	}
+
+	private static function opening_hours_view( $value ) {
+		$days = array( 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday' );
+		if ( ! is_array( $value ) || ! self::is_list( $value ) ) { return array(); }
+		$out = array();
+		foreach ( array_slice( $value, 0, 28 ) as $row ) {
+			if ( ! is_array( $row ) || ! isset( $row['day'], $row['time'] ) || ! is_string( $row['day'] ) || ! in_array( $row['day'], $days, true ) || ! is_string( $row['time'] ) || ! preg_match( '/\A(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]\z/', $row['time'] ) ) { continue; }
+			$out[] = array( 'day' => $row['day'], 'time' => $row['time'] );
+		}
+		return $out;
+	}
+
+	private static function published_page( $id ) {
+		if ( ! function_exists( 'get_post' ) || ! function_exists( 'get_post_type' ) || ! function_exists( 'get_post_status' ) ) { return false; }
+		$page = get_post( $id );
+		return is_object( $page ) && 'page' === get_post_type( $page ) && 'publish' === get_post_status( $page );
+	}
+
+	private static function multiline_text( $value, $max ) {
+		if ( ! is_string( $value ) || strlen( $value ) > $max || 1 !== preg_match( '//u', $value ) || preg_match( '/<[a-z!\/?]/i', $value ) ) { return self::invalid_value( 'Multiline text must be plain UTF-8 within its byte limit.' ); }
+		$value = str_replace( array( "\r\n", "\r" ), "\n", $value );
+		if ( preg_match( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $value ) || preg_match( '/[\x{80}-\x{9F}]/u', $value ) ) { return self::invalid_value( 'Multiline text contains a forbidden control character.' ); }
+		return $value;
+	}
+
+	private static function validate_robots_content( $value ) {
+		$text = self::multiline_text( $value, self::MAX_ROBOTS_TEXT );
+		if ( is_wp_error( $text ) ) { return $text; }
+		$active_group = false;
+		$blocks_all = false;
+		foreach ( explode( "\n", $text ) as $line ) {
+			$commentless = preg_replace( '/#.*/', '', $line );
+			$trimmed = trim( $commentless );
+			if ( '' === $trimmed ) { continue; }
+			if ( ! preg_match( '/\A([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(.*)\z/u', $trimmed, $match ) ) { return self::invalid_value( 'Each robots.txt line must be a valid directive or comment.' ); }
+			$name = strtolower( $match[1] );
+			$argument = trim( $match[2] );
+			if ( 'user-agent' === $name ) {
+				if ( '' === $argument || strlen( $argument ) > 100 || ! preg_match( '/\A[\pL\pN._*+\/-]+\z/u', $argument ) ) { return self::invalid_value( 'A robots.txt User-agent value is invalid.' ); }
+				$active_group = true;
+				continue;
+			}
+			if ( 'sitemap' === $name ) {
+				if ( ! self::valid_http_url( $argument, false ) ) { return self::invalid_value( 'A robots.txt Sitemap directive needs an absolute HTTP(S) URL.' ); }
+				continue;
+			}
+			if ( ! $active_group ) { return self::invalid_value( 'Robots.txt rules must belong to a User-agent group.' ); }
+			if ( 'allow' === $name || 'disallow' === $name ) {
+				if ( '' !== $argument && '/' !== substr( $argument, 0, 1 ) ) { return self::invalid_value( 'Robots.txt Allow and Disallow paths must be empty or start with slash.' ); }
+				if ( 'disallow' === $name && ( '/' === $argument || preg_match( '/\A\/\*+\$?\z/', $argument ) ) ) { $blocks_all = true; }
+				continue;
+			}
+			if ( 'crawl-delay' === $name ) {
+				if ( ! preg_match( '/\A[0-9]{1,5}(?:\.[0-9]{1,3})?\z/', $argument ) || (float) $argument > 86400 ) { return self::invalid_value( 'A robots.txt Crawl-delay value is invalid.' ); }
+				continue;
+			}
+			if ( 'host' === $name ) {
+				if ( '' === $argument || strlen( $argument ) > 255 || ! preg_match( '/\A[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\z/', $argument ) ) { return self::invalid_value( 'A robots.txt Host value is invalid.' ); }
+				continue;
+			}
+			if ( 'clean-param' === $name ) {
+				if ( '' === $argument || strlen( $argument ) > 2048 ) { return self::invalid_value( 'A robots.txt Clean-param value is invalid.' ); }
+				continue;
+			}
+			return self::invalid_value( 'A robots.txt directive is not supported.' );
+		}
+		return array( 'text' => $text, 'blocks_all' => $blocks_all );
+	}
+
+	private static function robots_write_gate( $content, $acknowledged, $blocks_all = null ) {
+		if ( null === $blocks_all ) {
+			$validated = self::validate_robots_content( $content );
+			if ( is_wp_error( $validated ) ) { return $validated; }
+			$content = $validated['text'];
+			$blocks_all = $validated['blocks_all'];
+		}
+		if ( $blocks_all && true !== $acknowledged ) { return self::error( 'wpcmcp_rank_math_settings_robots_block_all_confirmation_required', 'Set acknowledge_robots_block_all=true before adding a root Disallow rule.', 400 ); }
+		$status = self::robots_file_status();
+		if ( 'present' === $status['state'] ) { return self::error( 'wpcmcp_rank_math_settings_robots_physical_override', 'A physical robots.txt file overrides Rank Math virtual content.', 409 ); }
+		if ( 'absent' !== $status['state'] ) { return self::error( 'wpcmcp_rank_math_settings_robots_filesystem_unknown', 'The physical robots.txt state could not be determined safely.', 409 ); }
+		if ( ! $status['site_public'] ) { return self::error( 'wpcmcp_rank_math_settings_robots_site_private', 'Rank Math does not apply custom robots.txt content while the site is hidden from search engines.', 409 ); }
+		return true;
+	}
+
+	private static function robots_site_public() {
+		return absint( get_option( 'blog_public', 1 ) ) > 0;
+	}
+
+	private static function robots_txt_status() {
+		$status = self::robots_file_status();
+		return array( 'state' => $status['state'], 'site_public' => (bool) $status['site_public'] );
+	}
+
+	private static function robots_file_status() {
+		$native_valid = false;
+		$native_exists = false;
+		$robots_class = '\\RankMath\\Robots_Txt';
+		if ( class_exists( $robots_class ) && is_callable( array( $robots_class, 'get_robots_data' ) ) ) {
+			try {
+				$native = call_user_func( array( $robots_class, 'get_robots_data' ) );
+				if ( is_array( $native ) && array_key_exists( 'exists', $native ) && is_bool( $native['exists'] ) && array_key_exists( 'public', $native ) ) {
+					$native_valid = true;
+					$native_exists = $native['exists'];
+				}
+			} catch ( Throwable $error ) { $native_valid = false; }
+		}
+		if ( $native_exists ) { return array( 'state' => 'present', 'site_public' => self::robots_site_public() ); }
+		$paths = self::robots_file_paths();
+		if ( is_array( $paths ) ) {
+			$directories_readable = true;
+			foreach ( $paths as $path ) {
+				if ( file_exists( $path ) || is_link( $path ) ) { return array( 'state' => 'present', 'site_public' => self::robots_site_public() ); }
+				$directory = dirname( $path );
+				if ( ! is_dir( $directory ) || ! is_readable( $directory ) ) { $directories_readable = false; }
+			}
+			if ( $native_valid && $directories_readable ) { return array( 'state' => 'absent', 'site_public' => self::robots_site_public() ); }
+		}
+		return array( 'state' => 'indeterminate', 'site_public' => self::robots_site_public() );
+	}
+
+	private static function robots_file_paths() {
+		if ( ! defined( 'ABSPATH' ) || '' === ABSPATH || ! function_exists( 'home_url' ) || ! function_exists( 'site_url' ) ) { return null; }
+		$base = rtrim( ABSPATH, '/\\' );
+		if ( '' === $base ) { return null; }
+		$home = parse_url( home_url( '/' ) );
+		$site = parse_url( site_url( '/' ) );
+		if ( ! is_array( $home ) || ! is_array( $site ) || empty( $home['host'] ) || empty( $site['host'] ) || strtolower( $home['host'] ) !== strtolower( $site['host'] ) ) { return null; }
+		$home_path = trim( isset( $home['path'] ) ? $home['path'] : '', '/' );
+		$site_path = trim( isset( $site['path'] ) ? $site['path'] : '', '/' );
+		$mapped = $base;
+		if ( $home_path !== $site_path ) {
+			if ( '' === $site_path || 0 === strpos( $home_path, $site_path . '/' ) ) {
+				$suffix = '' === $site_path ? $home_path : substr( $home_path, strlen( $site_path ) + 1 );
+				foreach ( array_filter( explode( '/', $suffix ), 'strlen' ) as $segment ) {
+					if ( '.' === $segment || '..' === $segment || false !== strpos( $segment, '\\' ) ) { return null; }
+					$mapped .= DIRECTORY_SEPARATOR . $segment;
+				}
+			} elseif ( '' === $home_path || 0 === strpos( $site_path, $home_path . '/' ) ) {
+				$suffix = '' === $home_path ? $site_path : substr( $site_path, strlen( $home_path ) + 1 );
+				foreach ( array_filter( explode( '/', $suffix ), 'strlen' ) as $segment ) {
+					if ( '.' === $segment || '..' === $segment || false !== strpos( $segment, '\\' ) ) { return null; }
+					$mapped = dirname( $mapped );
+				}
+			} else { return null; }
+		}
+		$roots = array_values( array_unique( array( $base, $mapped ) ) );
+		return array_map( static function ( $root ) { return rtrim( $root, '/\\' ) . DIRECTORY_SEPARATOR . 'robots.txt'; }, $roots );
+	}
+
+	private static function llms_eligible_slugs( $kind ) {
+		$out = array();
+		if ( 'post_types' === $kind ) {
+			$choices = self::native_choices( 'choices_post_types', true );
+			if ( is_wp_error( $choices ) ) { return $choices; }
+			unset( $choices['attachment'] );
+			foreach ( array_keys( $choices ) as $slug ) {
+				if ( self::valid_slug( $slug, 20 ) && post_type_exists( $slug ) ) { $out[] = $slug; }
+			}
+			return array_values( array_unique( $out ) );
+		}
+		if ( 'taxonomies' !== $kind || ! is_callable( array( '\\RankMath\\Helper', 'get_accessible_taxonomies' ) ) ) {
+			return self::error( 'wpcmcp_rank_math_settings_unsupported', 'Rank Math llms.txt choices are unavailable.', 409 );
+		}
+		try { $choices = call_user_func( array( '\\RankMath\\Helper', 'get_accessible_taxonomies' ) ); } catch ( Throwable $error ) { $choices = null; }
+		if ( ! is_array( $choices ) ) { return self::error( 'wpcmcp_rank_math_settings_unsupported', 'Rank Math llms.txt choices are unavailable.', 409 ); }
+		foreach ( $choices as $key => $choice ) {
+			$slug = is_string( $key ) ? $key : ( is_string( $choice ) ? $choice : ( is_object( $choice ) && isset( $choice->name ) ? $choice->name : '' ) );
+			if ( self::valid_slug( $slug, 32 ) && function_exists( 'taxonomy_exists' ) && taxonomy_exists( $slug ) ) { $out[] = $slug; }
+		}
+		return array_values( array_unique( $out ) );
+	}
+
+	private static function validate_llms_list( $value, $kind ) {
+		if ( ! is_array( $value ) || ! self::is_list( $value ) || count( $value ) > self::MAX_LLMS_ITEMS ) { return self::invalid_value( 'llms.txt selections must be string arrays of at most 50 eligible slugs.' ); }
+		$eligible = self::llms_eligible_slugs( $kind );
+		if ( is_wp_error( $eligible ) ) { return $eligible; }
+		$out = array();
+		foreach ( $value as $slug ) {
+			if ( ! self::valid_slug( $slug, 32 ) ) { return self::invalid_value( 'Each llms.txt selection must be an eligible slug string.' ); }
+			if ( in_array( $slug, $out, true ) ) { return self::invalid_value( 'llms.txt selection arrays cannot contain duplicate slugs.' ); }
+			if ( ! in_array( $slug, $eligible, true ) ) { return self::error( 'wpcmcp_rank_math_settings_object_unsupported', 'The llms.txt selection is not an eligible Rank Math choice.', 400 ); }
+			$out[] = $slug;
+		}
+		return $out;
+	}
+
+	private static function llms_list_view( $kind, $value ) {
+		if ( ! is_array( $value ) || ! self::is_list( $value ) ) { return array(); }
+		$eligible = self::llms_eligible_slugs( $kind );
+		if ( is_wp_error( $eligible ) ) { return array(); }
+		$out = array();
+		foreach ( $value as $slug ) {
+			if ( is_string( $slug ) && in_array( $slug, $eligible, true ) && ! in_array( $slug, $out, true ) ) { $out[] = $slug; }
+			if ( count( $out ) >= self::MAX_LLMS_ITEMS ) { break; }
+		}
+		return $out;
+	}
+
+	private static function llms_limit_view() {
+		try { $limit = call_user_func( array( '\\RankMath\\Helper', 'get_settings' ), 'general.llms_limit', 100 ); } catch ( Throwable $error ) { $limit = 100; }
+		$limit = is_numeric( $limit ) ? (int) $limit : 100;
+		return max( 0, $limit );
+	}
+
+	private static function settings_preview( $settings ) {
+		$fields = array( 'opening_hours', 'opening_hours_format', 'geo', 'price_range', 'local_seo_about_page', 'local_seo_contact_page', 'llms_post_types', 'llms_taxonomies', 'llms_limit', 'llms_extra_content', 'robots_txt_content' );
+		$preview = array();
+		foreach ( $fields as $field ) {
+			if ( ! array_key_exists( $field, $settings ) ) { continue; }
+			$preview[ $field ] = 'robots_txt_content' === $field ? str_replace( array( "\r\n", "\r" ), "\n", $settings[ $field ] ) : $settings[ $field ];
+		}
+		return $preview;
+	}
+
 	private static function merge_advanced_robots( $patch, $current ) {
 		if ( ! is_array( $patch ) || self::is_list( $patch ) || array() === $patch || count( $patch ) > 3 ) { return self::invalid_value( 'Advanced robots must be a bounded object.' ); }
 		$allowed = array( 'max-snippet', 'max-video-preview', 'max-image-preview' );
@@ -1220,6 +1572,8 @@ final class WPCMCP_Rank_Math_Settings {
 	private static function option_name( $group ) { return 'rank-math-options-' . $group; }
 
 	private static function module_active( $slug ) {
+		// Rank Math always loads this internal module and never lists it in rank_math_modules.
+		if ( 'robots-txt' === $slug ) { return WPCMCP_Rank_Math_Onpage::module_available( $slug ); }
 		return WPCMCP_Rank_Math_Onpage::module_available( $slug ) && WPCMCP_Rank_Math_Onpage::module_active( $slug );
 	}
 
