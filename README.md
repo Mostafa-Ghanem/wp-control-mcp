@@ -4,6 +4,20 @@
 
 Requires WordPress 6.9 or newer, PHP 7.4 or newer, and the official `mcp-adapter` plugin. Third-party providers such as Elementor, Redirection, WPML, WooCommerce, and form plugins are optional; their tools appear only when their supported APIs are available and the current user has permission.
 
+## Installation & Quick Start
+
+1. **Download the release ZIP:** grab `wp-control-mcp.zip` from [GitHub Releases (v1.1.0)](https://github.com/Mostafa-Ghanem/wp-control-mcp/releases/tag/v1.1.0).
+2. **Install the required MCP Adapter:** install and activate the official WordPress MCP Adapter (`mcp-adapter`) plugin. WordPress enforces this dependency via `Requires Plugins: mcp-adapter` before activation.
+3. **Upload and activate Grenada WP Control:** in WordPress Admin, go to **Plugins → Add New → Upload Plugin**, upload `wp-control-mcp.zip`, and click **Activate**.
+4. **Verify readiness:** open **Settings → MCP Setup** to run the built-in health checks, create a dedicated user with the `grenada_mcp_service` role if needed, and copy your site's endpoint URLs.
+5. **Connect your MCP client:** point your client over HTTPS to `/wp-json/wp-control-mcp/meta` (recommended for the full ability catalog) or `/wp-json/wp-control-mcp/mcp` (frozen compatibility list), and authenticate with either:
+   - **OAuth 2.1** — register the client under **Settings → OAuth Clients** (requires pretty permalinks and HTTPS), or
+   - **Application Password** — generated on the dedicated service account's WordPress profile.
+6. **Optional administration pages:**
+   - **Settings → MCP Guardrails** — configure fail-closed write guardrails (protect specific pages, post types, or abilities) and control managed plugin code writes.
+   - **Tools → MCP Audit Log** — inspect write audit records, restorable checkpoints, and CSV exports (read-only).
+   - **Settings → MCP Capabilities** — grant or revoke `wpcmcp_manage_backups` and `wpcmcp_view_audit` on an administrator account.
+
 ## MCP endpoints
 
 - `/wp-json/wp-control-mcp/mcp` is the frozen compatibility server for the original MCP connections. Its tool list stays fixed so existing clients keep their current names.
