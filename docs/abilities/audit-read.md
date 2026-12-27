@@ -42,9 +42,9 @@ Filters: `type` (one of the six post type names below), `resource_type`, `resour
 
 Each item has these fields, always present:
 
-`checkpoint_id`, `type`, `corrupt`, `resource_type`, `resource_id`, `ability_name`, `created_at`.
+`checkpoint_id`, `type`, `corrupt`, `resource_type`, `resource_id`, `ability_name`, `created_at`, `restore_resource_type`, `restorable`.
 
-`created_at` is the post's GMT creation time in ISO 8601.
+`created_at` is the post's GMT creation time in ISO 8601. `restore_resource_type` is the type accepted by `checkpoint-restore` (for example, `elementor` for `wpcmcp_checkpoint`, while `resource_type` remains `page`), and `restorable` is `true` only when the record can be decoded and a complete restorer exists for its type.
 
 Where each type keeps its metadata. A field the writer does not store is null.
 

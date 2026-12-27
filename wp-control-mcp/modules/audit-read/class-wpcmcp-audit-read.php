@@ -203,7 +203,28 @@ final class WPCMCP_Audit_Read {
 				return null;
 			}
 		}
+		if ( class_exists( 'WPCMCP_Checkpoint_Info' ) ) {
+			$info                         = WPCMCP_Checkpoint_Info::describe( (int) $post->ID );
+			$row['restore_resource_type'] = $info['resource_type'];
+			$row['restorable']            = $info['restorable'];
+		} else {
+			$row['restore_resource_type'] = self::fallback_restore_type( $type, $row );
+			$row['restorable']            = false;
+		}
 		return $row;
+	}
+
+	private static function fallback_restore_type( $type, $row ) {
+		if ( ! empty( $row['corrupt'] ) ) {
+			return null;
+		}
+		if ( 'wpcmcp_checkpoint' === $type ) {
+			return 'elementor';
+		}
+		if ( 'wpcmcp_seo_ckpt' === $type ) {
+			return 'seo';
+		}
+		return $row['resource_type'];
 	}
 
 	/* The meta key that holds the JSON payload of each checkpoint type. Code checkpoints have no payload. */
@@ -446,13 +467,15 @@ final class WPCMCP_Audit_Read {
 	private static function checkpoint_item() {
 		return self::object_schema(
 			array(
-				'checkpoint_id' => array( 'type' => 'integer' ),
-				'type'          => array( 'type' => 'string' ),
-				'corrupt'       => array( 'type' => 'boolean' ),
-				'resource_type' => self::nullable( 'string' ),
-				'resource_id'   => self::nullable( 'string' ),
-				'ability_name'  => self::nullable( 'string' ),
-				'created_at'    => self::nullable( 'string' ),
+				'checkpoint_id'         => array( 'type' => 'integer' ),
+				'type'                  => array( 'type' => 'string' ),
+				'corrupt'               => array( 'type' => 'boolean' ),
+				'resource_type'         => self::nullable( 'string' ),
+				'resource_id'           => self::nullable( 'string' ),
+				'ability_name'          => self::nullable( 'string' ),
+				'created_at'            => self::nullable( 'string' ),
+				'restore_resource_type' => self::nullable( 'string' ),
+				'restorable'            => array( 'type' => 'boolean' ),
 			)
 		);
 	}

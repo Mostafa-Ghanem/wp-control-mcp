@@ -18,8 +18,11 @@ namespace {
 		return null !== $object && isset( $object->supports ) && in_array( $feature, $object->supports, true );
 	}
 	function wp_revisions_enabled( $post ) { return post_type_supports( $post->post_type, 'revisions' ); }
+	function wp_get_post_revisions( $post_id, $args = array() ) { return array(); }
 	function get_date_from_gmt( $date ) { return (string) $date; }
 	function get_post_field( $field, $post_id ) { $post = get_post( $post_id ); return $post && isset( $post->$field ) ? $post->$field : ''; }
+	function sanitize_post_field( $field, $value, $post_id, $context = 'display' ) { return (string) $value; }
+	function wp_encode_emoji( $s ) { return (string) $s; }
 	if ( ! function_exists( 'wp_cache_delete' ) ) { function wp_cache_delete( $key, $group = '' ) { return true; } }
 
 	class V03_Document {
@@ -48,15 +51,33 @@ namespace {
 	register_post_type( 'elementor_library', array( 'public' => true, 'show_ui' => true, 'label' => 'Template', 'supports' => array( 'title', 'editor', 'revisions' ) ) );
 	register_post_type( 'wpcmcp_audit', array() );
 
-	need( 'includes/class-wpcmcp-page-support.php' );
-	need( 'includes/class-wpcmcp-content-checkpoint.php' );
-	need( 'includes/class-wpcmcp-code-checkpoint.php' );
-	need( 'includes/class-wpcmcp-elementor-checkpoint.php' );
-	need( 'includes/class-wpcmcp-elementor-support.php' );
-	need( 'includes/class-wpcmcp-elementor-write-abilities.php' );
-	need( 'includes/class-wpcmcp-redirect-support.php' );
-	need( 'includes/class-wpcmcp-seo-abilities.php' );
-	need( 'includes/class-wpcmcp-abilities.php' );
+	foreach ( array(
+		'page-support',
+		'read-abilities',
+		'elementor-checkpoint',
+		'elementor-support',
+		'elementor-read-abilities',
+		'write-abilities',
+		'elementor-write-abilities',
+		'plugin-theme-support',
+		'code-checkpoint',
+		'managed-code-support',
+		'plugin-theme-abilities',
+		'managed-code-abilities',
+		'diagnostic-support',
+		'diagnostic-abilities',
+		'content-checkpoint',
+		'media-abilities',
+		'page-lifecycle-abilities',
+		'redirect-support',
+		'redirect-abilities',
+		'user-enum-guard',
+		'user-enum-abilities',
+		'seo-abilities',
+		'abilities',
+	) as $inc ) {
+		need( "includes/class-wpcmcp-$inc.php" );
+	}
 
 	load_foundation();
 	foreach ( array( 'checkpoint-info', 'content-read', 'content-write', 'rollback', 'audit-read' ) as $slug ) {
@@ -67,6 +88,7 @@ namespace {
 	/* Boot before registering abilities, matching WPCMCP_Plugin::boot(). */
 	WPCMCP_Module_Registry::boot();
 	WPCMCP_Abilities::register_abilities();
+	WPCMCP_SEO_Abilities::register_abilities();
 	WPCMCP_Module_Registry::register_abilities();
 
 	/* Manifest check for checkpoint-info alone. */
@@ -83,7 +105,7 @@ namespace {
 	 * ------------------------------------------------------------------ */
 	wps_reset();
 	$original_title = 'مرحبا "العالم" \\ path';
-	wps_post( 201, array( 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => $original_title, 'post_content' => 'Original body', 'post_modified_gmt' => '2026-01-01 00:00:00' ) );
+	wps_post( 201, array( 'post_type' => 'post', 'post_status' => 'draft', 'post_title' => $original_title, 'post_content' => 'Original body', 'post_modified_gmt' => '2026-01-01 00:00:00' ) );
 	$read1 = call( 'content-get', array( 'post_id' => 201 ) );
 	$upd1  = call( 'content-update', array( 'post_id' => 201, 'title' => 'Changed title', 'confirm' => true, 'expected_state_hash' => $read1['state_hash'] ) );
 	check( 'content-update returns checkpoint metadata', is_array( $upd1 ) && isset( $upd1['checkpoint'] ) && is_array( $upd1['checkpoint'] ) && $upd1['checkpoint_id'] === $upd1['checkpoint']['id'] && 'content' === $upd1['checkpoint']['resource_type'] && '201' === $upd1['checkpoint']['resource_id'] && true === $upd1['checkpoint']['restorable'], $upd1 );
@@ -273,7 +295,7 @@ namespace {
 	 *    before anything is read back to them.
 	 * ------------------------------------------------------------------ */
 	wps_reset();
-	wps_post( 401, array( 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => 'Secret Title', 'post_content' => 'Secret Body' ) );
+	wps_post( 401, array( 'post_type' => 'post', 'post_status' => 'draft', 'post_title' => 'Secret Title', 'post_content' => 'Secret Body' ) );
 	$read401 = call( 'content-get', array( 'post_id' => 401 ) );
 	$upd401  = call( 'content-update', array( 'post_id' => 401, 'title' => 'New Title', 'confirm' => true, 'expected_state_hash' => $read401['state_hash'] ) );
 	$GLOBALS['wps']['denied'] = array( 'edit_post:401' );
@@ -360,6 +382,37 @@ namespace {
 	$tpl_denied = call( 'checkpoint-restore', array( 'checkpoint_id' => $tpl_upd['checkpoint_id'], 'dry_run' => true ) );
 	check( 'elementor_library restore by ID refuses when edit_post is denied', is_wp_error( $tpl_denied ) && 'wpcmcp_forbidden' === code( $tpl_denied ), $tpl_denied );
 	$GLOBALS['wps']['denied'] = array();
+
+	/* Incomplete restorer (missing same) is not restorable. */
+	$incomplete_cp = WPCMCP_State_Checkpoint::create( 'incomplete-type', '77', 'custom-write', array( 'a' => 1 ) );
+	$inc_filter    = static function ( $restorers ) {
+		$restorers['incomplete-type'] = array(
+			'read'    => static function ( $id ) { return array(); },
+			'restore' => static function ( $id, $state ) { return true; },
+		);
+		return $restorers;
+	};
+	add_filter( 'wpcmcp_checkpoint_restorers', $inc_filter );
+	$inc_desc = WPCMCP_Checkpoint_Info::describe( $incomplete_cp );
+	check( 'incomplete restorer has restorable false', is_array( $inc_desc ) && 'incomplete-type' === $inc_desc['resource_type'] && false === $inc_desc['restorable'], $inc_desc );
+	remove_filter( 'wpcmcp_checkpoint_restorers', $inc_filter );
+
+	/* All 43 /mcp tools remain registered and never have checkpoint in required. */
+	$legacy_names = WPCMCP_Abilities::tool_names();
+	$legacy_ok    = 43 === count( $legacy_names );
+	foreach ( $legacy_names as $lname ) {
+		$ab = wp_has_ability( $lname ) ? wp_get_ability( $lname ) : null;
+		if ( ! $ab ) {
+			$legacy_ok = false;
+			break;
+		}
+		$out_schema = $ab->get_output_schema();
+		if ( isset( $out_schema['required'] ) && is_array( $out_schema['required'] ) && in_array( 'checkpoint', $out_schema['required'], true ) ) {
+			$legacy_ok = false;
+			break;
+		}
+	}
+	check( 'all 43 /mcp tools keep their names and never add checkpoint to required', $legacy_ok );
 
 	finish();
 }

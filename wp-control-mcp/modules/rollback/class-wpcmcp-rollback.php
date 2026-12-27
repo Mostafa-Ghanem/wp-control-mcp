@@ -10,6 +10,9 @@ final class WPCMCP_Rollback {
 	/* Elementor keeps these next to _elementor_data and copies them with a revision. */
 	const ELEMENTOR_SETTINGS = array( '_elementor_page_settings', '_elementor_edit_mode', '_elementor_template_type' );
 
+	/* Existing restorer types whose before/after views predate the optional public callback. */
+	const BUILTIN_PUBLIC_TYPES = array( 'content', 'menu', 'page', 'media', 'elementor', 'contact-form-7-form' );
+
 	/* What a checkpoint of each type does not hold. */
 	const CHECKPOINT_NOT_RESTORED = array(
 		'content'   => array( 'SEO meta', 'comments', 'password' ),
@@ -51,17 +54,17 @@ final class WPCMCP_Rollback {
 			array(
 				'name'          => 'checkpoint-restore',
 				'label'         => 'Restore a Checkpoint',
-				'description'   => 'Restore a stored content, menu, page, media or Elementor checkpoint. Give the resource_type and resource_id recorded by the checkpoint, call with dry_run first, and use its state_hash. The current state is checkpointed first so this restore can be undone. External bridge checkpoints are refused because their original arguments are not stored.',
+				'description'   => 'Restore a stored content, menu, page, media, Elementor or registered checkpoint. Pass checkpoint_id (resource_type and resource_id are optional and read from the checkpoint when omitted, or checked for an exact match when supplied), call with dry_run first, and use its state_hash. The current state is checkpointed first so this restore can be undone. External bridge checkpoints are refused because their original arguments are not stored.',
 				'mode'          => 'write',
 				'capability'    => 'edit_posts',
 				'callback'      => array( __CLASS__, 'checkpoint_restore' ),
 				'input_schema'  => WPCMCP_Guard::write_schema(
 					array(
 						'checkpoint_id' => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'The ID returned by a write or checkpoint creation.' ),
-						'resource_type' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 32, 'description' => 'The checkpoint resource type, such as content, menu, page, media or elementor.' ),
-						'resource_id'   => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 200, 'description' => 'The exact resource ID stored with this checkpoint.' ),
+						'resource_type' => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 32, 'description' => 'Optional checkpoint resource type, such as content, menu, page, media or elementor. Read from the checkpoint when omitted; must match exactly when supplied.' ),
+						'resource_id'   => array( 'type' => 'string', 'minLength' => 1, 'maxLength' => 200, 'description' => 'Optional exact resource ID stored with this checkpoint. Read from the checkpoint when omitted; must match exactly when supplied.' ),
 					),
-					array( 'checkpoint_id', 'resource_type', 'resource_id' )
+					array( 'checkpoint_id' )
 				),
 				'output_schema' => self::result_schema(
 					array(
@@ -203,8 +206,19 @@ final class WPCMCP_Rollback {
 	public static function checkpoint_restore( $input = array() ) {
 		$input         = is_array( $input ) ? $input : array();
 		$checkpoint_id = isset( $input['checkpoint_id'] ) ? absint( $input['checkpoint_id'] ) : 0;
-		$resource_type = isset( $input['resource_type'] ) ? sanitize_key( (string) $input['resource_type'] ) : '';
-		$resource_id   = isset( $input['resource_id'] ) ? (string) $input['resource_id'] : '';
+		$has_type      = isset( $input['resource_type'] );
+		$has_id        = isset( $input['resource_id'] );
+		$resource_type = $has_type ? sanitize_key( (string) $input['resource_type'] ) : '';
+		$resource_id   = $has_id ? (string) $input['resource_id'] : '';
+		if ( ! $has_type || ! $has_id ) {
+			$detected = self::resolve_checkpoint_resource( $checkpoint_id );
+			if ( ! $has_type && null !== $detected['resource_type'] ) {
+				$resource_type = sanitize_key( $detected['resource_type'] );
+			}
+			if ( ! $has_id && null !== $detected['resource_id'] ) {
+				$resource_id = $detected['resource_id'];
+			}
+		}
 		$target        = null;
 		$restorer      = null;
 		$info          = array();
@@ -267,7 +281,7 @@ final class WPCMCP_Rollback {
 		if ( 'content' === $resource_type && self::is_elementor_state( $result['before'] ) && ! self::is_elementor_state( $target['state'] ) ) {
 			$not_restored[] = 'Elementor data';
 		}
-		$result = self::without_raw_data( $result, $resource_type );
+		$result = self::without_raw_data( $result, $resource_type, $restorer );
 		$result['restored_checkpoint_id'] = $checkpoint_id;
 		$result['resource_type']          = $resource_type;
 		$result['resource_id']            = $resource_id;
@@ -469,11 +483,21 @@ final class WPCMCP_Rollback {
 		return isset( $content['featured_media_id'] ) ? (int) $content['featured_media_id'] : 0;
 	}
 
-	/* Elementor settings can hold keys and passwords, and are long. The client gets a hash of them. */
-	private static function without_raw_data( $result, $resource_type ) {
+	/* Elementor settings can hold keys and passwords, and are long. Custom restorers use their public callback or a hash. */
+	private static function without_raw_data( $result, $resource_type, $restorer = null ) {
 		foreach ( array( 'before', 'after' ) as $side ) {
 			$state = $result[ $side ];
-			if ( 'elementor' === $resource_type ) {
+			if ( is_array( $restorer ) && array_key_exists( 'public', $restorer ) && null !== $restorer['public'] ) {
+				$public = null;
+				if ( is_callable( $restorer['public'] ) ) {
+					try {
+						$public = call_user_func( $restorer['public'], $state );
+					} catch ( Throwable $error ) {
+						$public = null;
+					}
+				}
+				$result[ $side ] = is_array( $public ) ? $public : array( 'state_hash' => WPCMCP_Guard::state_hash( $state ) );
+			} elseif ( 'elementor' === $resource_type ) {
 				$result[ $side ] = array( 'elementor_hash' => WPCMCP_Guard::state_hash( $state ) );
 			} elseif ( 'content' === $resource_type && self::is_wrapped( $state ) ) {
 				$out = $state['content_state'];
@@ -484,6 +508,8 @@ final class WPCMCP_Rollback {
 					$out['revision_meta_hash'] = WPCMCP_Guard::state_hash( $state['revision_meta'] );
 				}
 				$result[ $side ] = $out;
+			} elseif ( ! in_array( $resource_type, self::BUILTIN_PUBLIC_TYPES, true ) ) {
+				$result[ $side ] = array( 'state_hash' => WPCMCP_Guard::state_hash( $state ) );
 			}
 		}
 		return $result;
@@ -605,7 +631,7 @@ final class WPCMCP_Rollback {
 
 	private static function read_elementor( $page_id ) {
 		$page = $page_id ? get_post( $page_id ) : null;
-		if ( ! $page || 'page' !== $page->post_type ) {
+		if ( ! $page || ! in_array( (string) $page->post_type, array( 'page', 'elementor_library' ), true ) ) {
 			return self::error( 'wpcmcp_content_not_found', 'Elementor page not found.', 404 );
 		}
 		if ( ! current_user_can( 'edit_post', $page_id ) ) {
@@ -656,6 +682,33 @@ final class WPCMCP_Rollback {
 			return self::error( 'wpcmcp_elementor_css_failed', 'Elementor page CSS could not be regenerated.', 500 );
 		}
 		return true;
+	}
+
+	/* Read resource_type and resource_id from a checkpoint record when omitted by the caller. Never exposes data before permission checks run. */
+	private static function resolve_checkpoint_resource( $checkpoint_id ) {
+		$empty      = array( 'resource_type' => null, 'resource_id' => null );
+		$checkpoint = $checkpoint_id > 0 ? get_post( $checkpoint_id ) : null;
+		if ( ! $checkpoint || 'private' !== $checkpoint->post_status ) {
+			return $empty;
+		}
+		if ( WPCMCP_State_Checkpoint::POST_TYPE === $checkpoint->post_type ) {
+			$raw     = get_post_meta( $checkpoint_id, WPCMCP_State_Checkpoint::META_KEY, true );
+			$payload = is_string( $raw ) ? json_decode( $raw, true ) : null;
+			if ( JSON_ERROR_NONE !== json_last_error() || ! is_array( $payload ) || ! isset( $payload['resource_type'], $payload['resource_id'] ) || ! is_scalar( $payload['resource_type'] ) || ! is_scalar( $payload['resource_id'] ) ) {
+				return $empty;
+			}
+			return array( 'resource_type' => (string) $payload['resource_type'], 'resource_id' => (string) $payload['resource_id'] );
+		}
+		if ( WPCMCP_Content_Checkpoint::POST_TYPE === $checkpoint->post_type ) {
+			$stored_type = (string) get_post_meta( $checkpoint_id, '_wpcmcp_content_resource_type', true );
+			$stored_id   = (int) get_post_meta( $checkpoint_id, '_wpcmcp_content_resource_id', true );
+			return '' !== $stored_type && $stored_id > 0 ? array( 'resource_type' => $stored_type, 'resource_id' => (string) $stored_id ) : $empty;
+		}
+		if ( WPCMCP_Elementor_Checkpoint::POST_TYPE === $checkpoint->post_type ) {
+			$stored_id = (int) get_post_meta( $checkpoint_id, '_wpcmcp_page_id', true );
+			return $stored_id > 0 ? array( 'resource_type' => 'elementor', 'resource_id' => (string) $stored_id ) : $empty;
+		}
+		return $empty;
 	}
 
 	private static function load_target_checkpoint( $checkpoint_id, $resource_type, $resource_id ) {

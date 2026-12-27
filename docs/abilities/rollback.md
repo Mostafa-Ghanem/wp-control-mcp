@@ -15,16 +15,18 @@ For an Elementor page, the selected revision must also have `_elementor_data`. T
 
 ## `checkpoint-restore`
 
-Input: `checkpoint_id`, the exact `resource_type` and `resource_id` stored with it, and the guard fields. Supported resources are:
+Input: `checkpoint_id`, optional `resource_type` and `resource_id`, and the guard fields. When `resource_type` or `resource_id` is omitted, it is read from the checkpoint record and returned in the dry run and confirm responses. When supplied by the caller, it must still match the stored record exactly. Supported resources are:
 
 - `content`: a `wpcmcp_state_cp` content state, including the checkpoints created by `revision-restore`.
 - `menu`: a `wpcmcp_state_cp` menu state. It uses the menu restorer registered by the menus module.
 - `page` or `media`: a `wpcmcp_state_cp` state or a legacy `wpcmcp_content_cp` checkpoint.
-- `elementor`: a `wpcmcp_state_cp` Elementor state or a legacy `wpcmcp_checkpoint` Elementor checkpoint.
+- `elementor`: a `wpcmcp_state_cp` Elementor state or a legacy `wpcmcp_checkpoint` Elementor checkpoint, for both `page` and `elementor_library` posts (requiring `edit_post` on the object).
 
-Any other type works when its module registers a restorer on `wpcmcp_checkpoint_restorers`.
+Any other type works when its module registers a restorer on `wpcmcp_checkpoint_restorers`. A restorer may provide an optional `public` callback (`fn( $state )`) to shape `before` and `after` for the client. For any type outside the built-in set (`content`, `menu`, `page`, `media`, `elementor`, `contact-form-7-form`) without a `public` callback, `before` and `after` return only `array( 'state_hash' => ... )`.
 
-The answer has `not_restored`, the list of what this checkpoint does not hold, and `restore_info`, facts from the restorer. For a menu these are `id_changes` (deleted items come back with a new ID) and `status_unknown`. Elementor data and revisioned meta are never returned; `before` and `after` hold `elementor_hash` and `revision_meta_hash` instead. The `state_hash` for these resources must come from `dry_run`.
+The answer has `not_restored`, the list of what this checkpoint does not hold, and `restore_info`, facts from the restorer. For a menu these are `id_changes` (deleted items come back with a new ID) and `status_unknown`. Elementor data and revisioned meta are never returned; `before` and `after` hold `elementor_hash` and `revision_meta_hash` instead (unless overridden by a restorer `public` callback). The `state_hash` for these resources must come from `dry_run`.
+
+Permissions are always checked on the resolved target before any state, type, ID, or hash is returned to the caller.
 
 The checkpoint to restore is kept while the present state is saved, also when it is the oldest of the 10 that are kept.
 

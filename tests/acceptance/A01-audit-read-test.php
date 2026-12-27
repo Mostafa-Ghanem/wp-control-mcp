@@ -81,7 +81,7 @@ $want = array(
 	'wpcmcp_seo_ckpt'   => array( 'page', '12', null ),
 	'wpcmcp_redir_cp'   => array( 'redirect', null, 'redirect-create' ),
 );
-$metadata_keys = array( 'ability_name', 'checkpoint_id', 'corrupt', 'created_at', 'resource_id', 'resource_type', 'type' );
+$metadata_keys = array( 'ability_name', 'checkpoint_id', 'corrupt', 'created_at', 'resource_id', 'resource_type', 'restorable', 'restore_resource_type', 'type' );
 foreach ( $want as $type => $fields ) {
 	$row = row_for( items( $r ), 'type', $type );
 	check( "$type shows its metadata and nothing else", is_array( $row ) && $fields === array( $row['resource_type'], $row['resource_id'], $row['ability_name'] ) && false === $row['corrupt'] && $metadata_keys === sorted_keys( $row ) && 1 === preg_match( '/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00\z/', (string) field( $row, 'created_at' ) ), $row );
