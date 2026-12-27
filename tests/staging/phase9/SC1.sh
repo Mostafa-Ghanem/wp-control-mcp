@@ -8,10 +8,11 @@ source "$SCRIPT_DIR/lib.sh"
 
 run_sc1_for_role() {
 	local role="$1"
-	local meta_session body_file bytes
+	local meta_session="" body_file="" bytes=""
 	meta_session="$(p9_initialize "$META_URL" "sc1-meta" "$role")"
 	body_file="$P9_TMP_DIR/sc1-$role.body"
 	p9_tools_execute "$meta_session" 2 "grenada-wp-control/site-context-get" '{}' "$body_file" "$role"
+	p9_assert_exec_ok "$body_file" "site-context-get ($role)"
 	bytes="$("$PYTHON" - "$body_file" "$role" <<'PY'
 import json
 import sys

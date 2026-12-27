@@ -10,6 +10,7 @@ META_SESSION="$(p9_initialize "$META_URL" "v03-meta" service)"
 
 if [[ -n "${V03_SOURCE_PAGE_ID:-}" ]]; then
 	p9_tools_execute "$META_SESSION" 2 "grenada-wp-control/page-duplicate" "$(printf '{"page_id":%s,"confirm":true}' "$V03_SOURCE_PAGE_ID")" "$P9_TMP_DIR/dup.body" service
+	p9_assert_exec_ok "$P9_TMP_DIR/dup.body" "page-duplicate"
 	PAGE_ID="$(p9_json_read "$P9_TMP_DIR/dup.body" exec-first result.page.id)" || p9_fail "page-duplicate did not return a draft ID."
 	p9_register_draft "$PAGE_ID"
 else
@@ -23,7 +24,7 @@ PY
 fi
 
 p9_mcp_call "$MCP_URL" "$MCP_SESSION" 3 "grenada-wp-control-wordpress-get-page" "$(printf '{"page_id":%s}' "$PAGE_ID")" "$P9_TMP_DIR/page.body" "get-page" service
-MODIFIED_GMT="$(p9_json_read "$P9_TMP_DIR/page.body" mcp-get modified_gmt)"
+MODIFIED_GMT="$(p9_json_read "$P9_TMP_DIR/page.body" mcp-get modified_gmt)" || p9_fail "get-page did not return modified_gmt."
 WIDGET_ID="${V03_WIDGET_ID:-v03hdg1}"
 
 UPDATE_ARGS="$(printf '{"page_id":%s,"widget_id":"%s","settings_patch":{"title":"V03 Updated"},"expected_modified_gmt":"%s","dry_run":false}' "$PAGE_ID" "$WIDGET_ID" "$MODIFIED_GMT")"
@@ -34,13 +35,14 @@ CP_TYPE="$(p9_json_read "$P9_TMP_DIR/update.body" mcp-get checkpoint.resource_ty
 [[ "$CP_TYPE" == "elementor" ]] || p9_fail "Expected checkpoint.resource_type=elementor, got $CP_TYPE."
 echo "PASS: widget updated with checkpoint_id=$CHECKPOINT_ID (resource_type=$CP_TYPE)"
 
-# Dry-run restore by checkpoint_id only
+# Dry-run restore by checkpoint_id only to get state_hash
 p9_tools_execute "$META_SESSION" 5 "grenada-wp-control/checkpoint-restore" "$(printf '{"checkpoint_id":%s,"dry_run":true}' "$CHECKPOINT_ID")" "$P9_TMP_DIR/restore-dry.body" service
-DRY_STATUS="$(p9_json_read "$P9_TMP_DIR/restore-dry.body" exec-first status)"
-[[ "$DRY_STATUS" == "ok" ]] || p9_fail "checkpoint-restore dry_run failed."
+p9_assert_exec_ok "$P9_TMP_DIR/restore-dry.body" "checkpoint-restore dry_run"
+RESTORE_STATE_HASH="$(p9_json_read "$P9_TMP_DIR/restore-dry.body" exec-first result.state_hash)" || p9_fail "checkpoint-restore dry_run did not return state_hash."
 
-# Confirmed restore by checkpoint_id only
-p9_tools_execute "$META_SESSION" 6 "grenada-wp-control/checkpoint-restore" "$(printf '{"checkpoint_id":%s,"confirm":true}' "$CHECKPOINT_ID")" "$P9_TMP_DIR/restore.body" service
-RESTORE_STATUS="$(p9_json_read "$P9_TMP_DIR/restore.body" exec-first status)"
-[[ "$RESTORE_STATUS" == "ok" ]] || p9_fail "checkpoint-restore by checkpoint_id only failed."
+# Confirmed restore by checkpoint_id only + expected_state_hash from dry_run
+p9_tools_execute "$META_SESSION" 6 "grenada-wp-control/checkpoint-restore" "$(printf '{"checkpoint_id":%s,"confirm":true,"expected_state_hash":"%s"}' "$CHECKPOINT_ID" "$RESTORE_STATE_HASH")" "$P9_TMP_DIR/restore.body" service
+p9_assert_exec_ok "$P9_TMP_DIR/restore.body" "checkpoint-restore confirm"
+APPLIED="$(p9_json_read "$P9_TMP_DIR/restore.body" exec-first result.applied)" || p9_fail "checkpoint-restore did not return applied flag."
+[[ "$APPLIED" == "true" ]] || p9_fail "checkpoint-restore returned applied=$APPLIED."
 echo "PASS: V03 staging check passed (restored with checkpoint_id=$CHECKPOINT_ID only)"

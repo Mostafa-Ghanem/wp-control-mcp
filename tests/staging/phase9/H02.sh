@@ -14,7 +14,7 @@ probe_role() {
 	mkdir -p "$out_dir"
 
 	# 1. Check user capabilities (specifically unfiltered_html) via /wp/v2/users/me?context=edit
-	local status
+	local status=""
 	status="$(p9_get_wp_rest "/wp-json/wp/v2/users/me?context=edit" "$out_dir/me.body" "$role")" || status="000"
 	if [[ "$status" == "401" ]]; then
 		p9_check_http_status "$status" "users/me" "$role"
@@ -24,7 +24,7 @@ probe_role() {
 	# 2. Fetch site info via /mcp (read-only) if permitted
 	local mcp_session=""
 	if mcp_session="$(p9_initialize "$MCP_URL" "h02-mcp" "$role" 2>/dev/null)"; then
-		p9_mcp_call "$MCP_URL" "$mcp_session" 2 "grenada-wp-control-wordpress-get-site-info" '{}' "$out_dir/site-info.body" "site-info" "$role" || true
+		p9_mcp_call "$MCP_URL" "$mcp_session" 2 "grenada-wp-control-wordpress-get-site-info" '{}' "$out_dir/site-info.body" "site-info" "$role" yes || true
 	fi
 
 	# 3. Fetch active plugins via WP REST /wp/v2/plugins (typically admin only)
@@ -50,18 +50,24 @@ probe_role() {
 		"elementor/manage-site-parts"
 	)
 	: > "$out_dir/probe.tsv"
-	local ability safe_name
+	local ability="" safe_name=""
 	for ability in "${abilities[@]}"; do
 		safe_name="${ability//\//__}"
 		status="$(p9_get_wp_rest "/wp-json/wp-abilities/v1/abilities/$ability" "$out_dir/ab-$safe_name.body" "$role")" || status="000"
 		printf '%s\t%s\n' "$ability" "$status" >> "$out_dir/probe.tsv"
 	done
 
-	# 6. Probe default MCP Adapter server tools/list if present
+	# 6. Probe default MCP Adapter server and Elementor MCP server tools/list if present
 	local default_mcp="$BASE_URL/wp-json/mcp/mcp-adapter-default-server"
 	local def_session=""
 	if def_session="$(p9_initialize "$default_mcp" "h02-default-mcp" "$role" 2>/dev/null)"; then
 		p9_tools_list "$default_mcp" "$def_session" 2 "$out_dir/default-mcp-tools.body" "default-mcp tools/list" "$role" || true
+	fi
+
+	local el_mcp="$BASE_URL/wp-json/elementor/v1/mcp"
+	local el_session=""
+	if el_session="$(p9_initialize "$el_mcp" "h02-el-mcp" "$role" 2>/dev/null)"; then
+		p9_tools_list "$el_mcp" "$el_session" 2 "$out_dir/el-mcp-tools.body" "elementor-mcp tools/list" "$role" || true
 	fi
 }
 
@@ -77,7 +83,7 @@ else
 	echo "NOTE: WP_ADMIN_USER / WP_ADMIN_APP_PASSWORD not set; administrator probe will be recorded as not_run."
 fi
 
-# 7. Read-only homepage HEAD/GET check for cache headers (LiteSpeed Cache / WP Rocket)
+# 7. Read-only homepage GET check for cache headers (LiteSpeed Cache / WP Rocket)
 p9_http_request GET "$BASE_URL/" "$P9_TMP_DIR/home.body" "$P9_TMP_DIR/home.headers" "" "" none >/dev/null || true
 
 # Assemble sanitized site-evidence.json (never includes credentials, emails, usernames, or host secrets)
@@ -85,7 +91,6 @@ p9_http_request GET "$BASE_URL/" "$P9_TMP_DIR/home.body" "$P9_TMP_DIR/home.heade
 import datetime
 import json
 import os
-import re
 import sys
 
 tmp_dir, out_path, admin_ran = sys.argv[1], sys.argv[2], sys.argv[3] == "yes"
@@ -126,6 +131,17 @@ def unwrap_mcp(doc):
             return None
     return None
 
+def collect_mcp_tools(doc):
+    names = set()
+    if isinstance(doc, dict):
+        for t in doc.get("result", {}).get("tools", []):
+            if isinstance(t, dict) and t.get("name"):
+                name = str(t["name"])
+                names.add(name)
+                if name.startswith("elementor-"):
+                    names.add("elementor/" + name[len("elementor-"):])
+    return names
+
 def parse_role(role):
     rdir = os.path.join(tmp_dir, f"role-{role}")
     me = read_json(os.path.join(rdir, "me.body"))
@@ -144,11 +160,9 @@ def parse_role(role):
             if isinstance(item, dict) and item.get("name"):
                 registered_names.add(str(item["name"]))
 
-    default_tools = read_json(os.path.join(rdir, "default-mcp-tools.body"))
-    if isinstance(default_tools, dict):
-        for t in default_tools.get("result", {}).get("tools", []):
-            if isinstance(t, dict) and t.get("name"):
-                registered_names.add(str(t["name"]))
+    mcp_names = collect_mcp_tools(read_json(os.path.join(rdir, "default-mcp-tools.body")))
+    mcp_names |= collect_mcp_tools(read_json(os.path.join(rdir, "el-mcp-tools.body")))
+    all_seen = registered_names | mcp_names
 
     seen, refused, absent = [], [], []
     probe_path = os.path.join(rdir, "probe.tsv")
@@ -156,7 +170,7 @@ def parse_role(role):
         if "\t" not in line:
             continue
         ability, status = line.split("\t", 1)
-        if status.startswith("2") or ability in registered_names:
+        if status.startswith("2") or ability in all_seen:
             seen.append(ability)
         elif status == "403":
             refused.append(ability)
@@ -164,7 +178,7 @@ def parse_role(role):
             absent.append(ability)
 
     pro_form_abilities = sorted(
-        name for name in registered_names
+        name for name in all_seen
         if ("elementor" in name.lower()) and any(tok in name.lower() for tok in ("form", "submission", "pro"))
     )
 
@@ -178,6 +192,7 @@ def parse_role(role):
             "refused": sorted(set(refused)),
             "absent": sorted(set(absent)),
             "pro_form_abilities_seen": pro_form_abilities,
+            "probe_note": "Read-only discovery via /wp-abilities/v1/abilities and MCP tools/list; write abilities are not executed during H02.",
         },
         "plugins_doc": read_json(os.path.join(rdir, "plugins.body")),
         "site_info": unwrap_mcp(read_json(os.path.join(rdir, "site-info.body"))),
@@ -198,6 +213,7 @@ for info in (adm["site_info"] if adm else None, svc["site_info"]):
     if isinstance(info, dict):
         versions["wordpress"] = versions["wordpress"] or info.get("wordpress_version") or info.get("wp_version")
         versions["php"] = versions["php"] or info.get("php_version")
+        versions["wp_control_mcp"] = versions["wp_control_mcp"] or info.get("plugin_version")
 
 plugins_doc = (adm["plugins_doc"] if adm else None) or svc["plugins_doc"]
 litespeed_active = None
@@ -208,18 +224,19 @@ if isinstance(plugins_doc, list):
     for p in plugins_doc:
         if not isinstance(p, dict):
             continue
-        plugin_id = str(p.get("plugin", "")).lower()
+        plugin_id = str(p.get("plugin", "")).lower().strip()
+        plugin_norm = plugin_id[:-4] if plugin_id.endswith(".php") else plugin_id
         status = str(p.get("status", "")).lower()
         ver = p.get("version")
-        if plugin_id.startswith("elementor/elementor.php"):
+        if plugin_norm == "elementor/elementor":
             versions["elementor_core"] = ver
-        elif plugin_id.startswith("elementor-pro/elementor-pro.php"):
+        elif plugin_norm == "elementor-pro/elementor-pro":
             versions["elementor_pro"] = ver
-        elif "wp-control-mcp" in plugin_id:
+        elif plugin_norm == "wp-control-mcp/wp-control-mcp" or "wp-control-mcp" in plugin_norm:
             versions["wp_control_mcp"] = ver
-        elif "litespeed-cache" in plugin_id and status == "active":
+        elif "litespeed-cache" in plugin_norm and status == "active":
             litespeed_active = True
-        elif "wp-rocket" in plugin_id and status == "active":
+        elif "wp-rocket" in plugin_norm and status == "active":
             wp_rocket_active = True
 
 headers_text = read_text(os.path.join(tmp_dir, "home.headers")).lower()

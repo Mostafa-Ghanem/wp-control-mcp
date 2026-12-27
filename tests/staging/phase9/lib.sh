@@ -136,6 +136,56 @@ p9_check_http_status() {
 	esac
 }
 
+p9_assert_mcp_ok() {
+	local body_file="$1" label="$2"
+	if ! "$PYTHON" - "$body_file" "$label" <<'PY'
+import json
+import sys
+
+path, label = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as fh:
+        raw = fh.read().strip()
+    try:
+        doc = json.loads(raw)
+    except json.JSONDecodeError:
+        lines = [l[5:].strip() for l in raw.splitlines() if l.startswith("data:")]
+        if not lines:
+            raise
+        doc = json.loads(lines[-1])
+except Exception:
+    print(f"FAIL: {label} did not return valid JSON.", file=sys.stderr)
+    sys.exit(1)
+
+if not isinstance(doc, dict):
+    print(f"FAIL: {label} returned an unexpected JSON shape.", file=sys.stderr)
+    sys.exit(1)
+if "error" in doc and doc["error"] is not None:
+    err = doc["error"]
+    msg = err.get("message") if isinstance(err, dict) else str(err)
+    print(f"FAIL: {label} returned a JSON-RPC error: {msg}", file=sys.stderr)
+    sys.exit(1)
+res = doc.get("result")
+if not isinstance(res, dict):
+    print(f"FAIL: {label} did not include a result object.", file=sys.stderr)
+    sys.exit(1)
+if res.get("isError"):
+    print(f"FAIL: {label} returned isError=true.", file=sys.stderr)
+    sys.exit(1)
+PY
+	then
+		exit 1
+	fi
+}
+
+p9_assert_exec_ok() {
+	local body_file="$1" label="$2"
+	p9_assert_mcp_ok "$body_file" "$label"
+	local exec_status=""
+	exec_status="$(p9_json_read "$body_file" exec-first status)" || p9_fail "$label did not return a tools-execute result."
+	[[ "$exec_status" == "ok" ]] || p9_fail "$label returned tools-execute status '$exec_status' instead of 'ok'."
+}
+
 p9_record_session() {
 	local endpoint="$1" session_id="$2" role="${3:-service}"
 	printf '%s|%s|%s\n' "$endpoint" "$session_id" "$role" >> "$P9_SESSIONS_FILE"
@@ -144,7 +194,7 @@ p9_record_session() {
 p9_close_session() {
 	local endpoint="$1" session_id="$2" role="${3:-service}"
 	if [[ -n "$session_id" ]]; then
-		local auth
+		local auth=""
 		auth="$(p9_auth_for_role "$role")" || return 0
 		"$CURL_BIN" --silent --output /dev/null --user "$auth" --header "Mcp-Session-Id: $session_id" --request DELETE "$endpoint" >/dev/null 2>&1 || true
 	fi
@@ -155,7 +205,7 @@ p9_initialize() {
 	local body="$P9_TMP_DIR/init-${label}-${role}-$$.body"
 	local headers="$P9_TMP_DIR/init-${label}-${role}-$$.headers"
 	local payload='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"wpcmcp-phase9-staging","version":"1.0.0"}}}'
-	local status session
+	local status="" session=""
 
 	status="$(p9_http_request POST "$endpoint" "$body" "$headers" "" "$payload" "$role")" || return 1
 	p9_check_http_status "$status" "$label initialize" "$role"
@@ -171,24 +221,28 @@ p9_initialize() {
 }
 
 p9_mcp_call() {
-	local endpoint="$1" session="$2" request_id="$3" tool_name="$4" arguments="$5" body_file="$6" label="$7" role="${8:-service}"
-	local payload status
+	local endpoint="$1" session="$2" request_id="$3" tool_name="$4" arguments="$5" body_file="$6" label="$7" role="${8:-service}" allow_error="${9:-no}"
+	local payload="" status=""
 	payload="$(printf '{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"%s","arguments":%s}}' "$request_id" "$tool_name" "$arguments")"
 	status="$(p9_http_request POST "$endpoint" "$body_file" "" "$session" "$payload" "$role")" || return 1
 	p9_check_http_status "$status" "$label" "$role"
+	if [[ "$allow_error" != "yes" ]]; then
+		p9_assert_mcp_ok "$body_file" "$label"
+	fi
 }
 
 p9_tools_list() {
 	local endpoint="$1" session="$2" request_id="$3" body_file="$4" label="$5" role="${6:-service}"
-	local payload status
+	local payload="" status=""
 	payload="$(printf '{"jsonrpc":"2.0","id":%s,"method":"tools/list","params":{}}' "$request_id")"
 	status="$(p9_http_request POST "$endpoint" "$body_file" "" "$session" "$payload" "$role")" || return 1
 	p9_check_http_status "$status" "$label" "$role"
+	p9_assert_mcp_ok "$body_file" "$label"
 }
 
 p9_tools_execute() {
-	local meta_session="$1" request_id="$2" ability_name="$3" arguments_json="$4" body_file="$5" role="${6:-service}"
-	local exec_args
+	local meta_session="$1" request_id="$2" ability_name="$3" arguments_json="$4" body_file="$5" role="${6:-service}" allow_error="${7:-no}"
+	local exec_args=""
 	exec_args="$("$PYTHON" - "$ability_name" "$arguments_json" <<'PY'
 import json
 import sys
@@ -197,7 +251,7 @@ args = json.loads(sys.argv[2])
 print(json.dumps({"calls": [{"name": name, "arguments": args}]}))
 PY
 )"
-	p9_mcp_call "$META_URL" "$meta_session" "$request_id" "grenada-wp-control-tools-execute" "$exec_args" "$body_file" "tools-execute $ability_name" "$role"
+	p9_mcp_call "$META_URL" "$meta_session" "$request_id" "grenada-wp-control-tools-execute" "$exec_args" "$body_file" "tools-execute $ability_name" "$role" "$allow_error"
 }
 
 p9_json_read() {
@@ -295,8 +349,9 @@ p9_register_draft() {
 }
 
 p9_create_draft() {
-	local title="$1" content="${2:-Temporary Phase 9 staging draft.}" extra_json="${3:-{}}" role="${4:-service}"
-	local payload body status page_id
+	local title="$1" content="${2:-Temporary Phase 9 staging draft.}" default_extra='{}'
+	local extra_json="${3:-$default_extra}" role="${4:-service}"
+	local payload="" body="" status="" page_id=""
 	body="$P9_TMP_DIR/create-draft-$$-$RANDOM.body"
 	payload="$("$PYTHON" - "$title" "$content" "$extra_json" <<'PY'
 import json
@@ -335,7 +390,7 @@ PY
 p9_delete_draft() {
 	local page_id="$1" role="${2:-service}"
 	local body="$P9_TMP_DIR/delete-draft-${page_id}.body"
-	local status
+	local status=""
 	status="$(p9_http_request DELETE "$BASE_URL/wp-json/wp/v2/pages/${page_id}?force=true" "$body" "" "" "" "$role")" || return 1
 	[[ "$status" == 200 ]] && p9_check_deleted_draft "$body" "$page_id"
 }
@@ -350,7 +405,7 @@ p9_cleanup() {
 	trap - EXIT INT TERM
 
 	if [[ -f "$P9_DRAFTS_FILE" ]]; then
-		local page_id
+		local page_id=""
 		while IFS= read -r page_id || [[ -n "$page_id" ]]; do
 			[[ -n "$page_id" ]] || continue
 			if p9_delete_draft "$page_id" service; then
@@ -363,9 +418,9 @@ p9_cleanup() {
 	fi
 
 	if [[ -f "$P9_SESSIONS_FILE" ]]; then
-		local line endpoint sid role
-		while IFS='|' read -r endpoint sid role || [[ -n "$line" ]]; do
-			[[ -n "${endpoint:-}" && -n "${sid:-}" ]] || continue
+		local endpoint="" sid="" role=""
+		while IFS='|' read -r endpoint sid role || [[ -n "$endpoint" ]]; do
+			[[ -n "$endpoint" && -n "$sid" ]] || continue
 			p9_close_session "$endpoint" "$sid" "${role:-service}"
 		done < "$P9_SESSIONS_FILE"
 	fi
