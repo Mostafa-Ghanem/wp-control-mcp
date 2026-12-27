@@ -120,7 +120,14 @@ check( 'canonical and post-level noindex', true === item( $r, 2 )['canonical_set
 check( 'an empty value is missing', true === item( $r, 3 )['missing_title'] && false === item( $r, 3 )['missing_description'] );
 check( 'only_issues keeps missing or noindex', array( 1, 2, 3 ) === ids( audit( array( 'only_issues' => true ) ) ) );
 check( 'post_type filter, page included', array( 3 ) === ids( audit( array( 'post_type' => 'page' ) ) ) && array( 4 ) === ids( audit( array( 'post_type' => 'book' ) ) ) );
-foreach ( array( 'secret', 'attachment', 'nope' ) as $type ) {
+// Not public although it has a query URL, and a type Rank Math itself leaves out (its elementor_library filter).
+register_post_type( 'hidden_url', array( 'public' => false, 'publicly_queryable' => true, '_builtin' => false ) );
+register_post_type( 'elementor_library', array( 'public' => true, 'publicly_queryable' => true, '_builtin' => false ) );
+add_filter( 'rank_math/excluded_post_types', static function ( $types ) { unset( $types['elementor_library'] ); return $types; } );
+row( 10, 'hidden_url' );
+row( 11, 'elementor_library' );
+check( 'non-public types and types Rank Math excludes are not listed', array( 1, 2, 3, 4 ) === ids( audit() ), audit() );
+foreach ( array( 'secret', 'attachment', 'nope', 'hidden_url', 'elementor_library' ) as $type ) {
 	check( "post_type $type is refused", 'wpcmcp_seo_audit_invalid' === code( audit( array( 'post_type' => $type ) ) ) );
 }
 check( 'no language provider: a language is refused', 'wpcmcp_seo_audit_language_unavailable' === code( audit( array( 'language' => 'en' ) ) ) );

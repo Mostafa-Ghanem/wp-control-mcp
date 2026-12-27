@@ -43,6 +43,7 @@ namespace RankMath\Instant_Indexing {
 		public static $next_result = true;
 		public static $next_code = 200;
 		public static $next_throw = false;
+		public static $key = 'native-key';
 		public $last_response_header_code = 0;
 
 		public static function reset() {
@@ -53,7 +54,10 @@ namespace RankMath\Instant_Indexing {
 			self::$next_result   = true;
 			self::$next_code     = 200;
 			self::$next_throw    = false;
+			self::$key           = 'native-key';
 		}
+
+		public function get_key() { return self::$key; }
 
 		public static function get() {
 			self::$get_calls++;
@@ -365,6 +369,12 @@ namespace {
 	$ex = call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'confirm' => true ) );
 	$ex_audits = audits();
 	check( 'indexnow exception does not leak raw upstream text or key', 'wpcmcp_indexnow_submit_failed' === code( $ex ) && false === strpos( $ex->get_error_message(), 'secret-key-12345' ) && false === strpos( json_encode( end( $ex_audits ) ), 'secret-key-12345' ), $ex );
+
+	/* Rank Math makes its key when the module loads, so there is none in the request that switched the module on. */
+	\RankMath\Instant_Indexing\Api::reset();
+	\RankMath\Instant_Indexing\Api::$key = '';
+	$no_key = call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'confirm' => true ) );
+	check( 'indexnow without a native key is refused before any submission', 'wpcmcp_rank_math_unavailable' === code( $no_key ) && array() === \RankMath\Instant_Indexing\Api::$submit_calls, $no_key );
 
 	/* Mutually exclusive inputs, batch bounds, URL/origin/post eligibility bounds. */
 	\RankMath\Instant_Indexing\Api::reset();

@@ -90,6 +90,16 @@ namespace {
 		check( "$slug: both refuse a user without $cap", false !== strpos( outcome_direct( $slug, $args ), 'ability_invalid_permissions' ) && false !== strpos( outcome_meta( $slug, $args ), 'ability_invalid_permissions' ) && array( WPT_PREFIX . $slug ) === ( $hidden['not_found'] ?? null ) );
 		$GLOBALS['wps']['denied'] = array();
 	}
+	/* v1.4: the two new Rank Math tools, from their real modules. */
+	foreach ( array( 'rank-math-seo-audit' => array( 'per_page' => 5 ), 'rank-math-indexnow-submit' => array( 'post_ids' => array( 10 ), 'dry_run' => true ) ) as $slug => $args ) {
+		$definition = WPCMCP_Module_Registry::definitions()[ WPT_PREFIX . $slug ] ?? array();
+		check( "$slug: listed on /mcp from its real module", in_array( WPT_PREFIX . $slug, $tools, true ) && 'manage_options' === ( $definition['capability'] ?? '' ) );
+		$found = call( 'tools-search', array( 'query' => str_replace( '-', ' ', $slug ), 'limit' => 20 ) );
+		check( "$slug: /meta finds it", in_array( WPT_PREFIX . $slug, array_column( $found['items'] ?? array(), 'name' ), true ), $found );
+		check( "$slug: the same call gives the same outcome", outcome_direct( $slug, $args ) === outcome_meta( $slug, $args ), array( outcome_direct( $slug, $args ), outcome_meta( $slug, $args ) ) );
+		$bad = $args + array( 'extra' => 1 );
+		check( "$slug: both refuse an unknown argument", false !== strpos( outcome_direct( $slug, $bad ), 'ability_invalid_input' ) && outcome_direct( $slug, $bad ) === outcome_meta( $slug, $bad ) );
+	}
 	$GLOBALS['wps']['denied'] = array( 'edit_theme_options' );
 	foreach ( array( 'astra-settings-get', 'astra-settings-update' ) as $slug ) {
 		check( "$slug: both refuse a user without edit_theme_options", '["wpcmcp_astra_settings_forbidden",403]' === outcome_direct( $slug, $calls[ $slug ] ) && outcome_direct( $slug, $calls[ $slug ] ) === outcome_meta( $slug, $calls[ $slug ] ) );
