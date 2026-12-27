@@ -404,10 +404,11 @@ check( 'cache-purge-all without confirm calls nothing', 0 === $GLOBALS['cp1_lite
 
 /* Service role check: ensure_role() capabilities do not include manage_options. */
 WPCMCP_Roles::ensure_role();
-$service_role = get_role( WPCMCP_Roles::ROLE );
-$service_caps = $service_role ? array_keys( array_filter( $service_role->capabilities ) ) : array();
-$GLOBALS['wps']['caps'] = $service_caps;
+$service_role           = get_role( WPCMCP_Roles::ROLE );
+$service_caps           = $service_role ? array_keys( array_filter( $service_role->capabilities ) ) : array();
+$GLOBALS['wps']['caps'] = array_merge( $service_caps, array( 'edit_post' ) ); // wp-stubs does not run map_meta_cap for edit_post -> edit_pages.
 $r_service_all          = call( 'cache-purge-all', array( 'confirm' => true ) );
+check( 'service role does not have manage_options', ! in_array( 'manage_options', $service_caps, true ), $service_caps );
 check( 'service role cannot call cache-purge-all', 'ability_invalid_permissions' === code( $r_service_all ), $r_service_all );
 check( 'service role can call cache-purge', ! is_wp_error( call( 'cache-purge', array( 'post_ids' => array( 20 ), 'confirm' => true ) ) ) );
 
