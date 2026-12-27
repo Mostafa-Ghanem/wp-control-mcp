@@ -567,7 +567,9 @@ final class WPCMCP_Elementor_Edit {
 		}
 		$element = self::get( $ctx['tree'], $path );
 		$type    = 'widget' === self::el_type( $element ) ? ( isset( $element['widgetType'] ) ? $element['widgetType'] : '' ) : self::el_type( $element );
-		if ( ! WPCMCP_Elementor_Policy::widget_allowed( $type ) ) {
+		// Legacy sections and columns take settings changes only. A widget with such a type name is not one.
+		$legacy = in_array( self::el_type( $element ), WPCMCP_Elementor_Policy::LEGACY, true );
+		if ( ! $legacy && ( in_array( $type, WPCMCP_Elementor_Policy::LEGACY, true ) || ! WPCMCP_Elementor_Policy::widget_allowed( $type ) ) ) {
 			return self::not_allowed();
 		}
 		$patch = isset( $operation['settings'] ) ? $operation['settings'] : array();
@@ -581,6 +583,9 @@ final class WPCMCP_Elementor_Edit {
 			// Keys that start with "__" hold the links to global styles and dynamic tags.
 			if ( ! is_string( $key ) || ! preg_match( '/\A[A-Za-z0-9_-]{1,128}\z/', $key ) || 0 === strpos( $key, '__' ) || array_key_exists( $key, $patch ) ) {
 				return self::invalid( __( 'unset takes setting keys that settings does not name, and none that start with "__".', 'wp-control-mcp' ) );
+			}
+			if ( WPCMCP_Elementor_Policy::has_listed_keys( $type ) && null === WPCMCP_Elementor_Policy::control_rule( $type, $key ) ) {
+				return self::error( 'wpcmcp_elementor_setting_blocked', __( 'This setting cannot be written on this element type.', 'wp-control-mcp' ), 400 );
 			}
 			if ( ! array_key_exists( $key, $after ) ) {
 				/* translators: %s: setting key. */
@@ -597,6 +602,24 @@ final class WPCMCP_Elementor_Edit {
 			$media = self::check_merged_media( $type, $clean, $after );
 			if ( is_wp_error( $media ) ) {
 				return $media;
+			}
+			// A partial object can be valid alone and wrong together with the stored rest, such as a unit without its sizes.
+			if ( WPCMCP_Elementor_Policy::has_listed_keys( $type ) ) {
+				foreach ( array_keys( $clean ) as $key ) {
+					$valid = WPCMCP_Elementor_Policy::check_listed_value( $type, (string) $key, $after[ $key ] );
+					if ( is_wp_error( $valid ) ) {
+						return $valid;
+					}
+				}
+			}
+			if ( 'section' === $type && isset( $clean['structure'] ) ) {
+				$columns = 0;
+				foreach ( isset( $element['elements'] ) && is_array( $element['elements'] ) ? $element['elements'] : array() as $child ) {
+					$columns += is_array( $child ) && 'column' === self::el_type( $child ) ? 1 : 0;
+				}
+				if ( ! WPCMCP_Elementor_Policy::structure_fits( (string) $clean['structure'], $columns ) ) {
+					return self::error( 'wpcmcp_elementor_setting_invalid', __( 'structure does not fit the number of columns in this section.', 'wp-control-mcp' ), 400 );
+				}
 			}
 		}
 		// A patch is merged into the stored value, so it could change a dynamic value without naming its type.
@@ -727,7 +750,8 @@ final class WPCMCP_Elementor_Edit {
 				continue;
 			}
 			if ( array_key_exists( 'id', $value ) && array_key_exists( 'url', $merged[ $key ] ) ) {
-				$checked = WPCMCP_Elementor_Policy::check_settings( $type, array( 'image' => array( 'id' => $merged[ $key ]['id'], 'url' => '' ) ) );
+				// Only the attachment is checked here. A type with a reviewed key list has no "image" key.
+				$checked = WPCMCP_Elementor_Policy::check_settings( WPCMCP_Elementor_Policy::has_listed_keys( $type ) ? 'image' : $type, array( 'image' => array( 'id' => $merged[ $key ]['id'], 'url' => '' ) ) );
 				if ( is_wp_error( $checked ) ) {
 					return $checked;
 				}
@@ -1007,7 +1031,7 @@ final class WPCMCP_Elementor_Edit {
 							'parent_id'            => array( 'type' => 'string', 'description' => '"document", an element ID, or @ref. Only containers go at the document root.' ),
 							'position'             => array( 'type' => 'integer', 'description' => '0 to the number of children. For move, counted after the element is taken out.' ),
 							'element'              => array( 'type' => 'object', 'additionalProperties' => true, 'description' => '{type, settings?, children?, ref?}. type is container or an allowed widget. The server makes the IDs.' ),
-							'settings'             => array( 'type' => 'object', 'additionalProperties' => true, 'description' => 'Merged into the settings; lists are replaced.' ),
+							'settings'             => array( 'type' => 'object', 'additionalProperties' => true, 'description' => 'Merged into the settings; lists are replaced. Legacy sections and columns take layout, background, spacing, visibility and css_classes keys; nav-menu takes reviewed keys only.' ),
 							'unset'                => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
 							'expected_descendants' => array( 'type' => 'integer', 'description' => 'Number of elements inside the deleted one, at any depth.' ),
 						),

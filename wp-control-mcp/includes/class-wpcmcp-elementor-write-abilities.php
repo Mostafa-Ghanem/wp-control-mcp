@@ -47,11 +47,8 @@ final class WPCMCP_Elementor_Write_Abilities {
 		$current_settings = self::find_widget_settings( $raw, $widget_id );
 		if ( is_wp_error( $current_settings ) ) { return $current_settings; }
 		$widget_type = self::find_widget_type( $raw, $widget_id );
-		foreach ( array_keys( $patch ) as $patch_key ) {
-			if ( ! array_key_exists( $patch_key, $current_settings ) ) {
-				return new WP_Error( 'wpcmcp_elementor_setting_not_present', sprintf( __( 'The setting key "%s" is not present on this widget; the safe-write slice only patches existing top-level settings.', 'wp-control-mcp' ), sanitize_text_field( (string) $patch_key ) ), array( 'status' => 400 ) );
-			}
-		}
+		$checked = self::check_patch_keys( $widget_type, $current_settings, $patch, $input['settings_patch'] );
+		if ( is_wp_error( $checked ) ) { return $checked; }
 		$dynamic = self::check_dynamic_values( $current_settings, self::merge_patch( $current_settings, $patch ) );
 		if ( is_wp_error( $dynamic ) ) { return $dynamic; }
 		// "form" is the widget of Elementor Pro, "e-form" the form element of Elementor V4.
@@ -133,6 +130,25 @@ final class WPCMCP_Elementor_Write_Abilities {
 		if ( is_wp_error( $result ) ) { return $result; }
 		$request_id = WPCMCP_Audit::log( 'elementor-clear-cache', 'maintenance', 'page', $page->ID, array(), array( 'cache_cleared' => true ), 'success' );
 		return array( 'page' => WPCMCP_Elementor_Support::page_meta( get_post( $page->ID ) ), 'css_regenerated' => false, 'cache_cleared' => true, 'audit_request_id' => $request_id );
+	}
+
+	// A stored key keeps the safe patch contract. A new key, and every listed key of a reviewed widget, needs the policy.
+	private static function check_patch_keys( $type, $current, $patch, $sent ) {
+		$policy   = class_exists( 'WPCMCP_Elementor_Policy' );
+		$reviewed = $policy && in_array( $type, WPCMCP_Elementor_Policy::REVIEWED, true );
+		$merged   = self::merge_patch( $current, $patch );
+		foreach ( array_keys( $patch ) as $key ) {
+			$exists = array_key_exists( $key, $current );
+			if ( $exists && ! ( $reviewed && null !== WPCMCP_Elementor_Policy::control_rule( $type, (string) $key ) ) ) {
+				continue;
+			}
+			if ( ! $policy ) {
+				return new WP_Error( 'wpcmcp_elementor_setting_not_present', __( 'New setting keys need the Elementor document module.', 'wp-control-mcp' ), array( 'status' => 400 ) );
+			}
+			$valid = WPCMCP_Elementor_Policy::check_new_setting( $type, (string) $key, $sent[ $key ], $merged[ $key ] );
+			if ( is_wp_error( $valid ) ) { return $valid; }
+		}
+		return true;
 	}
 
 	// Elementor's get_newer_autosave() looks only at the current user. WordPress keeps one autosave per author, so check them all.
