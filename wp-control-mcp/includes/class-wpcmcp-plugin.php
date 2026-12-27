@@ -37,7 +37,7 @@ final class WPCMCP_Plugin {
 			'wp-control-mcp',
 			'mcp',
 			'Grenada WP Control',
-			'Safe WordPress control tools for site info, pages, health, controlled page writes, Elementor reads, guarded widget updates, and page-scoped Elementor maintenance.',
+			'Authenticated WordPress diagnostics and controlled content, navigation, SEO, backup, integration, and explicitly gated code operations.',
 			WPCMCP_VERSION,
 			array( \WP\MCP\Transport\HttpTransport::class ),
 			\WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler::class,
