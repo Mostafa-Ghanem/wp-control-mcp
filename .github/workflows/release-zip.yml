@@ -1,0 +1,122 @@
+name: Build and Attach Release ZIP
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional existing v* release tag to attach wp-control-mcp.zip to (leave empty to build artifact only)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build clean plugin ZIP
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Package clean wp-control-mcp.zip and SHA-256 checksum
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$(mktemp -d)"
+          DIST_DIR="$RUNNER_TEMP/wp-control-mcp-dist"
+          mkdir -p "$STAGE_DIR/wp-control-mcp" "$DIST_DIR"
+
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.git/**' \
+            --exclude='.gitignore' \
+            --exclude='.gitattributes' \
+            --exclude='.editorconfig' \
+            --exclude='.DS_Store' \
+            --exclude='Thumbs.db' \
+            --exclude='node_modules' \
+            --exclude='node_modules/**' \
+            --exclude='tests' \
+            --exclude='tests/**' \
+            --exclude='docs' \
+            --exclude='docs/**' \
+            --exclude='phpcs.xml' \
+            --exclude='phpunit.xml' \
+            --exclude='phpunit.xml.dist' \
+            --exclude='*.log' \
+            wp-control-mcp/ "$STAGE_DIR/wp-control-mcp/"
+
+          test -f "$STAGE_DIR/wp-control-mcp/wp-control-mcp.php"
+          test -f "$STAGE_DIR/wp-control-mcp/plugin-update-checker/plugin-update-checker.php"
+
+          (
+            cd "$STAGE_DIR"
+            zip -r -q "$DIST_DIR/wp-control-mcp.zip" wp-control-mcp
+          )
+
+          # Verify top-level folder structure and excluded paths.
+          ZIP_LIST="$(zipinfo -1 "$DIST_DIR/wp-control-mcp.zip")"
+          echo "$ZIP_LIST" | grep -qx 'wp-control-mcp/wp-control-mcp.php'
+          if echo "$ZIP_LIST" | grep -qvE '^wp-control-mcp/'; then
+            echo 'Unexpected top-level entry outside wp-control-mcp/' >&2
+            exit 1
+          fi
+          if echo "$ZIP_LIST" | grep -qE '(^|/)(\.git|node_modules|tests|docs)/'; then
+            echo 'Excluded dev directory found in archive' >&2
+            exit 1
+          fi
+
+          (
+            cd "$DIST_DIR"
+            sha256sum wp-control-mcp.zip > wp-control-mcp.zip.sha256
+            cat wp-control-mcp.zip.sha256
+          )
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp-control-mcp-release
+          path: |
+            ${{ runner.temp }}/wp-control-mcp-dist/wp-control-mcp.zip
+            ${{ runner.temp }}/wp-control-mcp-dist/wp-control-mcp.zip.sha256
+          if-no-files-found: error
+
+  release:
+    name: Attach ZIP and checksum to GitHub Release
+    needs: build
+    if: >-
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.tag != '' && startsWith(inputs.tag, 'v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: wp-control-mcp-release
+          path: dist
+
+      - name: Verify checksum before upload
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c wp-control-mcp.zip.sha256
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" \
+            dist/wp-control-mcp.zip \
+            dist/wp-control-mcp.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
