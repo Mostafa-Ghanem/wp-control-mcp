@@ -20,10 +20,7 @@ echo "PASS: normal draft content update succeeded"
 
 # 2. Elementor draft page: content update refused with wpcmcp_use_elementor_tools; title-only update succeeds.
 if [[ -n "${C04_SOURCE_PAGE_ID:-}" ]]; then
-	p9_tools_execute "$META_SESSION" 4 "grenada-wp-control/page-duplicate" "$(printf '{"page_id":%s,"confirm":true}' "$C04_SOURCE_PAGE_ID")" "$P9_TMP_DIR/dup.body" service
-	p9_assert_exec_ok "$P9_TMP_DIR/dup.body" "page-duplicate"
-	EL_ID="$(p9_json_read "$P9_TMP_DIR/dup.body" exec-first result.page.id)" || p9_fail "page-duplicate did not return a draft ID."
-	p9_register_draft "$EL_ID"
+	EL_ID="$(p9_duplicate_source_draft "$META_SESSION" "$C04_SOURCE_PAGE_ID" 4 service)"
 else
 	META_EXTRA='{"meta":{"_elementor_edit_mode":"builder","_elementor_data":"[{\"id\":\"c04sec\",\"elType\":\"section\",\"settings\":{},\"elements\":[]}]"}}'
 	EL_ID="$(p9_create_draft "C04 elementor draft $(date -u +%Y%m%dT%H%M%SZ)-$$" "" "$META_EXTRA" service)"

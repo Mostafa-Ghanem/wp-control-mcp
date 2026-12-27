@@ -44,11 +44,7 @@ PY
 
 # Create a fresh draft or duplicate a prepared Elementor draft if E03_SOURCE_PAGE_ID is set.
 if [[ -n "${E03_SOURCE_PAGE_ID:-}" ]]; then
-	DUP_ARGS="$(printf '{"page_id":%s,"confirm":true}' "$E03_SOURCE_PAGE_ID")"
-	p9_tools_execute "$META_SESSION" 2 "grenada-wp-control/page-duplicate" "$DUP_ARGS" "$P9_TMP_DIR/dup.body" service
-	p9_assert_exec_ok "$P9_TMP_DIR/dup.body" "page-duplicate"
-	PAGE_ID="$(p9_json_read "$P9_TMP_DIR/dup.body" exec-first result.page.id)" || p9_fail "page-duplicate did not return a draft ID."
-	p9_register_draft "$PAGE_ID"
+	PAGE_ID="$(p9_duplicate_source_draft "$META_SESSION" "$E03_SOURCE_PAGE_ID" 2 service)"
 else
 	ELEMENTOR_FIXTURE='[{"id":"e03sec1","elType":"section","settings":{},"elements":[{"id":"e03col1","elType":"column","settings":{"_column_size":100},"elements":[{"id":"e03hdg1","elType":"widget","widgetType":"heading","settings":{"title":"E03 Before Heading"}},{"id":"e03htm1","elType":"widget","widgetType":"html","settings":{"html":"<script>window.__e03=1;</script><iframe src=\"https://example.invalid/embed\" title=\"e03\"></iframe>"}}]}]}]'
 	META_EXTRA="$("$PYTHON" - "$ELEMENTOR_FIXTURE" <<'PY'
@@ -107,12 +103,12 @@ echo "PASS: draft page rendered (HTTP 200)"
 DRY_RESTORE_ARGS="$(printf '{"checkpoint_id":%s,"resource_type":"elementor","resource_id":"%s","dry_run":true}' "$CHECKPOINT_ID" "$PAGE_ID")"
 p9_tools_execute "$META_SESSION" 5 "grenada-wp-control/checkpoint-restore" "$DRY_RESTORE_ARGS" "$P9_TMP_DIR/restore-dry.body" service
 p9_assert_exec_ok "$P9_TMP_DIR/restore-dry.body" "checkpoint-restore dry_run"
-RESTORE_STATE_HASH="$(p9_json_read "$P9_TMP_DIR/restore-dry.body" exec-first result.state_hash)" || p9_fail "checkpoint-restore dry_run did not return state_hash."
+RESTORE_STATE_HASH="$(p9_json_read "$P9_TMP_DIR/restore-dry.body" exec-first data.state_hash)" || p9_fail "checkpoint-restore dry_run did not return data.state_hash."
 
 RESTORE_ARGS="$(printf '{"checkpoint_id":%s,"resource_type":"elementor","resource_id":"%s","confirm":true,"expected_state_hash":"%s"}' "$CHECKPOINT_ID" "$PAGE_ID" "$RESTORE_STATE_HASH")"
 p9_tools_execute "$META_SESSION" 6 "grenada-wp-control/checkpoint-restore" "$RESTORE_ARGS" "$P9_TMP_DIR/restore.body" service
 p9_assert_exec_ok "$P9_TMP_DIR/restore.body" "checkpoint-restore confirm"
-APPLIED="$(p9_json_read "$P9_TMP_DIR/restore.body" exec-first result.applied)" || p9_fail "checkpoint-restore did not return applied flag."
+APPLIED="$(p9_json_read "$P9_TMP_DIR/restore.body" exec-first data.applied)" || p9_fail "checkpoint-restore did not return data.applied flag."
 [[ "$APPLIED" == "true" ]] || p9_fail "checkpoint-restore returned applied=$APPLIED."
 echo "PASS: checkpoint $CHECKPOINT_ID restored"
 

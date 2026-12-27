@@ -26,7 +26,10 @@ results = data.get("results", [])
 if not results or results[0].get("status") != "ok":
     print(f"FAIL: site-context-get failed for {role}", file=sys.stderr)
     sys.exit(1)
-payload = results[0].get("result")
+payload = results[0].get("data")
+if not isinstance(payload, dict) or not payload:
+    print(f"FAIL: site-context-get for {role} did not return a non-empty data object", file=sys.stderr)
+    sys.exit(1)
 encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 size = len(encoded)
 if size > 2048:

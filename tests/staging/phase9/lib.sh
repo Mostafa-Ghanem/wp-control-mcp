@@ -348,6 +348,24 @@ p9_register_draft() {
 	printf '%s\n' "$page_id" >> "$P9_DRAFTS_FILE"
 }
 
+p9_duplicate_source_draft() {
+	local meta_session="$1" source_id="$2" req_base="${3:-20}" role="${4:-service}"
+	local dry_file="$P9_TMP_DIR/dup-dry-${source_id}-$$.body"
+	local apply_file="$P9_TMP_DIR/dup-apply-${source_id}-$$.body"
+	local state_hash="" new_id=""
+
+	p9_tools_execute "$meta_session" "$req_base" "grenada-wp-control/page-duplicate" "$(printf '{"source_id":%s,"dry_run":true}' "$source_id")" "$dry_file" "$role"
+	p9_assert_exec_ok "$dry_file" "page-duplicate dry_run"
+	state_hash="$(p9_json_read "$dry_file" exec-first data.state_hash)" || p9_fail "page-duplicate dry_run did not return data.state_hash."
+
+	p9_tools_execute "$meta_session" "$((req_base + 1))" "grenada-wp-control/page-duplicate" "$(printf '{"source_id":%s,"confirm":true,"expected_state_hash":"%s"}' "$source_id" "$state_hash")" "$apply_file" "$role"
+	p9_assert_exec_ok "$apply_file" "page-duplicate confirm"
+	new_id="$(p9_json_read "$apply_file" exec-first data.new_post_id)" || p9_fail "page-duplicate did not return data.new_post_id."
+	[[ "$new_id" =~ ^[0-9]+$ ]] || p9_fail "page-duplicate returned an invalid new_post_id."
+	p9_register_draft "$new_id"
+	printf '%s' "$new_id"
+}
+
 p9_create_draft() {
 	local title="$1" content="${2:-Temporary Phase 9 staging draft.}" default_extra='{}'
 	local extra_json="${3:-$default_extra}" role="${4:-service}"

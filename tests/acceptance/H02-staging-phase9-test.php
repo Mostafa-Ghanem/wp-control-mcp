@@ -40,7 +40,7 @@ function h02_run_bash( $cmd, $env, $cwd ) {
 	if ( ! is_array( $base_env ) ) {
 		$base_env = array();
 	}
-	foreach ( array( 'SITE_URL', 'STAGING_HOSTS', 'WP_USER', 'WP_APP_PASSWORD', 'WP_ADMIN_USER', 'WP_ADMIN_APP_PASSWORD', 'CURL_BIN', 'EVIDENCE_OUT', 'FAKE_CURL_MODE', 'FAKE_CURL_STATE', 'FAKE_CURL_LOG' ) as $clear_key ) {
+	foreach ( array( 'SITE_URL', 'STAGING_HOSTS', 'WP_USER', 'WP_APP_PASSWORD', 'WP_ADMIN_USER', 'WP_ADMIN_APP_PASSWORD', 'CURL_BIN', 'EVIDENCE_OUT', 'FAKE_CURL_MODE', 'FAKE_CURL_STATE', 'FAKE_CURL_LOG', 'E03_SOURCE_PAGE_ID', 'C04_SOURCE_PAGE_ID', 'V03_SOURCE_PAGE_ID' ) as $clear_key ) {
 		unset( $base_env[ $clear_key ] );
 	}
 	foreach ( $env as $k => $v ) {
@@ -477,9 +477,36 @@ if method == "POST":
                 ok_mcp({"results": [{"name": cname, "status": "error", "error": {"code": "wpcmcp_use_elementor_tools", "message": "Use Elementor tools"}}]})
                 sys.exit(0)
 
+            if cname == "grenada-wp-control/page-duplicate":
+                if "source_id" not in cargs:
+                    ok_mcp({"results": [{"name": cname, "status": "error", "error": {"code": "wpcmcp_invalid_input", "message": "source_id required"}}]})
+                    sys.exit(0)
+                if cargs.get("dry_run") is True:
+                    ok_mcp({"results": [{"name": cname, "status": "ok", "data": {"dry_run": True, "state_hash": "dup-hash-src-42"}}]})
+                    sys.exit(0)
+                if cargs.get("confirm") is True:
+                    if cargs.get("expected_state_hash") != "dup-hash-src-42":
+                        ok_mcp({"results": [{"name": cname, "status": "error", "error": {"code": "wpcmcp_state_hash_required", "message": "Missing expected_state_hash"}}]})
+                        sys.exit(0)
+                    new_id = state.get("next_id", 600) + 1
+                    state["next_id"] = new_id
+                    raw_el = '[{"id":"v03sec1","elType":"section","settings":{},"elements":[{"id":"v03col1","elType":"column","settings":{"_column_size":100},"elements":[{"id":"v03hdg1","elType":"widget","widgetType":"heading","settings":{"title":"V03 Original"}}]}]}]'
+                    state.setdefault("pages", {})[str(new_id)] = {
+                        "id": new_id,
+                        "title": "Duplicated draft",
+                        "content": "",
+                        "status": "draft",
+                        "modified_gmt": "2026-12-27T12:00:00",
+                        "elementor_data": raw_el,
+                        "orig_elementor_data": raw_el,
+                    }
+                    save_state()
+                    ok_mcp({"results": [{"name": cname, "status": "ok", "data": {"applied": True, "new_post_id": new_id}}]})
+                    sys.exit(0)
+
             if cname == "grenada-wp-control/checkpoint-restore":
                 if cargs.get("dry_run") is True:
-                    ok_mcp({"results": [{"name": cname, "status": "ok", "result": {"dry_run": True, "state_hash": "hash-after-edit-abc123", "resource_type": "elementor"}}]})
+                    ok_mcp({"results": [{"name": cname, "status": "ok", "data": {"dry_run": True, "state_hash": "hash-after-edit-abc123", "resource_type": "elementor"}}]})
                     sys.exit(0)
                 if cargs.get("confirm") is True:
                     if cargs.get("expected_state_hash") != "hash-after-edit-abc123":
@@ -495,16 +522,18 @@ if method == "POST":
                         else:
                             p["elementor_data"] = p["orig_elementor_data"]
                     save_state()
-                    ok_mcp({"results": [{"name": cname, "status": "ok", "result": {"applied": True, "restored_checkpoint_id": cargs["checkpoint_id"]}}]})
+                    ok_mcp({"results": [{"name": cname, "status": "ok", "data": {"applied": True, "restored_checkpoint_id": cargs["checkpoint_id"]}}]})
                     sys.exit(0)
 
             if cname == "grenada-wp-control/site-context-get":
                 payload = {"site_name": "Staging", "wp": "6.9", "php": "8.2", "role": "admin" if is_admin else "service"}
-                if is_admin:
+                if mode == "sc1_oversize":
+                    payload["pad"] = "x" * 2100
+                elif is_admin:
                     payload["plugins"] = ["elementor", "wp-control-mcp"]
                 else:
                     payload["hidden"] = ["plugins", "exact_versions"]
-                ok_mcp({"results": [{"name": cname, "status": "ok", "result": payload}]})
+                ok_mcp({"results": [{"name": cname, "status": "ok", "data": payload}]})
                 sys.exit(0)
 
 write_out({}, 404)
@@ -619,7 +648,7 @@ $res_e03_mm   = h02_run_bash(
 );
 check( 'E03.sh fails when raw _elementor_data differs by 1 byte after restore', 0 !== $res_e03_mm['exit'], $res_e03_mm['stdout'] );
 
-// 6d. V03.sh end-to-end: restores with checkpoint_id only + expected_state_hash from dry_run.
+// 6d. V03.sh end-to-end: restores with checkpoint_id only + expected_state_hash from dry_run (both direct draft and page-duplicate path).
 $v03_state = $tmp_dir . '/v03-state.json';
 $res_v03   = h02_run_bash(
 	array( 'bash', h02_bash_path( $run_path ), 'V03' ),
@@ -628,18 +657,50 @@ $res_v03   = h02_run_bash(
 );
 check( 'V03.sh completes end-to-end with expected_state_hash and checkpoint_id only', 0 === $res_v03['exit'], $res_v03['stdout'] . "\n" . $res_v03['stderr'] );
 
-// 6e. SC1.sh end-to-end: checks both service and admin byte sizes <= 2048.
+$v03_dup_state = $tmp_dir . '/v03-dup-state.json';
+$v03_dup_log   = $tmp_dir . '/v03-dup-log.txt';
+$res_v03_dup   = h02_run_bash(
+	array( 'bash', h02_bash_path( $run_path ), 'V03' ),
+	array_merge(
+		$common_env,
+		array(
+			'FAKE_CURL_STATE'    => h02_bash_path( $v03_dup_state ),
+			'FAKE_CURL_LOG'      => h02_bash_path( $v03_dup_log ),
+			'V03_SOURCE_PAGE_ID' => '42',
+		)
+	),
+	$root
+);
+$v03_dup_log_txt = is_file( $v03_dup_log ) ? file_get_contents( $v03_dup_log ) : '';
+check(
+	'V03.sh with V03_SOURCE_PAGE_ID duplicates via guarded page-duplicate (data.new_post_id) and deletes draft on exit',
+	0 === $res_v03_dup['exit'] && false !== strpos( $v03_dup_log_txt, 'DELETE https://staging.example.test/wp-json/wp/v2/pages/601?force=true' ),
+	$res_v03_dup['stdout'] . "\n" . $res_v03_dup['stderr']
+);
+
+// 6e. SC1.sh end-to-end: checks both service and admin real byte sizes <= 2048 and fails when > 2048.
 $res_sc1 = h02_run_bash(
 	array( 'bash', h02_bash_path( $run_path ), 'SC1' ),
 	$common_env,
 	$root
 );
+$sc1_svc_bytes = 0;
+if ( preg_match( '/site-context-get \(service\) returned (\d+) bytes/', $res_sc1['stdout'], $m ) ) {
+	$sc1_svc_bytes = (int) $m[1];
+}
 check(
-	'SC1.sh completes end-to-end for both service and admin roles',
+	'SC1.sh completes end-to-end for both service and admin roles and measures real data bytes',
 	0 === $res_sc1['exit']
-	&& false !== strpos( $res_sc1['stdout'], 'site-context-get (service)' )
+	&& $sc1_svc_bytes > 50
 	&& false !== strpos( $res_sc1['stdout'], 'site-context-get (admin)' ),
 	$res_sc1['stdout'] . "\n" . $res_sc1['stderr']
 );
+
+$res_sc1_over = h02_run_bash(
+	array( 'bash', h02_bash_path( $run_path ), 'SC1' ),
+	array_merge( $common_env, array( 'FAKE_CURL_MODE' => 'sc1_oversize' ) ),
+	$root
+);
+check( 'SC1.sh fails when site-context-get data exceeds 2048 bytes', 0 !== $res_sc1_over['exit'], $res_sc1_over['stdout'] );
 
 finish();
