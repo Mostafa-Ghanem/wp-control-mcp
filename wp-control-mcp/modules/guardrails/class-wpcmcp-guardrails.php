@@ -231,12 +231,16 @@ final class WPCMCP_Guardrails {
 		return $tool;
 	}
 
+	/** Whether a rule can refuse this ability. The admin page offers exactly these, so there is one decision only. */
+	public static function is_write( $name, $meta = array() ) {
+		return self::PREFIX . 'code-query-sql' === $name || ! in_array( self::mode( $name, $meta ), array( 'read', 'meta' ), true );
+	}
+
 	/** @return true|WP_Error */
 	private static function check( $name, $input, $meta ) {
 		try {
 			$input     = is_object( $input ) ? get_object_vars( $input ) : ( is_array( $input ) ? $input : array() );
-			$sql_write = self::PREFIX . 'code-query-sql' === $name && self::sql_writes( $input );
-			if ( ! $sql_write && in_array( self::mode( $name, $meta ), array( 'read', 'meta' ), true ) ) {
+			if ( ! self::is_write( $name, $meta ) || ( self::PREFIX . 'code-query-sql' === $name && ! self::sql_writes( $input ) ) ) {
 				return true;
 			}
 			return self::enforce(
