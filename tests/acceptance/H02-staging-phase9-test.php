@@ -9,14 +9,33 @@ $run_path    = $phase9_dir . '/run.sh';
 $evidence    = $root . '/tests/staging/elementor/site-evidence.json';
 
 /**
+ * Resolve the bash executable (preferring Git Bash on Windows over WSL bash).
+ *
+ * @return string
+ */
+function h02_bash_bin() {
+	if ( '\\' === DIRECTORY_SEPARATOR ) {
+		foreach ( array( 'C:/Program Files/Git/bin/bash.exe', 'C:/Program Files/Git/usr/bin/bash.exe' ) as $candidate ) {
+			if ( is_file( $candidate ) ) {
+				return $candidate;
+			}
+		}
+	}
+	return 'bash';
+}
+
+/**
  * Run a bash command with controlled environment variables and return status/stdout/stderr.
  *
- * @param array $cmd  Command array starting with 'bash'.
- * @param array $env  Extra/override environment variables.
+ * @param array  $cmd Command array starting with 'bash'.
+ * @param array  $env Extra/override environment variables.
  * @param string $cwd Working directory.
  * @return array
  */
 function h02_run_bash( $cmd, $env, $cwd ) {
+	if ( isset( $cmd[0] ) && 'bash' === $cmd[0] ) {
+		$cmd[0] = h02_bash_bin();
+	}
 	$base_env = getenv();
 	if ( ! is_array( $base_env ) ) {
 		$base_env = array();
