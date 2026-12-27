@@ -3,7 +3,7 @@
 
 namespace RankMath {
 	final class Helper {
-		public static $modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
+		public static $modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' );
 		public static $accessible_posts = array( 'post', 'page', 'our_products' );
 		public static $accessible_taxonomies = array( 'category' );
 		public static $business_types = array( 'Organization' => 'Organization', 'LocalBusiness' => 'Local Business', 'Store' => 'Store' );
@@ -179,7 +179,7 @@ namespace {
 		$GLOBALS['rm4_taxonomies'] = array();
 		$GLOBALS['rm4_images'] = array( 21 => 'https://example.test/site/wp-content/uploads/logo.png' );
 		$GLOBALS['wps']['caps'] = null;
-		RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
+		RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' );
 		rank_math()->manager->modules = array();
 		rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo', 'llms-txt', 'robots-txt' );
 		rank_math()->settings->reset();
@@ -195,8 +195,9 @@ namespace {
 		update_option( 'rank-math-options-sitemap', rm4_defaults()['sitemap'] );
 		update_option( 'rank-math-options-titles', rm4_defaults()['titles'] );
 		update_option( 'rank-math-options-general', rm4_defaults()['general'] );
-		update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' ) );
+		update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' ) );
 	}
+	function rm_limit( $r ) { return is_array( $r ) ? $r['settings']['llms_limit'] : null; }
 	function rm4_get( $group, $probe = false ) { return call( 'rank-math-settings-get', array( 'group' => $group, 'probe_sitemap' => $probe ) ); }
 	function rm4_dry( $group, $settings, $extra = array() ) { return call( 'rank-math-settings-update', array_merge( array( 'group' => $group, 'settings' => $settings, 'dry_run' => true ), $extra ) ); }
 	function rm4_apply( $group, $settings, $hash = null, $extra = array() ) {
@@ -308,8 +309,8 @@ namespace {
 	update_option( 'rank_math_modules', array( 'sitemap', 'local-seo' ) );
 	$r = rm4_dry( 'general', array( '404_monitor_limit' => 500 ) );
 	check( '404 monitor settings require their feature module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
-	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
-	update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' ) );
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' );
+	update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' ) );
 	update_option( 'rewrite_rules', array( 'old' => 'rules' ) );
 	delete_option( 'rank_math_flush_rewrite' );
 	$general_cp = $permalink_result;
@@ -418,7 +419,7 @@ namespace {
 	$r = rm4_apply( 'titles', array( 'opening_hours' => array(), 'opening_hours_format' => '24h', 'geo' => array( 'latitude' => -90, 'longitude' => -180 ), 'local_seo_about_page' => 0 ) );
 	$local_native = rm4_option( 'titles' );
 	check( 'Local SEO list and page fields can be cleared and coordinates accept their exact bounds', ! is_wp_error( $r ) && array() === $local_native['opening_hours'] && 'off' === $local_native['opening_hours_format'] && '-90,-180' === $local_native['geo'] && 0 === (int) $local_native['local_seo_about_page'], $local_native );
-	RankMath\Helper::$modules = array( 'sitemap', '404-monitor', 'llms-txt', 'robots-txt' );
+	RankMath\Helper::$modules = array( 'sitemap', '404-monitor', 'llms-txt' );
 	update_option( 'rank_math_modules', RankMath\Helper::$modules );
 	$r = rm4_dry( 'titles', array( 'price_range' => '$$' ) );
 	check( 'Local SEO fields require the Local SEO module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
@@ -459,7 +460,7 @@ namespace {
 		$r = rm4_dry( 'general', $invalid_llms );
 		check( 'invalid llms.txt settings are rejected', 'wpcmcp_rank_math_settings_value_invalid' === code( $r ) || 'wpcmcp_rank_math_settings_object_unsupported' === code( $r ), $r );
 	}
-	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'robots-txt' );
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor' );
 	update_option( 'rank_math_modules', RankMath\Helper::$modules );
 	$r = rm4_dry( 'general', array( 'llms_limit' => 60 ) );
 	check( 'llms.txt settings require the llms-txt module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
@@ -496,12 +497,29 @@ namespace {
 	check( 'robots.txt broad block still requires the expected state hash', 'wpcmcp_state_hash_required' === code( $r ), $r );
 	$r = call( 'rank-math-settings-update', array( 'group' => 'general', 'settings' => array( 'robots_txt_content' => $ack_robots ), 'dry_run' => true, 'acknowledge_robots_block_all' => 'true' ) );
 	check( 'robots.txt acknowledgement must be a literal boolean', 'ability_invalid_input' === code( $r ), $r );
-	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' );
-	update_option( 'rank_math_modules', RankMath\Helper::$modules );
+	// robots-txt is an internal Rank Math module: always loaded and never listed in rank_math_modules.
+	check( 'the fixture matches Rank Math: robots-txt is not in the active module option', ! in_array( 'robots-txt', get_option( 'rank_math_modules' ), true ) );
+	rank_math()->manager->modules = array();
+	rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' );
 	$r = rm4_dry( 'general', array( 'robots_txt_content' => 'User-agent: *' ) );
-	check( 'virtual robots.txt settings require the robots-txt module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
-	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
-	update_option( 'rank_math_modules', RankMath\Helper::$modules );
+	check( 'virtual robots.txt settings need a Rank Math release that has the robots-txt module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
+	rm4_reset();
+
+	// Blank and comment lines do not end a group (RFC 9309), and a root block after one is still found.
+	$grouped = "User-agent: *\nDisallow: /a/\n\n# more\nDisallow: /b/\n";
+	$r = rm4_dry( 'general', array( 'robots_txt_content' => $grouped ) );
+	check( 'robots.txt rules may follow blank and comment lines inside a group', ! is_wp_error( $r ) && $grouped === $r['settings_preview']['robots_txt_content'], $r );
+	$r = rm4_dry( 'general', array( 'robots_txt_content' => $grouped . "\nDISALLOW:/ # all" ) );
+	check( 'a root block after a blank line still needs the acknowledgement', 'wpcmcp_rank_math_settings_robots_block_all_confirmation_required' === code( $r ), $r );
+
+	// Values a site already has are reported as Rank Math uses them; coordinates are stored without float noise.
+	$stored = rm4_option( 'general' );
+	$stored['llms_limit'] = '500';
+	update_option( 'rank-math-options-general', $stored );
+	check( 'an llms.txt limit above the writable range is reported as it is', 500 === rm_limit( rm4_get( 'general' ) ), rm4_get( 'general' ) );
+	$r = rm4_apply( 'titles', array( 'geo' => array( 'latitude' => -33.8688, 'longitude' => 151.2093 ) ) );
+	check( 'coordinates are stored as typed', ! is_wp_error( $r ) && '-33.8688,151.2093' === rm4_option( 'titles' )['geo'], rm4_option( 'titles' )['geo'] );
+	rm4_reset();
 
 	$subsite = "https://example.test/site";
 	$GLOBALS['wps_home'] = $subsite;
@@ -528,10 +546,10 @@ namespace {
 
 	// An older checkpoint captured no Local SEO fields; its restore must preserve fields added afterward.
 	rm4_reset();
-	RankMath\Helper::$modules = array( 'sitemap', '404-monitor', 'llms-txt', 'robots-txt' );
+	RankMath\Helper::$modules = array( 'sitemap', '404-monitor', 'llms-txt' );
 	update_option( 'rank_math_modules', RankMath\Helper::$modules );
 	$legacy_cp = rm4_apply( 'titles', array( 'homepage_title' => 'Legacy title' ) );
-	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' );
 	update_option( 'rank_math_modules', RankMath\Helper::$modules );
 	$newer = rm4_apply( 'titles', array( 'price_range' => '$$$$' ) );
 	$legacy_restore = ! is_wp_error( $legacy_cp ) ? call( 'checkpoint-restore', array( 'checkpoint_id' => $legacy_cp['checkpoint_id'], 'dry_run' => true ) ) : $legacy_cp;
