@@ -8,6 +8,7 @@ namespace Elementor {
 	class Plugin {
 		public static $instance;
 		public $documents;
+		public $elements_manager;
 	}
 }
 
@@ -149,10 +150,28 @@ namespace {
 		}
 	}
 
+	/** Elementor registers "container" only while that feature is active. */
+	class EL3_Elements_Manager {
+		public $types = array();
+		public function get_element_types( $name = null ) { return isset( $this->types[ $name ] ) ? $this->types[ $name ] : null; }
+	}
+
+	/** Fires the status hook when a post row is stored, as wp_insert_post() does before it returns the ID. */
+	class EL3_Posts extends ArrayObject {
+		#[\ReturnTypeWillChange]
+		public function offsetSet( $id, $post ) {
+			parent::offsetSet( $id, $post );
+			do_action( 'transition_post_status', $post->post_status, 'new', $post );
+		}
+	}
+
 	load_foundation();
 	need( 'includes/class-wpcmcp-page-support.php' );
+	need( 'includes/class-wpcmcp-elementor-checkpoint.php' );
 	need( 'includes/class-wpcmcp-elementor-support.php' );
-	foreach ( array( 'checkpoint-info', 'guardrails', 'elementor-document', 'elementor-page-create' ) as $slug ) {
+	need( 'includes/class-wpcmcp-elementor-write-abilities.php' );
+	need( 'includes/class-wpcmcp-content-checkpoint.php' );
+	foreach ( array( 'checkpoint-info', 'guardrails', 'elementor-document', 'elementor-edit', 'elementor-page-create' ) as $slug ) {
 		need( "modules/$slug/module.php" );
 		$r = WPCMCP_Module_Registry::load_module( WPT_PLUGIN . "/modules/$slug" );
 		check( "module $slug loads", true === $r, $r );
@@ -170,6 +189,8 @@ namespace {
 		\Elementor\Core\Settings\Manager::$page  = new \Elementor\Core\Settings\Page_Stub();
 		\Elementor\Plugin::$instance             = new \Elementor\Plugin();
 		\Elementor\Plugin::$instance->documents  = new EL3_Documents();
+		\Elementor\Plugin::$instance->elements_manager = new EL3_Elements_Manager();
+		\Elementor\Plugin::$instance->elements_manager->types['container'] = new stdClass();
 		EL3_Document::$fail_save                 = false;
 		EL3_Document::$throw_save                = false;
 		EL3_Document::$omit_version              = false;
@@ -293,6 +314,53 @@ namespace {
 	check( 'starter container regenerated page CSS via save_exact()', in_array( $spid, \Elementor\Core\Files\CSS\Post::$updated, true ), \Elementor\Core\Files\CSS\Post::$updated );
 	$sdoc = WPCMCP_Elementor_Document::state( $spid );
 	check( 'starter container state_hash matches WPCMCP_Elementor_Document::state()', is_array( $sdoc ) && WPCMCP_Guard::state_hash( $sdoc ) === $starter_res['state_hash'], $starter_res );
+
+	// elementor-edit starts from the returned hash, without a dry run of its own.
+	foreach ( array( 'none', 'container' ) as $starter ) {
+		el3_reset();
+		$made  = el3_create_confirmed( array( 'title' => 'Edit Next', 'starter' => $starter, 'hide_title' => true ) );
+		$batch = array( 'post_id' => $made['page_id'], 'operations' => array( array( 'op' => 'add', 'parent_id' => 'document', 'position' => 0, 'element' => array( 'type' => 'container' ) ) ) );
+		$next  = call( 'elementor-edit', $batch + array( 'dry_run' => true ) );
+		check( "starter $starter: the next elementor-edit dry run has the same hash", ! is_wp_error( $next ) && $next['state_hash'] === $made['state_hash'], $next );
+		$edit = call( 'elementor-edit', $batch + array( 'confirm' => true, 'expected_state_hash' => $made['state_hash'] ) );
+		check( "starter $starter: elementor-edit accepts the returned hash", ! is_wp_error( $edit ) && true === $edit['applied'], $edit );
+	}
+
+	/* ---- The container feature is off by default on sites older than Elementor 3.16. The editor would hide the starter. ---- */
+	foreach ( array( 'not registered', 'no elements manager' ) as $label ) {
+		el3_reset();
+		$before_ids = el3_page_ids();
+		if ( 'not registered' === $label ) {
+			\Elementor\Plugin::$instance->elements_manager->types = array();
+		} else {
+			\Elementor\Plugin::$instance->elements_manager = null;
+		}
+		$r = call( 'elementor-page-create', array( 'title' => 'No Container', 'starter' => 'container', 'dry_run' => true ) );
+		check( "starter container refused: $label", 'wpcmcp_elementor_container_inactive' === code( $r ) && 409 === err( $r, 'status' ) && el3_page_ids() === $before_ids, $r );
+		$r = el3_create_confirmed( array( 'title' => 'No Container' ) );
+		check( "starter none still works: $label", ! is_wp_error( $r ) && true === $r['applied'], $r );
+	}
+
+	/* ---- Another plugin's hook throws while WordPress is still inserting, so wp_insert_post() never returns the ID. ---- */
+	el3_reset();
+	$before_ids = el3_page_ids();
+	$throwing   = static function ( $new, $old, $post ) {
+		if ( 'page' === $post->post_type && 'Hook Throws' === $post->post_title ) {
+			// A hook may also insert its own page first. That page is not ours to delete.
+			wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => 'Made by a hook' ) );
+			throw new RuntimeException( 'hook failed' );
+		}
+	};
+	add_action( 'transition_post_status', $throwing, 10, 3 );
+	$GLOBALS['wps']['posts'] = new EL3_Posts( $GLOBALS['wps']['posts'] );
+	$thrown = el3_create_confirmed( array( 'title' => 'Hook Throws' ) );
+	$left   = array_column( array_filter( $GLOBALS['wps']['posts']->getArrayCopy(), static function ( $p ) { return 'page' === $p->post_type; } ), 'post_title' );
+	check( 'a throwing insert hook fails the write and rolls back', 'wpcmcp_write_failed' === code( $thrown ) && true === err( $thrown, 'rolled_back' ), $thrown );
+	check( 'only the draft of this call is deleted after a throwing hook', array( 'Existing Parent', 'Trashed Parent', 'Made by a hook' ) === array_values( $left ), $left );
+	remove_all_filters( 'transition_post_status' );
+	$r = el3_create_confirmed( array( 'title' => 'After The Hook' ) );
+	wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => 'Later' ) );
+	check( 'the listener is removed after the insert', ! is_wp_error( $r ) && empty( $GLOBALS['wps_hooks']['transition_post_status'][ PHP_INT_MIN ] ), $r );
 
 	/* ---- Same title again with the old hash: wpcmcp_edit_conflict. ---- */
 	el3_reset();
