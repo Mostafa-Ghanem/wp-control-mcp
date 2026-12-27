@@ -1,32 +1,44 @@
 <?php
 /**
- * Plugin Name: WP Control MCP
- * Plugin URI: https://github.com/Mostafa-Ghanem/wp-control-mcp
- * Description: Secure MCP-ready WordPress control abilities with audit logging, snapshots, rollback, content management, diagnostics, and Elementor controls.
- * Version: 0.1.0
+ * Plugin Name: Grenada WP Control
+ * Description: Secure WordPress MCP abilities for site diagnostics and controlled page operations.
+ * Version: 1.1.0
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Requires Plugins: mcp-adapter
- * Author: Mostafa Ghanem
- * License: GPL-2.0-or-later
+ * Author: Grenada Studio
  * Text Domain: wp-control-mcp
  */
-
-defined( 'ABSPATH' ) || exit;
-
-define( 'WPCMCP_VERSION', '0.1.0' );
-define( 'WPCMCP_FILE', __FILE__ );
-define( 'WPCMCP_DIR', plugin_dir_path( __FILE__ ) );
-
-require_once WPCMCP_DIR . 'includes/class-wpcmcp-audit.php';
-require_once WPCMCP_DIR . 'includes/class-wpcmcp-snapshots.php';
-require_once WPCMCP_DIR . 'includes/class-wpcmcp-auth.php';
-require_once WPCMCP_DIR . 'includes/class-wpcmcp-elementor.php';
-require_once WPCMCP_DIR . 'includes/class-wpcmcp-abilities.php';
-require_once WPCMCP_DIR . 'includes/class-wpcmcp-admin.php';
-require_once WPCMCP_DIR . 'includes/class-wpcmcp-plugin.php';
-
-register_activation_hook( __FILE__, array( 'WPCMCP_Plugin', 'activate' ) );
-register_deactivation_hook( __FILE__, array( 'WPCMCP_Plugin', 'deactivate' ) );
-
+defined('ABSPATH')||exit;
+define('WPCMCP_VERSION','1.1.0');define('WPCMCP_FILE',__FILE__);define('WPCMCP_DIR',plugin_dir_path(__FILE__));
+require_once WPCMCP_DIR.'includes/class-wpcmcp-roles.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-audit.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-state-checkpoint.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-guard.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-module-registry.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-checkpoint.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-page-support.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-read-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-support.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-read-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-write-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-elementor-write-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin-theme-support.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-code-checkpoint.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-managed-code-support.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin-theme-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-managed-code-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-diagnostic-support.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-diagnostic-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-content-checkpoint.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-media-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-page-lifecycle-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-redirect-support.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-redirect-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-user-enum-guard.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-user-enum-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-abilities.php';
+require_once WPCMCP_DIR.'includes/class-wpcmcp-seo-abilities.php';WPCMCP_SEO_Abilities::boot();
+WPCMCP_Module_Registry::load_all( WPCMCP_DIR . 'modules' );
+require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin.php';
 WPCMCP_Plugin::instance()->boot();

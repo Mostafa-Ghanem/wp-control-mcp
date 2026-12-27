@@ -1,0 +1,2 @@
+wpml-language-list
+wpml-translation-get

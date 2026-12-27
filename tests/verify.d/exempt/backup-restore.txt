@@ -1,0 +1,1 @@
+wp-control-mcp/modules/backup-restore/class-wpcmcp-backup-restore.php Full restore uses guarded database table writes and filesystem staging with a durable rollback journal; B03 tests table failure, health rollback, traversal rejection and recovery.

@@ -1,0 +1,69 @@
+{
+  "status": "not_run",
+  "reason": "Staging credentials (WP_USER, WP_APP_PASSWORD, WP_ADMIN_USER, WP_ADMIN_APP_PASSWORD) were not present in the environment; run tests/staging/phase9/run.sh H02 against the allowlisted staging host to populate observed values.",
+  "recorded_at": null,
+  "live_host_contacted": false,
+  "versions": {
+    "wordpress": null,
+    "php": null,
+    "elementor_core": null,
+    "elementor_pro": null,
+    "wp_control_mcp": null
+  },
+  "users": {
+    "service": {
+      "status": "not_run",
+      "has_unfiltered_html": null
+    },
+    "administrator": {
+      "status": "not_run",
+      "has_unfiltered_html": null
+    }
+  },
+  "native_abilities": {
+    "service": {
+      "status": "not_run",
+      "seen": [],
+      "refused": [],
+      "absent": [],
+      "pro_form_abilities_seen": []
+    },
+    "administrator": {
+      "status": "not_run",
+      "seen": [],
+      "refused": [],
+      "absent": [],
+      "pro_form_abilities_seen": []
+    }
+  },
+  "cache_plugins": {
+    "litespeed_cache": {
+      "active": null,
+      "page_cache_detected": null
+    },
+    "wp_rocket": {
+      "active": null,
+      "page_cache_detected": null
+    },
+    "both_cache_pages": null
+  },
+  "pages": {
+    "v3_widgets": "not_run",
+    "atomic_v4_widgets": "not_run",
+    "draft": "not_run",
+    "published": "not_run"
+  },
+  "checks": {
+    "ours_preserves_other_page_data": "not_run_on_site",
+    "elementor_editor_opens_after_ours": "not_run",
+    "global_classes_survive": "not_run",
+    "global_variables_survive": "not_run",
+    "staged_mcp_changes": "not_run_on_site",
+    "html_after_css_regeneration": "not_run"
+  },
+  "screenshots": {
+    "before": null,
+    "after": null
+  },
+  "raw_output_files": []
+}

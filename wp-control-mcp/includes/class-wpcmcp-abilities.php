@@ -3,327 +3,80 @@
 defined( 'ABSPATH' ) || exit;
 
 final class WPCMCP_Abilities {
-	const CATEGORY = 'wp-control';
+	const CATEGORY = 'grenada-wp-control';
+
+	public static function tool_names() {
+		return array(
+			'grenada-wp-control/wordpress-get-site-info','grenada-wp-control/wordpress-list-pages','grenada-wp-control/wordpress-get-page','grenada-wp-control/wordpress-get-site-health',
+			'grenada-wp-control/wordpress-create-page','grenada-wp-control/wordpress-update-page','grenada-wp-control/wordpress-publish-page',
+			'grenada-wp-control/elementor-get-page-structure','grenada-wp-control/elementor-get-widget-tree','grenada-wp-control/elementor-get-site-settings',
+			'grenada-wp-control/elementor-update-widget','grenada-wp-control/elementor-regenerate-css','grenada-wp-control/elementor-clear-cache',
+			'grenada-wp-control/plugin-list','grenada-wp-control/plugin-get-info','grenada-wp-control/plugin-create-managed','grenada-wp-control/plugin-run-tests','grenada-wp-control/plugin-activate','grenada-wp-control/plugin-deactivate',
+			'grenada-wp-control/theme-list','grenada-wp-control/theme-get-active','grenada-wp-control/plugin-update-managed-file','grenada-wp-control/theme-create-child-theme','grenada-wp-control/theme-get-managed-file','grenada-wp-control/theme-update-managed-file','grenada-wp-control/theme-check-template-errors',
+			'grenada-wp-control/performance-run-audit','grenada-wp-control/performance-check-autoloaded-options','grenada-wp-control/performance-check-cron','grenada-wp-control/performance-check-object-cache',
+			'grenada-wp-control/debug-get-wp-debug-status','grenada-wp-control/security-run-audit','grenada-wp-control/security-check-debug-exposure','grenada-wp-control/security-check-file-permissions',
+			...WPCMCP_SEO_Abilities::tool_names(),
+			'grenada-wp-control/media-list-missing-alt','grenada-wp-control/media-update-alt','grenada-wp-control/wordpress-trash-page','grenada-wp-control/wordpress-restore-page',
+			'grenada-wp-control/redirect-list','grenada-wp-control/redirect-create',
+			WPCMCP_User_Enum_Abilities::NAME,
+		);
+	}
 
 	public static function register_category() {
-		if ( ! function_exists( 'wp_register_ability_category' ) ) {
-			return;
-		}
-		wp_register_ability_category(
-			self::CATEGORY,
-			array(
-				'label'       => __( 'WP Control', 'wp-control-mcp' ),
-				'description' => __( 'Secure site management, auditing, snapshots and Elementor controls.', 'wp-control-mcp' ),
-			)
-		);
+		if(!function_exists('wp_register_ability_category')){return;}
+		wp_register_ability_category(self::CATEGORY,array('label'=>__('Grenada WP Control','wp-control-mcp'),'description'=>__('Safe WordPress site, page, health, controlled page-write, and guarded Elementor abilities exposed through MCP.','wp-control-mcp')));
 	}
 
 	public static function register_abilities() {
-		if ( ! function_exists( 'wp_register_ability' ) ) {
-			return;
-		}
+		if(!function_exists('wp_register_ability')){return;}
+		self::register('grenada-wp-control/wordpress-get-site-info','Get WordPress Site Info','Return safe site identity and runtime version information.',WPCMCP_Read_Abilities::empty_input_schema(),WPCMCP_Read_Abilities::site_info_output_schema(),array('WPCMCP_Read_Abilities','get_site_info'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/wordpress-list-pages','List WordPress Pages','List pages the authenticated service user is allowed to edit, with pagination and optional filters.',WPCMCP_Read_Abilities::list_pages_input_schema(),WPCMCP_Read_Abilities::list_pages_output_schema(),array('WPCMCP_Read_Abilities','list_pages'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/wordpress-get-page','Get WordPress Page','Return raw editable data for one WordPress page after a per-page capability check.',WPCMCP_Read_Abilities::get_page_input_schema(),WPCMCP_Page_Support::page_output_schema(),array('WPCMCP_Read_Abilities','get_page'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/wordpress-get-site-health','Get WordPress Site Health','Return safe MCP readiness and WordPress runtime diagnostics without changing the site.',WPCMCP_Read_Abilities::empty_input_schema(),WPCMCP_Read_Abilities::site_health_output_schema(),array('WPCMCP_Read_Abilities','get_site_health'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/wordpress-create-page','Create WordPress Draft Page','Create a new WordPress page as draft only. Publishing is intentionally separated.',WPCMCP_Write_Abilities::create_page_input_schema(),WPCMCP_Page_Support::write_output_schema(),array('WPCMCP_Write_Abilities','create_page'),array('readonly'=>false,'destructive'=>false,'idempotent'=>false));
+		self::register('grenada-wp-control/wordpress-update-page','Update WordPress Page','Update editable page fields without changing publication status. Published pages require explicit live confirmation.',WPCMCP_Write_Abilities::update_page_input_schema(),WPCMCP_Page_Support::write_output_schema(),array('WPCMCP_Write_Abilities','update_page'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/wordpress-publish-page','Publish WordPress Page','Publish one existing page only with explicit confirmation, publish permission, and a fresh modified timestamp.',WPCMCP_Write_Abilities::publish_page_input_schema(),WPCMCP_Page_Support::write_output_schema(),array('WPCMCP_Write_Abilities','publish_page'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/media-list-missing-alt','List Images Missing Alt Text','List image attachments whose alt_text is missing or empty, with bounded pagination.',WPCMCP_Media_Abilities::list_missing_alt_input_schema(),WPCMCP_Media_Abilities::list_missing_alt_output_schema(),array('WPCMCP_Media_Abilities','list_missing_alt'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),'upload_files');
+		self::register('grenada-wp-control/media-update-alt','Update Media Alt Text','Update one image alt_text only with confirm=true, a fresh expected_modified_gmt, a checkpoint, post-write verification, and an audit entry.',WPCMCP_Media_Abilities::update_alt_input_schema(),WPCMCP_Media_Abilities::update_alt_output_schema(),array('WPCMCP_Media_Abilities','update_alt'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true),'upload_files');
+		self::register('grenada-wp-control/wordpress-trash-page','Move WordPress Page to Trash','Move one editable page to Trash only with confirm=true, a fresh expected_modified_gmt, Trash enabled, a checkpoint, verification, and an audit entry.',WPCMCP_Page_Lifecycle_Abilities::input_schema(),WPCMCP_Page_Lifecycle_Abilities::output_schema(),array('WPCMCP_Page_Lifecycle_Abilities','trash_page'),array('readonly'=>false,'destructive'=>true,'idempotent'=>false),'delete_pages');
+		self::register('grenada-wp-control/wordpress-restore-page','Restore WordPress Page from Trash','Restore one editable trashed page only with confirm=true, a fresh expected_modified_gmt, Trash enabled, a checkpoint, verification, and an audit entry.',WPCMCP_Page_Lifecycle_Abilities::input_schema(),WPCMCP_Page_Lifecycle_Abilities::output_schema(),array('WPCMCP_Page_Lifecycle_Abilities','restore_page'),array('readonly'=>false,'destructive'=>true,'idempotent'=>false),'delete_pages');
+		self::register('grenada-wp-control/elementor-get-page-structure','Get Elementor Page Structure','Return a normalized, redacted Elementor element tree for an editable page without changing content.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Support::page_structure_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_page_structure'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-get-widget-tree','Get Elementor Widget Tree','Return a flattened, redacted widget and atomic-element tree with parent, depth, path, responsive settings, and global references for an editable page or elementor_library template.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Support::widget_tree_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_widget_tree'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-get-site-settings','Get Elementor Site Settings','Return redacted settings from the active Elementor Kit, including responsive keys and global references.',WPCMCP_Read_Abilities::empty_input_schema(),WPCMCP_Elementor_Support::site_settings_output_schema(),array('WPCMCP_Elementor_Read_Abilities','get_site_settings'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-update-widget','Update Elementor Widget','Patch settings on one exact widget in an editable page or elementor_library template. Requires fresh version data, guarded live confirmation, checkpoint, verification, CSS regeneration, audit, and automatic rollback. Changes to an Elementor Pro form delivery destination also require confirm_recipient.',WPCMCP_Elementor_Write_Abilities::update_widget_input_schema(),WPCMCP_Elementor_Write_Abilities::update_widget_output_schema(),array('WPCMCP_Elementor_Write_Abilities','update_widget'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-regenerate-css','Regenerate Elementor Page CSS','Regenerate Elementor CSS for one editable Elementor page or elementor_library template.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Write_Abilities::maintenance_output_schema(),array('WPCMCP_Elementor_Write_Abilities','regenerate_css'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
+		self::register('grenada-wp-control/elementor-clear-cache','Clear Elementor Page Cache','Clear safe page-scoped Elementor generated CSS and element cache for one editable page or elementor_library template.',WPCMCP_Elementor_Support::page_input_schema(),WPCMCP_Elementor_Write_Abilities::maintenance_output_schema(),array('WPCMCP_Elementor_Write_Abilities','clear_cache'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true));
 
-		self::register( 'wp-control/health-check', 'Health Check', 'Inspect WordPress, MCP Adapter, Elementor and runtime readiness.', array(), array( __CLASS__, 'health_check' ), 'manage_options', true, true );
-		self::register( 'wp-control/list-content', 'List Content', 'List editable WordPress content with IDs, titles, statuses and modification timestamps.', self::schema_list_content(), array( __CLASS__, 'list_content' ), 'edit_posts', true, true );
-		self::register( 'wp-control/get-content', 'Get Content', 'Read a WordPress post or page including raw editable content.', self::schema_post_id(), array( __CLASS__, 'get_content' ), 'edit_posts', true, true );
-		self::register( 'wp-control/update-content', 'Update Content', 'Safely update selected post fields after creating an automatic rollback snapshot.', self::schema_update_content(), array( __CLASS__, 'update_content' ), 'edit_posts', false, false );
-		self::register( 'wp-control/get-elementor-tree', 'Get Elementor Tree', 'Read Elementor JSON document data and checksum for safe targeted edits.', self::schema_post_id(), array( __CLASS__, 'get_elementor_tree' ), 'edit_posts', true, true );
-		self::register( 'wp-control/update-elementor-settings', 'Update Elementor Element Settings', 'Update settings on one Elementor element by ID with automatic snapshot and checksum conflict protection.', self::schema_update_elementor(), array( __CLASS__, 'update_elementor_settings' ), 'edit_posts', false, false );
-		self::register( 'wp-control/list-snapshots', 'List Snapshots', 'List safety snapshots for a WordPress post or page.', self::schema_list_snapshots(), array( __CLASS__, 'list_snapshots' ), 'edit_posts', true, true );
-		self::register( 'wp-control/restore-snapshot', 'Restore Snapshot', 'Restore a previous safety snapshot while creating a pre-restore snapshot first.', self::schema_restore_snapshot(), array( __CLASS__, 'restore_snapshot' ), 'edit_posts', false, false );
-		self::register( 'wp-control/list-audit-log', 'List Audit Log', 'Read recent WP Control MCP audit events.', self::schema_audit(), array( __CLASS__, 'list_audit' ), 'manage_options', true, true );
+		self::register('grenada-wp-control/plugin-list','List WordPress Plugins','List installed plugins with safe lifecycle metadata only.',WPCMCP_Plugin_Theme_Support::empty_input_schema(),WPCMCP_Plugin_Theme_Support::plugin_list_output_schema(),array('WPCMCP_Plugin_Theme_Abilities','plugin_list'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/plugin-get-info','Get WordPress Plugin Info','Return safe metadata for one installed plugin.',WPCMCP_Plugin_Theme_Support::plugin_ref_input_schema(),WPCMCP_Plugin_Theme_Support::plugin_info_output_schema(),array('WPCMCP_Plugin_Theme_Abilities','plugin_get_info'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/plugin-create-managed','Create Grenada Managed Plugin','Create a fixed safe managed-plugin template only inside grenada-managed-*; no arbitrary PHP input is accepted.',WPCMCP_Plugin_Theme_Support::create_managed_input_schema(),WPCMCP_Plugin_Theme_Support::managed_result_output_schema(),array('WPCMCP_Plugin_Theme_Abilities','plugin_create_managed'),array('readonly'=>false,'destructive'=>false,'idempotent'=>false),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/plugin-run-tests','Test Grenada Managed Plugin','Read and syntax-validate one Grenada managed plugin before activation.',WPCMCP_Plugin_Theme_Support::plugin_ref_input_schema(),WPCMCP_Plugin_Theme_Support::managed_result_output_schema(),array('WPCMCP_Plugin_Theme_Abilities','plugin_run_tests'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/plugin-activate','Activate Grenada Managed Plugin','Activate one prevalidated Grenada managed plugin with confirmation and post-activation verification.',WPCMCP_Plugin_Theme_Support::lifecycle_input_schema(),WPCMCP_Plugin_Theme_Support::managed_result_output_schema(),array('WPCMCP_Plugin_Theme_Abilities','plugin_activate'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/plugin-deactivate','Deactivate Grenada Managed Plugin','Deactivate one Grenada managed plugin with confirmation and verification.',WPCMCP_Plugin_Theme_Support::lifecycle_input_schema(),WPCMCP_Plugin_Theme_Support::managed_result_output_schema(),array('WPCMCP_Plugin_Theme_Abilities','plugin_deactivate'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/theme-list','List WordPress Themes','List installed themes and identify the active theme without changing the site.',WPCMCP_Plugin_Theme_Support::empty_input_schema(),WPCMCP_Plugin_Theme_Support::theme_list_output_schema(),array('WPCMCP_Plugin_Theme_Abilities','theme_list'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+
+		self::register('grenada-wp-control/plugin-update-managed-file','Update Grenada Managed Plugin File','Replace only the main PHP file of an inactive Grenada managed plugin with expected-hash validation, syntax check, checkpoint, atomic write, verification, audit, and rollback.',WPCMCP_Managed_Code_Support::plugin_update_input_schema(),WPCMCP_Managed_Code_Support::result_schema(),array('WPCMCP_Managed_Code_Abilities','plugin_update_managed_file'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/theme-create-child-theme','Create Grenada Managed Child Theme','Create an inactive Grenada managed child theme from safe fixed files only; no arbitrary PHP is accepted.',WPCMCP_Managed_Code_Support::child_theme_input_schema(),WPCMCP_Managed_Code_Support::result_schema(),array('WPCMCP_Managed_Code_Abilities','theme_create_child_theme'),array('readonly'=>false,'destructive'=>false,'idempotent'=>false),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/theme-get-managed-file','Get Grenada Managed Theme File','Read only style.css or theme.json from a Grenada managed child theme and return its SHA-256.',WPCMCP_Managed_Code_Support::theme_file_input_schema(),WPCMCP_Managed_Code_Support::result_schema(),array('WPCMCP_Managed_Code_Abilities','theme_get_managed_file'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/theme-update-managed-file','Update Grenada Managed Theme File','Update only style.css or theme.json in a Grenada managed child theme with expected-hash validation, checkpoint, atomic write, verification, audit, and rollback.',WPCMCP_Managed_Code_Support::theme_update_input_schema(),WPCMCP_Managed_Code_Support::result_schema(),array('WPCMCP_Managed_Code_Abilities','theme_update_managed_file'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+		self::register('grenada-wp-control/theme-check-template-errors','Check Grenada Managed Theme Templates','Read and PHP-syntax-check files inside one Grenada managed child theme without changing the site.',WPCMCP_Managed_Code_Support::theme_ref_input_schema(),WPCMCP_Managed_Code_Support::result_schema(),array('WPCMCP_Managed_Code_Abilities','theme_check_template_errors'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+
+		self::register('grenada-wp-control/theme-get-active','Get Active WordPress Theme','Return safe metadata for the active WordPress theme.',WPCMCP_Plugin_Theme_Support::empty_input_schema(),WPCMCP_Plugin_Theme_Support::active_theme_output_schema(),array('WPCMCP_Plugin_Theme_Abilities','theme_get_active'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_EXTENSIONS);
+
+self::register('grenada-wp-control/performance-run-audit','Run WordPress Performance Audit','Return a read-only performance summary covering autoloaded options, cron, object cache, plugin count, and runtime limits.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::performance_audit_schema(),array('WPCMCP_Diagnostic_Abilities','performance_run_audit'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+self::register('grenada-wp-control/performance-check-autoloaded-options','Check Autoloaded Options','Return autoloaded option counts and sizes without exposing option values.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::autoload_schema(),array('WPCMCP_Diagnostic_Abilities','performance_check_autoloaded_options'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+self::register('grenada-wp-control/performance-check-cron','Check WordPress Cron','Return read-only cron queue counts and scheduling state without modifying events.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::cron_schema(),array('WPCMCP_Diagnostic_Abilities','performance_check_cron'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+self::register('grenada-wp-control/performance-check-object-cache','Check WordPress Object Cache','Return safe object-cache and cache-dropin capability signals without flushing cache.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::object_cache_schema(),array('WPCMCP_Diagnostic_Abilities','performance_check_object_cache'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+self::register('grenada-wp-control/debug-get-wp-debug-status','Get WordPress Debug Status','Return safe debug and PHP error-display flags without reading log contents or exposing filesystem paths.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::debug_status_schema(),array('WPCMCP_Diagnostic_Abilities','debug_get_wp_debug_status'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+self::register('grenada-wp-control/security-run-audit','Run WordPress Security Audit','Return a read-only security posture summary using safe booleans and counts only.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::security_audit_schema(),array('WPCMCP_Diagnostic_Abilities','security_run_audit'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+self::register('grenada-wp-control/security-check-debug-exposure','Check Debug Exposure','Detect production debug/error display exposure without changing configuration.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::debug_exposure_schema(),array('WPCMCP_Diagnostic_Abilities','security_check_debug_exposure'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+self::register('grenada-wp-control/security-check-file-permissions','Check WordPress File Permissions','Return normalized permission modes and world-writable flags for WordPress root, content, and wp-config without exposing absolute paths.',WPCMCP_Diagnostic_Support::empty_input_schema(),WPCMCP_Diagnostic_Support::file_permissions_schema(),array('WPCMCP_Diagnostic_Abilities','security_check_file_permissions'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_VIEW_DIAGNOSTICS);
+		self::register('grenada-wp-control/redirect-list','List Redirects','List redirects managed by the Redirection plugin via its internal REST API, with pagination, filters, and a state hash.',WPCMCP_Redirect_Support::list_input_schema(),WPCMCP_Redirect_Support::list_output_schema(),array('WPCMCP_Redirect_Abilities','list_redirects'),array('readonly'=>true,'destructive'=>false,'idempotent'=>true),'manage_options');
+		self::register('grenada-wp-control/redirect-create','Create Redirect','Create a redirect in the Redirection plugin with confirm=true, a fresh expected_state_hash, duplicate/loop prevention, checkpoint, verification, rollback, and audit logging.',WPCMCP_Redirect_Support::create_input_schema(),WPCMCP_Redirect_Support::create_output_schema(),array('WPCMCP_Redirect_Abilities','create_redirect'),array('readonly'=>false,'destructive'=>false,'idempotent'=>false),'manage_options');
+		self::register(WPCMCP_User_Enum_Abilities::NAME,'Restrict User Enumeration','Stop anonymous visitors listing users through /wp/v2/users and the core users sitemap. Logged-in users and the block editor are unaffected. Call with dry_run=true first to read modified_gmt.',WPCMCP_User_Enum_Abilities::input_schema(),WPCMCP_User_Enum_Abilities::output_schema(),array('WPCMCP_User_Enum_Abilities','restrict_user_enumeration'),array('readonly'=>false,'destructive'=>false,'idempotent'=>true),WPCMCP_Roles::CAP_MANAGE_SECURITY);
 	}
 
-	private static function register( $name, $label, $description, $input_schema, $callback, $capability, $readonly, $idempotent ) {
-		$args = array(
-			'label'               => __( $label, 'wp-control-mcp' ),
-			'description'         => __( $description, 'wp-control-mcp' ),
-			'category'            => self::CATEGORY,
-			'input_schema'        => self::object_schema( $input_schema ),
-			'output_schema'       => array( 'type' => 'object', 'additionalProperties' => true ),
-			'execute_callback'    => $callback,
-			'permission_callback' => function () use ( $capability ) {
-				return current_user_can( $capability );
-			},
-			'meta'                => array(
-				'mcp'         => array( 'public' => true ),
-				'annotations' => array(
-					'readonly'    => (bool) $readonly,
-					'destructive' => ! $readonly,
-					'idempotent'  => (bool) $idempotent,
-				),
-			),
-		);
-		wp_register_ability( $name, $args );
-	}
-
-	public static function health_check() {
-		return self::health_data();
-	}
-
-	public static function health_data() {
-		global $wpdb;
-		return array(
-			'plugin_version'       => WPCMCP_VERSION,
-			'wordpress_version'    => get_bloginfo( 'version' ),
-			'php_version'          => PHP_VERSION,
-			'database_version'     => $wpdb->db_version(),
-			'https'                => is_ssl(),
-			'rest_url'             => rest_url(),
-			'mcp_endpoint'         => rest_url( 'wp-control-mcp/mcp' ),
-			'mcp_default_endpoint' => rest_url( 'mcp/mcp-adapter-default-server' ),
-			'mcp_adapter_loaded'   => class_exists( '\\WP\\MCP\\Core\\McpAdapter' ),
-			'abilities_available'  => function_exists( 'wp_register_ability' ),
-			'elementor_active'     => WPCMCP_Elementor::is_active(),
-			'api_token'            => WPCMCP_Auth::token_info(),
-			'permalink_structure'  => get_option( 'permalink_structure' ),
-			'wp_debug'             => defined( 'WP_DEBUG' ) && WP_DEBUG,
-			'disable_wp_cron'      => defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON,
-			'memory_limit'         => ini_get( 'memory_limit' ),
-			'max_execution_time'   => ini_get( 'max_execution_time' ),
-		);
-	}
-
-	public static function list_content( $input ) {
-		$post_type = isset( $input['post_type'] ) ? sanitize_key( $input['post_type'] ) : 'page';
-		$limit     = isset( $input['limit'] ) ? max( 1, min( 100, absint( $input['limit'] ) ) ) : 20;
-		$search    = isset( $input['search'] ) ? sanitize_text_field( $input['search'] ) : '';
-		$type_obj  = get_post_type_object( $post_type );
-		if ( ! $type_obj || ! current_user_can( $type_obj->cap->edit_posts ) ) {
-			return new WP_Error( 'wpcmcp_forbidden_post_type', __( 'You cannot access this post type.', 'wp-control-mcp' ) );
-		}
-
-		$query = new WP_Query(
-			array(
-				'post_type'      => $post_type,
-				'post_status'    => array( 'publish', 'draft', 'pending', 'private', 'future' ),
-				'posts_per_page' => $limit,
-				's'              => $search,
-				'orderby'        => 'modified',
-				'order'          => 'DESC',
-				'no_found_rows'  => false,
-			)
-		);
-		$items = array();
-		foreach ( $query->posts as $post ) {
-			if ( ! current_user_can( 'edit_post', $post->ID ) ) {
-				continue;
-			}
-			$items[] = array(
-				'id'                => (int) $post->ID,
-				'post_type'         => $post->post_type,
-				'title'             => get_the_title( $post ),
-				'status'            => $post->post_status,
-				'slug'              => $post->post_name,
-				'modified_gmt'      => $post->post_modified_gmt,
-				'permalink'         => get_permalink( $post ),
-				'elementor_enabled' => metadata_exists( 'post', $post->ID, '_elementor_data' ),
-			);
-		}
-		return array( 'items' => $items, 'total' => (int) $query->found_posts );
-	}
-
-	public static function get_content( $input ) {
-		$post_id = absint( $input['post_id'] );
-		$post    = get_post( $post_id );
-		if ( ! $post ) {
-			return new WP_Error( 'wpcmcp_post_not_found', __( 'Content not found.', 'wp-control-mcp' ) );
-		}
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this content.', 'wp-control-mcp' ) );
-		}
-		return array(
-			'id'                => $post_id,
-			'post_type'         => $post->post_type,
-			'title'             => $post->post_title,
-			'content'           => $post->post_content,
-			'excerpt'           => $post->post_excerpt,
-			'status'            => $post->post_status,
-			'slug'              => $post->post_name,
-			'modified_gmt'      => $post->post_modified_gmt,
-			'permalink'         => get_permalink( $post_id ),
-			'elementor_enabled' => metadata_exists( 'post', $post_id, '_elementor_data' ),
-		);
-	}
-
-	public static function update_content( $input ) {
-		$post_id = absint( $input['post_id'] );
-		$post    = get_post( $post_id );
-		if ( ! $post ) {
-			return new WP_Error( 'wpcmcp_post_not_found', __( 'Content not found.', 'wp-control-mcp' ) );
-		}
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this content.', 'wp-control-mcp' ) );
-		}
-		if ( ! empty( $input['expected_modified_gmt'] ) && $post->post_modified_gmt !== $input['expected_modified_gmt'] ) {
-			return new WP_Error( 'wpcmcp_conflict', __( 'Content changed since it was read. Fetch it again before updating.', 'wp-control-mcp' ), array( 'status' => 409 ) );
-		}
-
-		$allowed = array(
-			'title'   => 'post_title',
-			'content' => 'post_content',
-			'excerpt' => 'post_excerpt',
-			'status'  => 'post_status',
-			'slug'    => 'post_name',
-		);
-		$update = array( 'ID' => $post_id );
-		foreach ( $allowed as $input_key => $post_key ) {
-			if ( array_key_exists( $input_key, $input ) ) {
-				$update[ $post_key ] = $input[ $input_key ];
-			}
-		}
-		if ( 1 === count( $update ) ) {
-			return new WP_Error( 'wpcmcp_no_changes', __( 'No editable fields were provided.', 'wp-control-mcp' ) );
-		}
-		if ( isset( $update['post_status'] ) && 'publish' === $update['post_status'] ) {
-			$type_obj = get_post_type_object( $post->post_type );
-			if ( ! $type_obj || ! current_user_can( $type_obj->cap->publish_posts ) ) {
-				return new WP_Error( 'wpcmcp_cannot_publish', __( 'You cannot publish this content type.', 'wp-control-mcp' ) );
-			}
-		}
-
-		$snapshot_id = WPCMCP_Snapshots::create_post_snapshot( $post_id, 'before update-content' );
-		if ( is_wp_error( $snapshot_id ) ) {
-			return $snapshot_id;
-		}
-
-		$result = wp_update_post( wp_slash( $update ), true );
-		if ( is_wp_error( $result ) ) {
-			WPCMCP_Audit::log( 'wp-control/update-content', 'update', 'failed', array( 'object_type' => 'post', 'object_id' => $post_id, 'snapshot_id' => $snapshot_id, 'summary' => $result->get_error_message(), 'payload' => $update ) );
-			return $result;
-		}
-		$updated = get_post( $post_id );
-		WPCMCP_Audit::log( 'wp-control/update-content', 'update', 'success', array( 'object_type' => 'post', 'object_id' => $post_id, 'snapshot_id' => $snapshot_id, 'summary' => 'Content updated', 'payload' => $update ) );
-
-		return array(
-			'updated'      => true,
-			'post_id'      => $post_id,
-			'snapshot_id'  => $snapshot_id,
-			'modified_gmt' => $updated ? $updated->post_modified_gmt : null,
-			'permalink'    => get_permalink( $post_id ),
-		);
-	}
-
-	public static function get_elementor_tree( $input ) {
-		$post_id = absint( $input['post_id'] );
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this content.', 'wp-control-mcp' ) );
-		}
-		$doc = WPCMCP_Elementor::get_document_data( $post_id );
-		if ( is_wp_error( $doc ) ) {
-			return $doc;
-		}
-		return array( 'post_id' => $post_id, 'checksum' => $doc['checksum'], 'elements' => $doc['data'] );
-	}
-
-	public static function update_elementor_settings( $input ) {
-		$post_id = absint( $input['post_id'] );
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot edit this content.', 'wp-control-mcp' ) );
-		}
-		$snapshot_id = WPCMCP_Snapshots::create_post_snapshot( $post_id, 'before update-elementor-settings' );
-		if ( is_wp_error( $snapshot_id ) ) {
-			return $snapshot_id;
-		}
-		$result = WPCMCP_Elementor::update_element_settings(
-			$post_id,
-			$input['element_id'],
-			$input['settings'],
-			isset( $input['mode'] ) ? $input['mode'] : 'merge',
-			isset( $input['expected_checksum'] ) ? $input['expected_checksum'] : ''
-		);
-		if ( is_wp_error( $result ) ) {
-			WPCMCP_Audit::log( 'wp-control/update-elementor-settings', 'update', 'failed', array( 'object_type' => 'post', 'object_id' => $post_id, 'snapshot_id' => $snapshot_id, 'summary' => $result->get_error_message(), 'payload' => $input ) );
-			return $result;
-		}
-		$result['snapshot_id'] = $snapshot_id;
-		WPCMCP_Audit::log( 'wp-control/update-elementor-settings', 'update', 'success', array( 'object_type' => 'post', 'object_id' => $post_id, 'snapshot_id' => $snapshot_id, 'summary' => 'Elementor element settings updated', 'payload' => array( 'element_id' => $input['element_id'], 'settings' => $input['settings'] ) ) );
-		return $result;
-	}
-
-	public static function list_snapshots( $input ) {
-		$post_id = absint( $input['post_id'] );
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return new WP_Error( 'wpcmcp_forbidden', __( 'You cannot access snapshots for this content.', 'wp-control-mcp' ) );
-		}
-		$limit = isset( $input['limit'] ) ? $input['limit'] : 20;
-		return array( 'items' => WPCMCP_Snapshots::list_for_post( $post_id, $limit ) );
-	}
-
-	public static function restore_snapshot( $input ) {
-		$result = WPCMCP_Snapshots::restore( absint( $input['snapshot_id'] ) );
-		if ( is_wp_error( $result ) ) {
-			WPCMCP_Audit::log( 'wp-control/restore-snapshot', 'restore', 'failed', array( 'summary' => $result->get_error_message(), 'payload' => $input ) );
-			return $result;
-		}
-		WPCMCP_Audit::log( 'wp-control/restore-snapshot', 'restore', 'success', array( 'object_type' => 'post', 'object_id' => $result['post_id'], 'snapshot_id' => absint( $input['snapshot_id'] ), 'summary' => 'Snapshot restored', 'payload' => $input ) );
-		return $result;
-	}
-
-	public static function list_audit( $input ) {
-		$limit  = isset( $input['limit'] ) ? $input['limit'] : 50;
-		$offset = isset( $input['offset'] ) ? $input['offset'] : 0;
-		return array( 'items' => WPCMCP_Audit::list_entries( $limit, $offset ) );
-	}
-
-	private static function object_schema( $properties ) {
-		$required = array();
-		foreach ( $properties as $name => $schema ) {
-			if ( ! empty( $schema['x-required'] ) ) {
-				$required[] = $name;
-				unset( $properties[ $name ]['x-required'] );
-			}
-		}
-		$schema = array( 'type' => 'object', 'properties' => $properties, 'additionalProperties' => false );
-		if ( $required ) {
-			$schema['required'] = $required;
-		}
-		return $schema;
-	}
-
-	private static function schema_post_id() {
-		return array( 'post_id' => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ) );
-	}
-	private static function schema_list_content() {
-		return array(
-			'post_type' => array( 'type' => 'string', 'default' => 'page' ),
-			'limit'     => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 20 ),
-			'search'    => array( 'type' => 'string', 'default' => '' ),
-		);
-	}
-	private static function schema_update_content() {
-		return array(
-			'post_id'               => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ),
-			'title'                 => array( 'type' => 'string' ),
-			'content'               => array( 'type' => 'string' ),
-			'excerpt'               => array( 'type' => 'string' ),
-			'status'                => array( 'type' => 'string', 'enum' => array( 'draft', 'pending', 'private', 'publish', 'future' ) ),
-			'slug'                  => array( 'type' => 'string' ),
-			'expected_modified_gmt' => array( 'type' => 'string' ),
-		);
-	}
-	private static function schema_update_elementor() {
-		return array(
-			'post_id'           => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ),
-			'element_id'        => array( 'type' => 'string', 'minLength' => 1, 'x-required' => true ),
-			'settings'          => array( 'type' => 'object', 'additionalProperties' => true, 'x-required' => true ),
-			'mode'              => array( 'type' => 'string', 'enum' => array( 'merge', 'replace' ), 'default' => 'merge' ),
-			'expected_checksum' => array( 'type' => 'string', 'minLength' => 64, 'maxLength' => 64 ),
-		);
-	}
-	private static function schema_list_snapshots() {
-		return array(
-			'post_id' => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ),
-			'limit'   => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 20 ),
-		);
-	}
-	private static function schema_restore_snapshot() {
-		return array( 'snapshot_id' => array( 'type' => 'integer', 'minimum' => 1, 'x-required' => true ) );
-	}
-	private static function schema_audit() {
-		return array(
-			'limit'  => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 50 ),
-			'offset' => array( 'type' => 'integer', 'minimum' => 0, 'default' => 0 ),
-		);
+	private static function register($name,$label,$description,$input_schema,$output_schema,$callback,$annotations,$capability='edit_pages'){
+		wp_register_ability($name,array('label'=>__($label,'wp-control-mcp'),'description'=>__($description,'wp-control-mcp'),'category'=>self::CATEGORY,'input_schema'=>$input_schema,'output_schema'=>$output_schema,'execute_callback'=>$callback,'permission_callback'=>static function() use ($capability){return current_user_can($capability);},'meta'=>array('public'=>true,'mcp'=>array('public'=>true),'annotations'=>$annotations)));
 	}
 }

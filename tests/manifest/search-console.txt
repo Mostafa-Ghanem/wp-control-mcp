@@ -1,0 +1,4 @@
+gsc-site-list
+gsc-search-analytics
+gsc-sitemap-list
+gsc-url-inspect

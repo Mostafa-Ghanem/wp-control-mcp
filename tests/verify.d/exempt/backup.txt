@@ -1,0 +1,1 @@
+wp-control-mcp/modules/backup/class-wpcmcp-backup.php Writes gzipped table dumps, manifest.json, deny rules and an HTTP test file. B01-backup-test.php checks that the other rules (no program execution, no SQL writes) still hold for this file.

@@ -1,45 +1,59 @@
-=== WP Control MCP ===
-Contributors: mostafa-ghanem
-Tags: mcp, ai, abilities, elementor, automation, audit
+=== Grenada WP Control ===
+Contributors: grenada
+Tags: mcp, abilities, wordpress, diagnostics
 Requires at least: 6.9
 Requires PHP: 7.4
-Stable tag: 0.1.0
+Requires Plugins: mcp-adapter
+Stable tag: 1.1.0
 License: GPLv2 or later
 
-Secure MCP-ready WordPress control abilities with audit logging, snapshots, rollback and targeted Elementor editing.
+Authenticated WordPress diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
 
 == Description ==
 
-WP Control MCP registers production-oriented WordPress Abilities and exposes them through the official WordPress MCP Adapter.
+Grenada WP Control provides two MCP endpoints. The original endpoint keeps its compatibility tool list stable. The meta endpoint searches the permission-filtered ability catalog, returns schemas, and executes calls. WordPress authentication and the capability checks on each ability protect both endpoints.
 
-Phase 1 abilities:
-* health-check
-* list-content
-* get-content
-* update-content
-* get-elementor-tree
-* update-elementor-settings
-* list-snapshots
-* restore-snapshot
-* list-audit-log
+Features include content, menus, redirects, SEO, revisions, Elementor authoring and kit updates, WPML tools, compact site-context briefings, safe image uploads, LiteSpeed Cache and WP Rocket cache purges, write guardrails, wp-admin setup/audit/capability pages, supported form entry reads and Contact Form 7 edits, audit and checkpoint restore, performance and security diagnostics, verified database and file backups, and read-only Google Search Console, GA4 and Semrush reports. Optional external ability profiles can expose allowlisted provider tools.
 
-Write operations automatically create safety snapshots and log an audit event.
+Writes use strict confirmation and current state checks where supported. Guarded writes create checkpoints, verify their result, and record audit metadata. Backup restore replaces the database and selected files with an older snapshot and may lose later site activity. Test restores on staging.
 
 == Requirements ==
 
-* WordPress 6.9+
-* PHP 7.4+
-* Official WordPress MCP Adapter plugin
-* HTTPS strongly recommended
+* WordPress 6.9 or newer
+* PHP 7.4 or newer
+* The official WordPress MCP Adapter plugin
 
-== Installation ==
-
-1. Install and activate the official MCP Adapter plugin.
-2. Upload and activate WP Control MCP.
-3. Open Tools > WP Control MCP.
-4. Generate a token for a dedicated service user.
-5. Configure your MCP client to use the displayed custom endpoint `/wp-json/wp-control-mcp/mcp` and Bearer token.
+Some abilities require optional providers such as Elementor, Redirection, WPML, WooCommerce, Contact Form 7, Gravity Forms, Fluent Forms, or WPForms. Availability depends on the provider API and the authenticated user's capabilities.
 
 == Security ==
 
-The plugin never provides arbitrary PHP eval, arbitrary shell execution, or unrestricted filesystem tools. Its Bearer token is accepted only on /wp-json/mcp/* and /wp-json/wp-control/* routes.
+Use a dedicated WordPress account over HTTPS. Clients sign in with an Application Password or with OAuth 2.1 in the browser. OAuth connections have the scopes read, write and danger, and are managed under Settings > OAuth Clients. The service role does not receive `manage_options`, `wpcmcp_execute_code`, or `wpcmcp_manage_backups`. Higher-risk operations require capabilities granted separately by an administrator.
+
+The code execution tools for PHP, SQL and WP-CLI require four locks: a boolean `WPCMCP_ALLOW_CODE_EXECUTION` constant in `wp-config.php`; one named administrator with a directly granted execution capability and `manage_options`; a password-confirmed admin window; and per-call confirmation with the exact dry-run SHA-256. Write runners also require a verified database backup no older than 15 minutes. PHP execution is arbitrary code running with WordPress process privileges; it is not sandboxed. The gate's risky-call report is advisory.
+
+These locks do not cover managed plugins. `plugin-update-managed-file` writes PHP into a managed plugin and `plugin-activate` runs it. Both need `wpcmcp_manage_extensions`, which the service role has. Deny that capability to the account when this is not wanted.
+
+Database restore cannot undo implicit-commit SQL, writes to MyISAM tables, external messages and payments, server-level changes, or edits after the backup. Rotate secrets that were sent outside the site.
+
+== Uninstall ==
+
+Uninstall removes this plugin's non-backup options (including guardrails and media upload tickets), transients (including the purge-all lock), service role, planned tasks, audit entries, private checkpoint records, `_wpcmcp_source_sha256` attachment meta, password-try user meta, and all wpcmcp_ capabilities granted to users and roles. The service account, managed plugins and child themes stay. It keeps backup files and backup metadata by default. Define `WPCMCP_DELETE_BACKUPS_ON_UNINSTALL` as boolean `true` in `wp-config.php` to remove plugin-managed backup files during uninstall.
+
+== Changelog ==
+
+= 1.1.0 =
+* Add safe Elementor authoring (`elementor-widget-schema`, `elementor-page-create`, `elementor-edit` for drafts and live pages, `elementor-preview-check`, and administrator-only `elementor-update-kit`) with exact tree preservation and rollback.
+* Add fail-closed write guardrails (`guardrail-list`, `WPCMCP_GUARDRAILS`, Settings > MCP Guardrails), compact `site-context-get` briefing, safe `media-upload`, and LiteSpeed Cache / WP Rocket `cache-purge` and `cache-purge-all`.
+* Add wp-admin pages for Setup, Audit Log, Guardrails, and Capabilities, and extend uninstall cleanup to remove tickets, guardrails, purge locks, scheduled cleanup hooks, and plugin post/user meta.
+
+= 1.0.0 =
+* Release the complete ability catalog and document endpoints, safeguards, integrations, and uninstall behavior.
+* Publish versioned plugin metadata and retain backups by default when uninstalling.
+
+== Upgrade Notice ==
+
+= 1.1.0 =
+Review Settings > MCP Guardrails, Settings > MCP Capabilities, and docs/SECURITY.md before enabling live Elementor edits or global kit updates.
+
+= 1.0.0 =
+Review the release security notes before enabling code execution or restoring a backup.
