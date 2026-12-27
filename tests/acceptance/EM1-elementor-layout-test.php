@@ -470,6 +470,20 @@ namespace {
 		check( "$theme_case: never copies arbitrary meta", '' === get_post_meta( $c_astra['page_id'], 'arbitrary-custom-meta', true ) );
 	}
 
+	// Astra legacy site-content-layout key fallback (Astra < 4.0).
+	em1_reset();
+	$GLOBALS['em1_theme'] = array( 'name' => 'Astra', 'stylesheet' => 'astra', 'template' => 'astra', 'parent' => null, 'page_templates' => array() );
+	for ( $i = 1; $i <= 3; $i++ ) {
+		em1_seed_builder_page( 72 + $i, 'default', array(
+			'meta' => array(
+				'site-sidebar-layout' => 'no-sidebar',
+				'site-content-layout' => 'page-builder',
+			),
+		) );
+	}
+	$d_astra_legacy = WPCMCP_Elementor_Layout::detect();
+	check( 'Astra legacy site-content-layout detected when ast-site-content-layout absent', 'page-builder' === $d_astra_legacy['content_layout'] && array( 'site-sidebar-layout' => 'no-sidebar', 'site-content-layout' => 'page-builder' ) === $d_astra_legacy['astra_meta'], $d_astra_legacy );
+
 	// Astra with incompatible template (elementor_canvas): Astra layout hints must NOT be applied.
 	em1_reset();
 	$GLOBALS['em1_theme'] = array( 'name' => 'Astra', 'stylesheet' => 'astra', 'template' => 'astra', 'parent' => null, 'page_templates' => array() );

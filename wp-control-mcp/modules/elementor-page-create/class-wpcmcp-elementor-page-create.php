@@ -10,8 +10,9 @@ final class WPCMCP_Elementor_Page_Create {
 	const ABILITY_NAME = 'elementor-page-create';
 	const FULL_NAME    = 'grenada-wp-control/elementor-page-create';
 	const CAPABILITY   = 'edit_pages';
-	const TEMPLATES    = array( 'default', 'elementor_theme', 'elementor_header_footer', 'elementor_canvas' );
-	const STARTERS     = array( 'none', 'container' );
+	const TEMPLATES       = array( 'default', 'elementor_theme', 'elementor_header_footer', 'elementor_canvas' );
+	const INPUT_TEMPLATES = array( 'auto', 'default', 'elementor_theme', 'elementor_header_footer', 'elementor_canvas' );
+	const STARTERS        = array( 'none', 'container' );
 
 	public static function boot() {
 		add_filter( 'wpcmcp_guardrail_targets', array( __CLASS__, 'register_guardrail_targets' ) );
@@ -34,7 +35,7 @@ final class WPCMCP_Elementor_Page_Create {
 			array(
 				'name'          => self::ABILITY_NAME,
 				'label'         => 'Create Elementor Page Draft',
-				'description'   => 'Create a draft page ready to open in Elementor with the chosen page template, optional hide_title, optional empty starter container, and optional WPML language. Always creates a draft; never publishes. Start with dry_run: true to get expected_state_hash. After a write, state_hash is that of the new Elementor document, so elementor-edit can use it as expected_state_hash without another dry run.',
+				'description'   => 'Create a draft page ready to open in Elementor. Defaults to template: auto (matches the site convention or active kit, falling back to default; pass template: default to force WordPress default). Supports optional hide_title, optional empty starter container (default none), and optional WPML language. Always creates a draft; never publishes. Start with dry_run: true to get expected_state_hash. After a write, state_hash is that of the new Elementor document, so elementor-edit can use it as expected_state_hash without another dry run.',
 				'mode'          => 'write',
 				'capability'    => self::CAPABILITY,
 				'callback'      => array( __CLASS__, 'create' ),
@@ -57,8 +58,8 @@ final class WPCMCP_Elementor_Page_Create {
 						),
 						'template'   => array(
 							'type'        => 'string',
-							'enum'        => self::TEMPLATES,
-							'description' => 'Page template: default, elementor_theme, elementor_header_footer, or elementor_canvas. Defaults to default.',
+							'enum'        => self::INPUT_TEMPLATES,
+							'description' => 'Page template: auto (default; matches site convention or active kit, falling back to default), default, elementor_theme, elementor_header_footer, or elementor_canvas.',
 						),
 						'hide_title' => array(
 							'type'        => 'boolean',
@@ -105,18 +106,24 @@ final class WPCMCP_Elementor_Page_Create {
 			return $validated;
 		}
 
-		$raw_title        = $validated['title'];
-		$titles           = $validated['titles'];
-		$slug             = $validated['slug'];
-		$parent_id        = $validated['parent_id'];
-		$template         = $validated['template'];
-		$hide_title       = $validated['hide_title'];
-		$starter          = $validated['starter'];
-		$language         = $validated['language'];
-		$wpml_type        = $validated['wpml_type'];
-		$created_id       = 0;
-		$starter_elements = array();
-		$doc_state        = null;
+		$raw_title          = $validated['title'];
+		$titles             = $validated['titles'];
+		$slug               = $validated['slug'];
+		$parent_id          = $validated['parent_id'];
+		$requested_template = $validated['template'];
+		$hide_title         = $validated['hide_title'];
+		$starter            = $validated['starter'];
+		$language           = $validated['language'];
+		$wpml_type          = $validated['wpml_type'];
+		$created_id         = 0;
+		$starter_elements   = array();
+		$doc_state          = null;
+		$resolved_meta      = array(
+			'template'        => 'auto' === $requested_template ? 'default' : $requested_template,
+			'template_source' => 'auto' === $requested_template ? 'default' : 'explicit',
+			'layout_mode'     => 'unknown',
+			'layout_hints'    => array(),
+		);
 
 		$result = WPCMCP_Guard::run_write(
 			array(
@@ -126,14 +133,14 @@ final class WPCMCP_Elementor_Page_Create {
 				'resource_type' => 'content-create',
 				'resource_id'   => 'page:' . hash( 'sha256', $titles[0] ),
 				'input'         => $input,
-				'read'          => static function () use ( $titles ) {
-					return self::matching_ids( $titles );
+				'read'          => static function () use ( $titles, $requested_template, $language, &$resolved_meta ) {
+					return self::read_guard_state( $titles, $requested_template, $language, $resolved_meta );
 				},
-				'apply'         => static function () use ( $raw_title, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, &$created_id, &$starter_elements ) {
-					return self::apply_create( $raw_title, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, $created_id, $starter_elements );
+				'apply'         => static function ( $before ) use ( $raw_title, $titles, $slug, $parent_id, $hide_title, $starter, $language, $wpml_type, &$created_id, &$starter_elements ) {
+					return self::apply_create( $raw_title, $titles, $slug, $parent_id, $before['template'], $before['layout_hints'], $hide_title, $starter, $language, $wpml_type, $created_id, $starter_elements );
 				},
-				'verify'        => static function ( $after, $before ) use ( $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, &$created_id, &$starter_elements, &$doc_state ) {
-					return self::verify_create( $after, $before, $created_id, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $starter_elements, $doc_state );
+				'verify'        => static function ( $after, $before ) use ( $titles, $slug, $parent_id, $hide_title, $starter, $language, &$created_id, &$starter_elements, &$doc_state ) {
+					return self::verify_create( $after, $before, $created_id, $titles, $slug, $parent_id, $before['template'], $before['layout_hints'], $hide_title, $starter, $language, $starter_elements, $doc_state );
 				},
 				'restore'       => static function () use ( &$created_id ) {
 					// Delete only the draft created by this call.
@@ -158,7 +165,10 @@ final class WPCMCP_Elementor_Page_Create {
 		$result['status']               = $applied ? 'draft' : '';
 		$result['edit_url']             = $applied ? admin_url( 'post.php?post=' . (int) $created_id . '&action=edit' ) : '';
 		$result['elementor_editor_url'] = $applied ? self::editor_url( $created_id ) : '';
-		$result['template']             = $template;
+		$result['template']             = $resolved_meta['template'];
+		$result['template_source']      = $resolved_meta['template_source'];
+		$result['layout_mode']          = $resolved_meta['layout_mode'];
+		$result['layout_hints']         = $resolved_meta['layout_hints'];
 		$result['hide_title']           = $hide_title;
 		$result['starter']              = $starter;
 		$result['language']             = $language;
@@ -212,10 +222,10 @@ final class WPCMCP_Elementor_Page_Create {
 			}
 		}
 
-		$template = 'default';
+		$template = 'auto';
 		if ( array_key_exists( 'template', $input ) ) {
-			if ( ! is_string( $input['template'] ) || ! in_array( $input['template'], self::TEMPLATES, true ) ) {
-				return self::error( 'wpcmcp_invalid_template', __( 'Unknown page template. Use default, elementor_theme, elementor_header_footer, or elementor_canvas.', 'wp-control-mcp' ), 400 );
+			if ( ! is_string( $input['template'] ) || ! in_array( $input['template'], self::INPUT_TEMPLATES, true ) ) {
+				return self::error( 'wpcmcp_invalid_template', __( 'Unknown page template. Use auto, default, elementor_theme, elementor_header_footer, or elementor_canvas.', 'wp-control-mcp' ), 400 );
 			}
 			$template = $input['template'];
 		}
@@ -272,7 +282,28 @@ final class WPCMCP_Elementor_Page_Create {
 		);
 	}
 
-	private static function apply_create( $raw_title, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, &$created_id, &$starter_elements ) {
+	private static function read_guard_state( $titles, $requested_template, $language, &$resolved_meta ) {
+		if ( 'auto' === $requested_template && class_exists( 'WPCMCP_Elementor_Layout' ) ) {
+			$detected                         = WPCMCP_Elementor_Layout::detect( $language );
+			$resolved_meta['template']        = $detected['template'];
+			$resolved_meta['template_source'] = $detected['template_source'];
+			$resolved_meta['layout_mode']     = $detected['mode'];
+			$resolved_meta['layout_hints']    = $detected['astra_meta'];
+		} else {
+			$resolved_meta['template']        = 'auto' === $requested_template ? 'default' : $requested_template;
+			$resolved_meta['template_source'] = 'auto' === $requested_template ? 'default' : 'explicit';
+			$resolved_meta['layout_mode']     = class_exists( 'WPCMCP_Elementor_Layout' ) ? ( WPCMCP_Elementor_Layout::containers_active() ? 'container' : 'section' ) : ( self::container_registered() ? 'container' : 'section' );
+			$resolved_meta['layout_hints']    = array();
+		}
+
+		return array(
+			'matching_ids' => self::matching_ids( $titles ),
+			'template'     => $resolved_meta['template'],
+			'layout_hints' => $resolved_meta['layout_hints'],
+		);
+	}
+
+	private static function apply_create( $raw_title, $titles, $slug, $parent_id, $template, $layout_hints, $hide_title, $starter, $language, $wpml_type, &$created_id, &$starter_elements ) {
 		$post_data = array(
 			'post_type'   => 'page',
 			'post_status' => 'draft',
@@ -338,6 +369,12 @@ final class WPCMCP_Elementor_Page_Create {
 			return self::error( 'wpcmcp_elementor_save_failed', __( 'Elementor did not confirm the draft page save.', 'wp-control-mcp' ), 500 );
 		}
 
+		if ( is_array( $layout_hints ) ) {
+			foreach ( $layout_hints as $meta_key => $meta_value ) {
+				update_post_meta( $created_id, $meta_key, wp_slash( (string) $meta_value ) );
+			}
+		}
+
 		if ( 'container' === $starter ) {
 			$starter_elements = array(
 				array(
@@ -357,12 +394,14 @@ final class WPCMCP_Elementor_Page_Create {
 		return true;
 	}
 
-	private static function verify_create( $after, $before, $created_id, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $starter_elements, &$doc_state ) {
+	private static function verify_create( $after, $before, $created_id, $titles, $slug, $parent_id, $template, $layout_hints, $hide_title, $starter, $language, $starter_elements, &$doc_state ) {
 		$post = $created_id ? get_post( $created_id ) : null;
 		if ( ! $post || 'page' !== (string) $post->post_type || 'draft' !== (string) $post->post_status ) {
 			return false;
 		}
-		if ( ! in_array( $created_id, $after, true ) || in_array( $created_id, $before, true ) ) {
+		$after_ids  = isset( $after['matching_ids'] ) && is_array( $after['matching_ids'] ) ? $after['matching_ids'] : array();
+		$before_ids = isset( $before['matching_ids'] ) && is_array( $before['matching_ids'] ) ? $before['matching_ids'] : array();
+		if ( ! in_array( $created_id, $after_ids, true ) || in_array( $created_id, $before_ids, true ) ) {
 			return false;
 		}
 		if ( ! in_array( (string) $post->post_title, $titles, true ) ) {
@@ -387,6 +426,13 @@ final class WPCMCP_Elementor_Page_Create {
 		}
 		if ( $template !== (string) get_post_meta( $created_id, '_wp_page_template', true ) ) {
 			return false;
+		}
+		if ( is_array( $layout_hints ) ) {
+			foreach ( $layout_hints as $meta_key => $meta_value ) {
+				if ( (string) $meta_value !== (string) get_post_meta( $created_id, $meta_key, true ) ) {
+					return false;
+				}
+			}
 		}
 		if ( $hide_title ) {
 			$page_settings = get_post_meta( $created_id, '_elementor_page_settings', true );
@@ -540,7 +586,37 @@ final class WPCMCP_Elementor_Page_Create {
 		);
 	}
 
+	private static function layout_hints_schema() {
+		$content_keys = class_exists( 'WPCMCP_Elementor_Layout' ) ? WPCMCP_Elementor_Layout::ASTRA_CONTENT_LAYOUT_KEYS : array();
+		$sidebar_vals = class_exists( 'WPCMCP_Elementor_Layout' ) ? WPCMCP_Elementor_Layout::ASTRA_SIDEBAR_VALUES : array( 'no-sidebar', 'left-sidebar', 'right-sidebar' );
+		$properties   = array(
+			'site-sidebar-layout' => array( 'type' => 'string', 'enum' => $sidebar_vals ),
+		);
+		foreach ( $content_keys as $key => $values ) {
+			$properties[ $key ] = array( 'type' => 'string', 'enum' => $values );
+		}
+		return array(
+			'type'                 => 'object',
+			'properties'           => $properties,
+			'additionalProperties' => false,
+		);
+	}
+
+	private static function guard_state_schema() {
+		return array(
+			'type'                 => 'object',
+			'properties'           => array(
+				'matching_ids' => array( 'type' => 'array', 'items' => array( 'type' => 'integer' ) ),
+				'template'     => array( 'type' => 'string', 'minLength' => 1 ),
+				'layout_hints' => self::layout_hints_schema(),
+			),
+			'required'             => array( 'matching_ids', 'template', 'layout_hints' ),
+			'additionalProperties' => false,
+		);
+	}
+
 	private static function output_schema() {
+		$modes = class_exists( 'WPCMCP_Elementor_Layout' ) ? WPCMCP_Elementor_Layout::MODES : array( 'container', 'section', 'mixed', 'unknown' );
 		return array(
 			'type'                 => 'object',
 			'properties'           => array(
@@ -549,13 +625,16 @@ final class WPCMCP_Elementor_Page_Create {
 				'state_hash'           => array( 'type' => 'string' ),
 				'checkpoint_id'        => array( 'type' => 'integer' ),
 				'audit_request_id'     => array( 'type' => 'string' ),
-				'before'               => array( 'type' => 'array', 'items' => array( 'type' => 'integer' ) ),
-				'after'                => array( 'type' => 'array', 'items' => array( 'type' => 'integer' ) ),
+				'before'               => self::guard_state_schema(),
+				'after'                => self::guard_state_schema(),
 				'page_id'              => array( 'type' => 'integer', 'minimum' => 0 ),
 				'status'               => array( 'type' => 'string' ),
 				'edit_url'             => array( 'type' => 'string' ),
 				'elementor_editor_url' => array( 'type' => 'string' ),
-				'template'             => array( 'type' => 'string', 'enum' => self::TEMPLATES ),
+				'template'             => array( 'type' => 'string', 'minLength' => 1 ),
+				'template_source'      => array( 'type' => 'string', 'enum' => array( 'explicit', 'site_pages', 'kit', 'default' ) ),
+				'layout_mode'          => array( 'type' => 'string', 'enum' => $modes ),
+				'layout_hints'         => self::layout_hints_schema(),
 				'hide_title'           => array( 'type' => 'boolean' ),
 				'starter'              => array( 'type' => 'string', 'enum' => self::STARTERS ),
 				'language'             => array( 'type' => 'string' ),
@@ -573,6 +652,9 @@ final class WPCMCP_Elementor_Page_Create {
 				'edit_url',
 				'elementor_editor_url',
 				'template',
+				'template_source',
+				'layout_mode',
+				'layout_hints',
 				'hide_title',
 				'starter',
 				'language',
