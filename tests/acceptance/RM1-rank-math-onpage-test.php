@@ -97,7 +97,7 @@ $before = $GLOBALS['wps']['meta'];
 foreach ( array(
 	array( 'robots' => array( 'index', 'noindex' ) ), array( 'robots' => array( 'bogus' ) ), array( 'advanced_robots' => array( 'max-snippet' => -5 ) ), array( 'advanced_robots' => array( 'x' => 1 ) ),
 	array( 'focus_keyword' => array( 'a,b' ) ), array( 'primary_term' => array( 'taxonomy' => 'category', 'term_id' => 99 ) ), array( 'primary_term' => array( 'taxonomy' => 'post_tag', 'term_id' => 5 ) ),
-	array( 'open_graph' => array( 'image_id' => 21 ) ), array( 'open_graph' => array( 'image_id' => 999 ) ), array( 'schema' => array( 'type' => 'Product' ) ), array( 'schema' => array( 'type' => 'Article', 'jsonld' => '{}' ) ),
+	array( 'open_graph' => array( 'image_id' => 21 ) ), array( 'open_graph' => array( 'image_id' => 999 ) ), array( 'schema' => array( 'type' => 'Recipe' ) ), array( 'schema' => array( 'type' => 'Article', 'jsonld' => '{}' ) ),
 ) as $bad ) {
 	$r = upd( 1, $bad );
 	check( 'invalid input is refused: ' . json_encode( $bad ), is_wp_error( $r ), $r );
@@ -181,4 +181,110 @@ check( 'it makes a page_seo checkpoint', is_array( WPCMCP_State_Checkpoint::load
 check( 'the page hash includes the new override', WPCMCP_SEO_Abilities::get_meta( array( 'page_id' => 3 ) )['seo_hash'] === $r['seo_hash'] );
 $x = restore_cp( (int) $r['checkpoint_id'] );
 check( 'a page_seo checkpoint restores', ! is_wp_error( $x ) && null === m( 'rank_math_title', 3 ) && null === m( 'rank_math_robots', 3 ), $x );
+
+/* FAQPage and Product builders. */
+$faq     = array( 'type' => 'FAQPage', 'questions' => array( array( 'question' => 'Is it <b>open</b>?', 'answer' => "Yes,\nevery day." ), array( 'question' => 'Cost?', 'answer' => 'Free.' ) ) );
+$product = array( 'type' => 'Product', 'name' => 'Lamp', 'description' => 'A lamp.', 'sku' => 'L-1', 'brand' => 'Acme', 'price' => '19.90', 'currency' => 'USD', 'availability' => 'InStock', 'image_id' => 20 );
+
+fixture();
+$r    = upd( 1, array( 'schema' => $faq ) );
+$node = m( 'rank_math_schema_FAQPage' );
+check( 'faq: written through seo-content-update', ! is_wp_error( $r ) && true === $r['applied'], $r );
+check( 'faq: native mainEntity shape', is_array( $node ) && 'FAQPage' === $node['@type'] && '1' === $node['metadata']['wpcmcp'] && array( '@type' => 'Question', 'name' => 'Is it open?', 'acceptedAnswer' => array( '@type' => 'Answer', 'text' => 'Yes, every day.' ) ) === $node['mainEntity'][0] && 2 === count( $node['mainEntity'] ), $node );
+check( 'faq: read back as input', array( 'type' => 'FAQPage', 'questions' => array( array( 'question' => 'Is it open?', 'answer' => 'Yes, every day.' ), array( 'question' => 'Cost?', 'answer' => 'Free.' ) ) ) === ( $r['overrides']['schema'] ?? null ), $r );
+$faq_checkpoint = (int) $r['checkpoint_id'];
+
+$r    = upd( 1, array( 'schema' => $product ) );
+$node = m( 'rank_math_schema_Product' );
+check( 'product: replaces the owned FAQ entry', ! is_wp_error( $r ) && null === m( 'rank_math_schema_FAQPage' ), $r );
+check( 'product: brand and offer', is_array( $node ) && 'Lamp' === $node['name'] && 'A lamp.' === $node['description'] && 'L-1' === $node['sku'] && array( '@type' => 'Brand', 'name' => 'Acme' ) === $node['brand'] && array( '@type' => 'Offer', 'price' => '19.90', 'priceCurrency' => 'USD', 'availability' => 'https://schema.org/InStock' ) === $node['offers'], $node );
+// Rank Math's front end drops an image that is a plain string, so it must be an ImageObject.
+check( 'product: image is an ImageObject with the attachment URL', array( '@type' => 'ImageObject', 'url' => wp_get_attachment_url( 20 ) ) === ( $node['image'] ?? null ), $node );
+check( 'product: read back as input', $product == ( $r['overrides']['schema'] ?? null ), $r );
+$x = restore_cp( (int) $r['checkpoint_id'] );
+check( 'restore brings back the prior owned FAQ row', ! is_wp_error( $x ) && null === m( 'rank_math_schema_Product' ) && 'FAQPage' === ( m( 'rank_math_schema_FAQPage' )['@type'] ?? '' ), $x );
+check( 'a stale FAQ hash is refused', 'wpcmcp_edit_conflict' === code( upd( 1, array( 'schema' => array( 'type' => 'none' ) ), $legacy ) ) );
+$x = restore_cp( $faq_checkpoint );
+check( 'the first checkpoint removes the entry', ! is_wp_error( $x ) && null === m( 'rank_math_schema_FAQPage' ), $x );
+upd( 1, array( 'schema' => $product ) );
+$r = upd( 1, array( 'schema' => array( 'type' => 'none' ) ) );
+check( 'none removes the owned product', ! is_wp_error( $r ) && null === m( 'rank_math_schema_Product' ), $r );
+
+$max = array( 'type' => 'FAQPage', 'questions' => array_fill( 0, 20, array( 'question' => str_repeat( 'q', 250 ), 'answer' => str_repeat( 'a', 1500 ) ) ) );
+check( 'faq: the limits themselves are accepted', ! is_wp_error( upd( 1, array( 'schema' => $max ) ) ) );
+foreach ( array( '0', '5', '1234.5' ) as $price ) {
+	check( "product: price $price is accepted", ! is_wp_error( upd( 1, array( 'schema' => array( 'price' => $price ) + $product ) ) ) );
+}
+foreach ( array( 'OutOfStock', 'PreOrder', 'BackOrder', 'Discontinued' ) as $value ) {
+	check( "product: availability $value", ! is_wp_error( upd( 1, array( 'schema' => array( 'availability' => $value ) + $product ) ) ) );
+}
+
+$pair   = array( 'question' => 'q', 'answer' => 'a' );
+$bad    = array(
+	array( 'type' => 'FAQPage' ), array( 'type' => 'FAQPage', 'questions' => array() ), array( 'type' => 'FAQPage', 'questions' => array_fill( 0, 21, $pair ) ),
+	array( 'type' => 'FAQPage', 'questions' => array( array( 'question' => 'q' ) ) ), array( 'type' => 'FAQPage', 'questions' => array( $pair + array( 'url' => 'x' ) ) ),
+	array( 'type' => 'FAQPage', 'questions' => array( array( 'question' => ' ', 'answer' => 'a' ) ) ), array( 'type' => 'FAQPage', 'questions' => array( array( 'question' => 'q', 'answer' => '<i></i>' ) ) ),
+	array( 'type' => 'FAQPage', 'questions' => array( array( 'question' => str_repeat( 'q', 251 ), 'answer' => 'a' ) ) ), array( 'type' => 'FAQPage', 'questions' => array( array( 'question' => 'q', 'answer' => str_repeat( 'a', 1501 ) ) ) ),
+	array( 'type' => 'FAQPage', 'questions' => array( $pair ), 'name' => 'n' ), array( 'type' => 'Article', 'questions' => array( $pair ) ),
+	array( 'price' => '-1' ) + $product, array( 'price' => '1.999' ) + $product, array( 'price' => '1,5' ) + $product, array( 'price' => '' ) + $product, array( 'price' => str_repeat( '9', 13 ) ) + $product, array( 'price' => 5 ) + $product,
+	array( 'currency' => 'usd' ) + $product, array( 'currency' => 'ZZZ' ) + $product, array( 'availability' => 'Soon' ) + $product,
+	array( 'image_id' => 0 ) + $product, array( 'image_id' => 21 ) + $product, array( 'image_id' => 999 ) + $product,
+	array( 'name' => str_repeat( 'n', 201 ) ) + $product, array( 'sku' => str_repeat( 's', 101 ) ) + $product, array( 'brand' => str_repeat( 'b', 201 ) ) + $product, array( 'sku' => '' ) + $product,
+	$product + array( 'headline' => 'h' ),
+);
+foreach ( array_keys( $product ) as $required ) {
+	if ( 'type' !== $required ) { $bad[] = array_diff_key( $product, array( $required => 1 ) ); }
+}
+fixture();
+foreach ( $bad as $i => $schema ) {
+	$r = upd( 1, array( 'schema' => $schema ) );
+	check( "schema input $i is refused", is_wp_error( $r ), $schema );
+}
+check( 'refused schema input writes nothing', empty( $GLOBALS['wps']['meta'][1] ) );
+$GLOBALS['wps']['denied'] = array( 'read_post:20' );
+check( 'an unreadable product image is refused', 'wpcmcp_seo_invalid_image' === code( upd( 1, array( 'schema' => $product ) ) ) );
+$GLOBALS['wps']['denied'] = array( 'rank_math_onpage_snippet' );
+check( 'the builders need the snippet capability', 'wpcmcp_seo_field_forbidden' === code( upd( 1, array( 'schema' => $faq ) ) ) );
+$GLOBALS['wps']['denied'] = array();
+$GLOBALS['wps']['options']['rank_math_modules'] = array();
+check( 'the builders need rich-snippet', 'wpcmcp_seo_module_inactive' === code( upd( 1, array( 'schema' => $product ) ) ) );
+
+/* Editor-made entries and native duplicates. */
+fixture();
+$rows = array( array( '@type' => 'FAQPage', 'metadata' => array( 'title' => 'first' ) ) );
+$GLOBALS['wps']['meta'][1]['rank_math_schema_FAQPage'] = $rows[0];
+$GLOBALS['dupes'][1]['rank_math_schema_FAQPage']       = array( array( '@type' => 'FAQPage', 'metadata' => array( 'title' => 'second' ) ) );
+check( 'editor FAQ rows are not overwritten', 'wpcmcp_seo_schema_conflict' === code( upd( 1, array( 'schema' => $faq ) ) ) );
+$r = upd( 1, array( 'schema' => $product ) );
+check( 'another owned type is written beside duplicate editor rows', ! is_wp_error( $r ), $r );
+$x = restore_cp( (int) rm_arr( $r )['checkpoint_id'] );
+check( 'restore keeps the editor rows', ! is_wp_error( $x ) && $rows[0] === m( 'rank_math_schema_FAQPage' ) && null === m( 'rank_math_schema_Product' ), $x );
+fixture();
+$GLOBALS['wps']['posts'][1]->post_content = '<!-- wp:rank-math/faq-block {"questions":[]} --><div></div><!-- /wp:rank-math/faq-block -->';
+check( 'a Rank Math FAQ block on the page is not doubled', 'wpcmcp_seo_schema_conflict' === code( upd( 1, array( 'schema' => $faq ) ) ) );
+check( 'the block does not block a Product', ! is_wp_error( upd( 1, array( 'schema' => $product ) ) ) );
+foreach ( array( 'WooCommerceProduct', 'EDDProduct' ) as $type ) {
+	fixture();
+	update_post_meta( 1, "rank_math_schema_$type", array( '@type' => $type ) );
+	check( "a saved $type entry is not doubled by a Product", 'wpcmcp_seo_schema_conflict' === code( upd( 1, array( 'schema' => $product ) ) ) );
+}
+
+/* A half write of nested data rolls back to the prior owned row. */
+fixture();
+upd( 1, array( 'schema' => $faq ) );
+$prior = m( 'rank_math_schema_FAQPage' );
+$GLOBALS['drop']['rank_math_schema_Product'] = 1;
+$r = upd( 1, array( 'schema' => $product ) );
+check( 'a failed product write restores the FAQ row', 'wpcmcp_write_failed' === code( $r ) && true === err( $r, 'rolled_back' ) && $prior === m( 'rank_math_schema_FAQPage' ) && null === m( 'rank_math_schema_Product' ), $r );
+$GLOBALS['drop'] = array();
+
+/* The page tool takes the same builders. */
+foreach ( array( 'FAQPage' => $faq, 'Product' => $product ) as $type => $schema ) {
+	fixture();
+	$s = WPCMCP_SEO_Abilities::get_meta( array( 'page_id' => 3 ) );
+	$r = WPCMCP_SEO_Abilities::update_meta( array( 'page_id' => 3, 'schema' => $schema, 'confirm' => true, 'expected_modified_gmt' => $s['modified_gmt'], 'expected_seo_hash' => $s['seo_hash'] ) );
+	check( "page tool writes $type", ! is_wp_error( $r ) && array( 'schema' ) === $r['updated_fields'] && $type === ( m( "rank_math_schema_$type", 3 )['@type'] ?? '' ) && $type === ( $r['overrides']['schema']['type'] ?? '' ), $r );
+	$x = restore_cp( (int) rm_arr( $r )['checkpoint_id'] );
+	check( "page checkpoint removes $type", ! is_wp_error( $x ) && null === m( "rank_math_schema_$type", 3 ), $x );
+}
 finish();
