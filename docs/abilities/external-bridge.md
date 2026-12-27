@@ -16,6 +16,41 @@ A provider is a profile file, not a namespace. `woocommerce.php` and `woocommerc
 
 `state` and `restore` get the input after WordPress applied its defaults. The checkpoint stores only what `state` returns, so include the IDs that a later restore needs. `before` and `after` are sent to the client: never put secrets in the state.
 
+## Restorable checkpoints, guardrail targets and result checks
+
+A write entry with `state` and `restore` may also hold:
+
+| Key | Contract |
+|---|---|
+| `resource` | `fn( $input )` returning `array( 'type' => …, 'id' => … )` or `WP_Error`. The checkpoint is kept under that type and ID, so `checkpoint-restore` can restore it and each resource keeps its own newest 10. The type needs a registered restorer with `read`, `restore` and `public`, otherwise the write is refused before anything runs. `before` and `after` in the answer are the restorer's `public` view, and its `same` callback judges a rollback. |
+| `targets` | `fn( $input )` in the format of `wpcmcp_guardrail_targets`. The bridge adds it to that filter for every installed profile, enabled or not. `null` means unknown, and a guardrail then refuses. |
+| `verify` | `fn( $result, $before, $after, $input )` returning `true` or `WP_Error`. An error restores the state. `operation_errors` in its error data reaches the client. |
+
+`targets` also works on an entry without `state`. An uncallable key, or `resource` or `verify` without `state` and `restore`, hides the ability. An entry without these keys behaves and answers as before.
+
+## Elementor V4 editing (profile `elementor`)
+
+| Ability | Mode |
+|---|---|
+| `elementor/list-widget-schemas`, `elementor/get-widget-schemas` | read |
+| `elementor/build-composition`, `elementor/manage-elements` | write, restorable |
+| `elementor/manage-site-parts` | write, see [theme-builder.md](theme-builder.md) |
+
+**These four V4 names and their input and output shapes are verified from the Elementor 4.4.4 source only. Live verification on 4.4.4 is still pending**; the staging site runs Elementor 4.1.4, and H02 has not run there. A name that the site does not register stays hidden.
+
+Both writes need the `elementor-document` module, a `post_id` of a page or `elementor_library` post, and these rules:
+
+- The post is a **draft**. On a published page Elementor stages the change in an autosave, which the other Elementor tools then refuse.
+- The document is built with Elementor, not locked and without newer staged changes (as for any Elementor document state).
+- Element types are `e-*` names without `html`, `shortcode`, `script`, `form`, `code`, `embed`, `component`, `template`, `input`, `textarea`, `select`, `checkbox`, `radio` or `submit` in them, or a type that `WPCMCP_Elementor_Policy` allows. So many V3 and Pro widgets are refused, also ones that Elementor itself would accept.
+- `manage-elements` may delete or move any element, but updates or duplicates only the allowed types, including everything inside a duplicated element.
+- Text may hold simple inline markup. Other tags, event handlers, script or data URLs, registered shortcodes, dynamic tags and custom attributes are refused. `xml_structure` may hold no comments, CDATA or declarations.
+- The native `dry_run` of `build-composition` is refused: the guarded write would report it as applied and use up a checkpoint.
+
+The checkpoint holds the whole document. After the write the bridge compares it with that state. A failed operation in `manage-elements`, a staged save, a change of status, title or page settings, or a change or loss of an element that was not asked for restores the document and returns `wpcmcp_write_failed`. The last case covers Elementor's save filter for users without `unfiltered_html`. Because one failed operation fails the whole call, nothing of it is kept.
+
+Elementor's own revision (`undo_revision_id` in `result`) is not used for the rollback.
+
 For a bridged write or danger ability, the client puts `confirm: true` at the call level, beside `arguments`:
 
 ```json
@@ -42,5 +77,5 @@ The flag shows the name, description and schemas to every user of the meta-tools
 
 - `core/get-site-info` needs `manage_options` in WordPress, and the MCP service role does not have it. The service user therefore does not see that ability and gets `ability_invalid_permissions` when calling it.
 - `core/content-query` and `core/users-query` exist from WordPress 7.2.
-- A checkpoint is kept per ability name, not per object, and only the newest 10 are kept. `reversible: true` means that a failed write is rolled back. Restoring such a checkpoint later needs a restorer (V02).
+- Without `resource`, a checkpoint is kept per ability name, not per object, and only the newest 10 are kept. `reversible: true` then means only that a failed write is rolled back; the checkpoint cannot be restored later.
 - A non-reversible write that returns an error may still have changed something.

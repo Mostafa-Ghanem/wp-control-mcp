@@ -16,6 +16,7 @@ final class WPCMCP_External_Bridge {
 
 	public static function boot() {
 		add_filter( 'wpcmcp_meta_resolve_tool', array( __CLASS__, 'resolve_tool' ), 10, 2 );
+		add_filter( 'wpcmcp_guardrail_targets', array( __CLASS__, 'add_targets' ) );
 		add_action( 'admin_menu', array( __CLASS__, 'add_settings_page' ) );
 		add_action( 'admin_post_wpcmcp_save_external_profiles', array( __CLASS__, 'save_profiles' ) );
 	}
@@ -46,6 +47,22 @@ final class WPCMCP_External_Bridge {
 		}
 
 		return null === $match ? null : array( 'ability' => wp_get_ability( $name ), 'profile' => $match );
+	}
+
+	/**
+	 * Tell guardrails what a profiled write touches. All installed profiles count, enabled or not: a rule also has to hold
+	 * when another server runs the ability. An entry that is already there stays.
+	 */
+	public static function add_targets( $targets ) {
+		$targets = is_array( $targets ) ? $targets : array();
+		foreach ( self::available_providers() as $provider ) {
+			foreach ( self::load_profiles( $provider ) as $name => $profile ) {
+				if ( ! isset( $targets[ $name ] ) && isset( $profile['targets'] ) && is_callable( $profile['targets'] ) ) {
+					$targets[ $name ] = $profile['targets'];
+				}
+			}
+		}
+		return $targets;
 	}
 
 	/** Execute a bridged tool using profile mode instead of the plugin's annotations. */
@@ -154,7 +171,7 @@ final class WPCMCP_External_Bridge {
 				self::audit( $name, null, null, 'failed', 'wpcmcp_guard_unavailable' );
 				return self::mark_reversible( self::error( 'wpcmcp_guard_unavailable', 'The guarded write service is unavailable.', 500 ), $profile );
 			}
-			$result = self::execute_guarded( $ability, $name, $ability_arguments, $prepared, $state, $restore );
+			$result = self::execute_guarded( $ability, $name, $ability_arguments, $prepared, $state, $restore, $profile );
 			if ( is_wp_error( $result ) && 'wpcmcp_write_failed' !== $result->get_error_code() ) {
 				self::audit( $name, null, null, 'failed', $result->get_error_code() );
 			}
@@ -351,7 +368,18 @@ final class WPCMCP_External_Bridge {
 		return $allowed ? $input : self::error( 'ability_invalid_permissions', 'You are not allowed to run this external ability.', 403 );
 	}
 
-	private static function execute_guarded( $ability, $name, $arguments, $prepared, $state, $restore ) {
+	private static function execute_guarded( $ability, $name, $arguments, $prepared, $state, $restore, $profile ) {
+		// Without a resource the checkpoint is kept under the ability name and cannot be restored later.
+		$resource = array( 'type' => 'external', 'id' => $name, 'restorer' => null );
+		if ( isset( $profile['resource'] ) ) {
+			$resource = self::resolve_resource( $profile['resource'], $prepared );
+			if ( is_wp_error( $resource ) ) {
+				return $resource;
+			}
+		}
+		$restorer = $resource['restorer'];
+		$check    = isset( $profile['verify'] ) ? $profile['verify'] : null;
+
 		$initial = self::read_state( $state, $prepared );
 		if ( is_wp_error( $initial ) ) {
 			return $initial;
@@ -362,12 +390,12 @@ final class WPCMCP_External_Bridge {
 
 		$execution_result = null;
 		$apply_succeeded  = false;
-		$guard_result     = WPCMCP_Guard::run_write(
-			array(
+		$operation_errors = null;
+		$spec             = array(
 				'ability'       => $name,
 				'operation'     => 'execute',
-				'resource_type' => 'external',
-				'resource_id'   => $name,
+				'resource_type' => $resource['type'],
+				'resource_id'   => $resource['id'],
 				'input'         => array(
 					'confirm'             => true,
 					'expected_state_hash' => WPCMCP_Guard::state_hash( $initial ),
@@ -380,8 +408,16 @@ final class WPCMCP_External_Bridge {
 					$apply_succeeded  = ! is_wp_error( $execution_result );
 					return $apply_succeeded ? true : $execution_result;
 				},
-				'verify'        => static function () use ( &$apply_succeeded ) {
-					return $apply_succeeded;
+				'verify'        => static function ( $after, $before ) use ( $check, $prepared, &$execution_result, &$apply_succeeded, &$operation_errors ) {
+					if ( ! $apply_succeeded || ! $check ) {
+						return $apply_succeeded;
+					}
+					$checked = call_user_func( $check, $execution_result, $before, $after, $prepared ); // The guard catches what it throws.
+					if ( is_wp_error( $checked ) ) {
+						$data             = $checked->get_error_data();
+						$operation_errors = is_array( $data ) && ! empty( $data['operation_errors'] ) ? $data['operation_errors'] : null;
+					}
+					return $checked;
 				},
 				'restore'       => static function ( $before ) use ( $restore, $prepared ) {
 					try {
@@ -390,18 +426,67 @@ final class WPCMCP_External_Bridge {
 						return new WP_Error( 'wpcmcp_restore_failed', 'The external ability state could not be restored.' );
 					}
 				},
-			)
 		);
+		// A correct restore may differ in fields such as modified_gmt, and only the restorer knows which.
+		if ( $restorer && isset( $restorer['same'] ) && is_callable( $restorer['same'] ) ) {
+			$spec['same'] = $restorer['same'];
+		}
+		$guard_result = WPCMCP_Guard::run_write( $spec );
 
 		if ( is_wp_error( $guard_result ) ) {
+			if ( null !== $operation_errors ) {
+				return new WP_Error( $guard_result->get_error_code(), $guard_result->get_error_message(), $guard_result->get_error_data() + array( 'operation_errors' => $operation_errors ) );
+			}
 			return $guard_result;
 		}
 		if ( ! is_array( $guard_result ) ) {
 			return self::error( 'wpcmcp_write_failed', 'The guarded external ability write failed.', 500 );
 		}
+		if ( $restorer ) {
+			foreach ( array( 'before', 'after' ) as $key ) {
+				$guard_result[ $key ] = self::public_state( $restorer, $guard_result[ $key ] );
+			}
+		}
 		$guard_result['result']      = $execution_result;
 		$guard_result['reversible']  = true;
 		return $guard_result;
+	}
+
+	/**
+	 * The resource of a profile entry, with its restorer. Anything unclear refuses the write: without a restorer the
+	 * checkpoint could not be restored, and without its public view the state would go to the client as it is.
+	 *
+	 * @return array|WP_Error
+	 */
+	private static function resolve_resource( $callback, $input ) {
+		try {
+			$resource  = call_user_func( $callback, $input );
+			$restorers = apply_filters( 'wpcmcp_checkpoint_restorers', array() );
+		} catch ( Throwable $e ) {
+			$resource  = null;
+			$restorers = array();
+		}
+		if ( is_wp_error( $resource ) ) {
+			return $resource;
+		}
+		$type     = is_array( $resource ) && isset( $resource['type'] ) && is_string( $resource['type'] ) ? $resource['type'] : '';
+		$id       = is_array( $resource ) && isset( $resource['id'] ) && ( is_string( $resource['id'] ) || is_int( $resource['id'] ) ) ? (string) $resource['id'] : '';
+		$restorer = '' !== $type && sanitize_key( $type ) === $type && is_array( $restorers ) && isset( $restorers[ $type ] ) ? $restorers[ $type ] : array();
+		foreach ( array( 'read', 'restore', 'public' ) as $callable ) {
+			if ( '' === $id || ! isset( $restorer[ $callable ] ) || ! is_callable( $restorer[ $callable ] ) ) {
+				return self::error( 'wpcmcp_profile_resource_invalid', 'The resource of this external ability is invalid, so nothing was changed.', 500 );
+			}
+		}
+		return array( 'type' => $type, 'id' => $id, 'restorer' => $restorer );
+	}
+
+	/* The write is already done here, so a broken view must not turn into an error, and never into the full state. */
+	private static function public_state( $restorer, $state ) {
+		try {
+			return call_user_func( $restorer['public'], $state );
+		} catch ( Throwable $e ) {
+			return array( 'state_hash' => WPCMCP_Guard::state_hash( $state ) );
+		}
 	}
 
 	private static function read_state( $state, $arguments ) {
@@ -594,7 +679,7 @@ final class WPCMCP_External_Bridge {
 		if ( ! is_array( $profile ) || ! isset( $profile['mode'] ) || ! in_array( $profile['mode'], array( 'read', 'write', 'danger' ), true ) ) {
 			return false;
 		}
-		foreach ( array( 'input_schema', 'pre_execute', 'preview', 'unknown_outcome' ) as $hook ) {
+		foreach ( array( 'input_schema', 'pre_execute', 'preview', 'unknown_outcome', 'resource', 'targets', 'verify' ) as $hook ) {
 			if ( isset( $profile[ $hook ] ) && ! is_callable( $profile[ $hook ] ) ) {
 				return false;
 			}
@@ -614,7 +699,10 @@ final class WPCMCP_External_Bridge {
 		// Both or neither: half a pair, or a callback that does not exist, must not turn into a write without a rollback.
 		$state   = isset( $profile['state'] ) ? $profile['state'] : null;
 		$restore = isset( $profile['restore'] ) ? $profile['restore'] : null;
-		return ( null === $state && null === $restore ) || ( is_callable( $state ) && is_callable( $restore ) );
+		if ( null === $state && null === $restore ) {
+			return ! isset( $profile['resource'] ) && ! isset( $profile['verify'] ); // Both only work on a guarded write.
+		}
+		return is_callable( $state ) && is_callable( $restore );
 	}
 
 	private static function error( $code, $message, $status ) {

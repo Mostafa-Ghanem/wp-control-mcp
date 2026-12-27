@@ -226,7 +226,7 @@ namespace {
 	$GLOBALS['el2_profiles'] = array( 'vendor/plain' => $plain + array( 'resource' => static function () { throw new RuntimeException( 'secret detail' ); } ) );
 	$r = $one( 'vendor/plain', array() );
 	check( 'a throwing resource refuses the write', 'error' === $r['status'] && array() === $GLOBALS['el2_ran'] && false === strpos( json_encode( $r ), 'secret detail' ), $r );
-	foreach ( array( 'resource' => 'not_a_function_x', 'targets' => 'not_a_function_x', 'result_check' => 'not_a_function_x' ) as $key => $value ) {
+	foreach ( array( 'resource' => 'not_a_function_x', 'targets' => 'not_a_function_x', 'verify' => 'not_a_function_x' ) as $key => $value ) {
 		check( "an uncallable $key hides the ability", false === ( new ReflectionMethod( 'WPCMCP_External_Bridge', 'valid_profile' ) )->getClosure()( array( $key => $value ) + $plain ) );
 	}
 	check( 'resource without state and restore hides the ability', false === ( new ReflectionMethod( 'WPCMCP_External_Bridge', 'valid_profile' ) )->getClosure()( array( 'mode' => 'write', 'resource' => 'strlen' ) ) );
@@ -284,6 +284,8 @@ namespace {
 		'component'           => '<e-component configuration-id="b"/>',
 		'wp widget'           => '<wp-widget-custom_html configuration-id="b"/>',
 		'template'            => '<template configuration-id="b"/>',
+		'markup in an id'     => '<e-heading configuration-id="&lt;img src=x onerror=a()&gt;"/>',
+		'shortcode in an id'  => "<e-heading configuration-id='[gallery]'/>",
 		'comment'             => $wrap( '<!-- x -->' ),
 		'cdata'               => $wrap( '<![CDATA[<html/>]]>' ),
 	);
@@ -297,6 +299,7 @@ namespace {
 		'iframe'        => '<iframe src="https://example.test">',
 		'form markup'   => '<form action="/x"><input></form>',
 		'event handler' => '<span onmouseover="x()">a</span>',
+		'quoted handler' => '<span title="a>b"onclick="x()">a</span>',
 		'js link'       => '<a href="JavaScript:x()">a</a>',
 		'style close'   => 'color:red;} </style><script>x()</script>',
 		'shortcode'     => 'انظر [gallery ids="1"]',
@@ -318,7 +321,7 @@ namespace {
 		check( "refused setting: $label", 'wpcmcp_elementor_input_blocked' === $error_of( $r ) && array() === $GLOBALS['el2_ran'], $r );
 	}
 	el2_reset();
-	$r = $build( array( 'element_config' => array( 'b' => array( 'title' => 'مرحبا "q" \\ [1] <strong>a</strong> <a href="https://example.test">b</a>' ) ) ) );
+	$r = $build( array( 'element_config' => array( 'b' => array( 'title' => 'مرحبا "q" \\ [1] <strong>a</strong> <a href="https://example.test/?online=1">b</a>' ) ) ) );
 	check( 'ordinary text with inline markup is accepted', 'ok' === $r['status'], $r );
 	foreach ( array( 'update raw' => $op( 'update', 'raw', array( 'settings' => array( 'html' => 'plain' ) ) ), 'duplicate raw' => $op( 'duplicate', 'raw' ), 'duplicate its parent' => $op( 'duplicate', 'old' ) ) as $label => $operation ) {
 		el2_reset();
