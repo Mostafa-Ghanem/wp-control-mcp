@@ -268,6 +268,15 @@ namespace {
 	$r = el4_apply( array( array( 'op' => 'update', 'element_id' => 'ccccccc', 'settings' => array( 'size' => 'xl' ), 'unset' => array( 'link' ) ) ) );
 	$s = el4_find( 'ccccccc' )['settings'];
 	check( 'update adds a new key, removes an unset one and keeps the rest', ! is_wp_error( $r ) && 'xl' === $s['size'] && ! isset( $s['link'] ) && EL4_TITLE === $s['title'] && isset( $s['__globals__'] ), $s );
+	// JSON {} arrives as an empty array. Merged into a stored object it changes nothing, as in elementor-update-widget.
+	$stored = el4_tree();
+	$stored[0]['elements'][1]['settings']['typography_font_size'] = array( 'unit' => 'px', 'size' => 40 );
+	$stored[0]['elements'][1]['settings']['gallery'] = array( array( 'id' => 20 ) );
+	el4_setup( 'draft', $stored );
+	$r = el4_apply( array( array( 'op' => 'update', 'element_id' => 'ccccccc', 'settings' => array( 'typography_font_size' => array(), 'link' => array(), 'gallery' => array(), 'size' => 'xl' ) ) ) );
+	$s = el4_find( 'ccccccc' )['settings'];
+	check( 'an empty object does not wipe a stored object', ! is_wp_error( $r ) && array( 'unit' => 'px', 'size' => 40 ) === $s['typography_font_size'] && 'dynamic' === $s['link']['$$type'], $s );
+	check( 'an empty list replaces a stored list', array() === $s['gallery'], $s );
 	el4_refused_after_reset();
 	function el4_refused_after_reset() {
 		el4_setup();
@@ -295,6 +304,18 @@ namespace {
 	check( 'all IDs of the copy are new', ! array_intersect( el4_ids( array( $copy ) ), el4_ids( el4_tree() ) ) && 2 === count( array_unique( el4_ids( array( $copy ) ) ) ) );
 	check( 'settings are equal', $copy['settings'] === $list[2]['settings'] && $copy['elements'][0]['settings'] === $list[2]['elements'][0]['settings'] );
 	check( 'both new IDs are reported', 2 === $r['changed_total'], $r );
+
+	el4_setup();
+	$r = el4_dry( array( array( 'op' => 'duplicate', 'element_id' => 'eeeeeee' ) ) );
+	check( 'the source of a copy does not change, so the plan does not list it', ! is_wp_error( $r ) && array() === $r['plan']['changed_ids'] && 2 === $r['plan']['counts']['duplicated'], $r );
+
+	// Legacy sections: an inner section belongs in a column. Its isInner flag cannot be changed here.
+	$inner  = array( 'id' => 'innersc', 'elType' => 'section', 'settings' => array(), 'elements' => array( array( 'id' => 'innerco', 'elType' => 'column', 'settings' => array( '_column_size' => 100 ), 'elements' => array(), 'isInner' => true ) ), 'isInner' => true );
+	$legacy = array( array( 'id' => 'outersc', 'elType' => 'section', 'settings' => array(), 'elements' => array( array( 'id' => 'outerco', 'elType' => 'column', 'settings' => array( '_column_size' => 100 ), 'elements' => array( $inner ), 'isInner' => false ) ), 'isInner' => false ), el4_box( 'aaaaaaa' ) );
+	el4_setup( 'draft', $legacy );
+	el4_refused( 'an inner section at the document root', array( array( 'op' => 'move', 'element_id' => 'innersc', 'parent_id' => 'document', 'position' => 0 ) ), 'wpcmcp_elementor_parent_invalid', 1 );
+	$r = el4_apply( array( array( 'op' => 'move', 'element_id' => 'outersc', 'parent_id' => 'document', 'position' => 1 ) ) );
+	check( 'a top section can be moved', ! is_wp_error( $r ) && 'outersc' === el4_data()[1]['id'], $r );
 
 	// Published page, lock, autosave, kit.
 	el4_setup( 'publish' );
