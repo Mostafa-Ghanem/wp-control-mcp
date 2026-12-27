@@ -19,7 +19,7 @@ Applied in order to a copy of the tree. All or nothing: any invalid operation re
 | `op` | Fields | Notes |
 |---|---|---|
 | `add` | `parent_id`, `position`, `element` | `element` is `{type, settings?, children?, ref?}`. `type` is `container` or an allowed widget. |
-| `update` | `element_id`, `settings`, `unset` | `settings` is merged (lists are replaced); new keys are allowed. `unset` removes keys. |
+| `update` | `element_id`, `settings`, `unset` | `settings` is merged (lists are replaced, an empty `{}` changes no stored object); new keys are allowed. `unset` removes keys. |
 | `move` | `element_id`, `parent_id`, `position` | `position` counts after the element is taken out of its old place. |
 | `duplicate` | `element_id` | The copy follows the original. Every element in it gets a new ID. |
 | `delete` | `element_id`, `expected_descendants` | The number of elements inside, at any depth. A wrong number is refused and `descendants` says the right one. |
@@ -35,7 +35,7 @@ Applied in order to a copy of the tree. All or nothing: any invalid operation re
 | document | container, legacy section |
 | container | container, widget |
 | legacy section | column |
-| legacy column | widget |
+| legacy column | widget. An inner section stays where it is: it can only be duplicated or deleted. |
 | widget | nothing. The direct children of a widget (nested tabs) cannot be changed; what is inside them can. |
 
 A widget at the document root is refused: put it in a container.
@@ -55,7 +55,7 @@ Posts that are not drafts (`wpcmcp_elementor_draft_only`), the kit, a locked pag
 
 `applied`, `dry_run`, `state_hash`, `checkpoint_id`, `checkpoint`, `audit_request_id`, `css_regenerated`, `element_count`, `id_map` (ref to ID), `changed_ids` (added, updated, moved, copied and deleted; at most 200, with `changed_total` and `changed_truncated`), `plan` (dry run only), `before` and `after`. `before` and `after` never hold settings; their `title` and `template` are cut to 80 characters.
 
-In a dry run `changed_ids` lists only elements that already exist, because new IDs are made again on apply.
+In a dry run `changed_ids` lists only elements that already exist, because new IDs are made again on apply. The source of a `duplicate` does not change and is not listed.
 
 ## Errors
 
@@ -69,6 +69,7 @@ In a dry run `changed_ids` lists only elements that already exist, because new I
 | `wpcmcp_elementor_descendants_mismatch` | wrong `expected_descendants` |
 | `wpcmcp_elementor_widget_not_allowed`, `wpcmcp_elementor_duplicate_refused`, `wpcmcp_elementor_atomic` | this type cannot be written that way |
 | `wpcmcp_elementor_setting_blocked`, `wpcmcp_elementor_setting_unsafe` | a setting is refused |
+| `wpcmcp_elementor_patch_invalid`, `_patch_too_large`, `_patch_too_deep` | `settings` is not an object, over 64 KB, or over 12 levels |
 | `wpcmcp_elementor_tree_invalid`, `wpcmcp_elementor_tree_too_large` | over 500 elements, 12 levels or 1 MB |
 | `wpcmcp_edit_conflict` | the page changed: read the hash again |
 | `wpcmcp_write_failed` | save, check or CSS failed; `rolled_back` says whether the old tree is back |

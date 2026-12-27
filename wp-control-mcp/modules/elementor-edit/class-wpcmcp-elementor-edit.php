@@ -402,6 +402,10 @@ final class WPCMCP_Elementor_Edit {
 		if ( array_slice( $parent, 0, count( $path ) ) === $path ) {
 			return self::error( 'wpcmcp_elementor_move_into_self', __( 'An element cannot be moved into itself or its own descendant.', 'wp-control-mcp' ), 400 );
 		}
+		// An inner section belongs in a column, and its isInner flag cannot be changed here.
+		if ( 'section' === self::el_type( $element ) && ! empty( $element['isInner'] ) ) {
+			return self::error( 'wpcmcp_elementor_parent_invalid', __( 'An inner section cannot be moved to the document root.', 'wp-control-mcp' ), 400 );
+		}
 		$parent_id = $parent ? (string) self::get( $ctx['tree'], $parent )['id'] : '';
 		self::remove( $ctx['tree'], $path );
 		// Removing shifts the paths behind it.
@@ -433,10 +437,6 @@ final class WPCMCP_Elementor_Edit {
 		self::splice( $ctx['tree'], $path, $position + 1, 0, array( $copy ) );
 		$ctx['copies'][] = $copy;
 
-		$changed_source = (string) $element['id'];
-		if ( isset( $ctx['existing'][ $changed_source ] ) ) {
-			$ctx['changed_existing'][ $changed_source ] = true;
-		}
 		foreach ( self::ids( array( $copy ) ) as $id ) {
 			$ctx['changed'][ $id ] = true;
 			++$ctx['counts']['duplicated'];
@@ -513,10 +513,10 @@ final class WPCMCP_Elementor_Edit {
 		return true;
 	}
 
-	/** Like elementor-update-widget: objects are merged, lists and plain values are replaced. */
+	/** Like elementor-update-widget: objects are merged, lists and plain values are replaced. JSON {} arrives as array() and changes no stored object. */
 	private static function merge( $base, $patch ) {
 		foreach ( $patch as $key => $value ) {
-			if ( is_array( $value ) && ! self::is_list( $value ) && isset( $base[ $key ] ) && is_array( $base[ $key ] ) && ! self::is_list( $base[ $key ] ) ) {
+			if ( is_array( $value ) && ( array() === $value || ! self::is_list( $value ) ) && isset( $base[ $key ] ) && is_array( $base[ $key ] ) && ! self::is_list( $base[ $key ] ) ) {
 				$base[ $key ] = self::merge( $base[ $key ], $value );
 			} else {
 				$base[ $key ] = $value;
