@@ -414,5 +414,63 @@ namespace {
 	}
 	check( 'all 43 /mcp tools keep their names and never add checkpoint to required', $legacy_ok );
 
+	/* ------------------------------------------------------------------
+	 * 11. Review: Elementor stores the kses-filtered tree and then runs hooks of other plugins.
+	 *     A hook that throws must not leave a restored document without its stored markup.
+	 * ------------------------------------------------------------------ */
+	class V03_Filtering_Document extends V03_Document {
+		public $throws = true;
+		public $saves  = 0;
+		public function get_elements_data() { return json_decode( (string) get_post_meta( $this->page_id, '_elementor_data', true ), true ); }
+		public function save( $data ) {
+			$this->saves++;
+			update_post_meta( $this->page_id, '_elementor_data', wp_slash( str_replace( array( '<script>', '<\/script>' ), '', wp_json_encode( $data['elements'] ) ) ) );
+			if ( $this->throws ) {
+				throw new RuntimeException( 'hook of another plugin' );
+			}
+			return true;
+		}
+	}
+	$tree = static function ( $html ) { return array( array( 'id' => 'h1', 'elType' => 'widget', 'widgetType' => 'html', 'settings' => array( 'html' => $html ), 'elements' => array() ) ); };
+	$old  = $tree( '<script>old("قديم \\ 1")</script>' );
+	$new  = $tree( '<script>new()</script>' );
+	$put  = static function ( $id, $elements ) { update_post_meta( $id, '_elementor_data', wp_slash( wp_json_encode( $elements ) ) ); };
+
+	wps_reset();
+	wps_post( 601, array( 'post_type' => 'elementor_library', 'post_status' => 'draft', 'post_title' => 'Html', 'post_modified_gmt' => '2026-01-01 12:00:00' ) );
+	$put( 601, $new );
+	$documents->items = array( 601 => new V03_Filtering_Document( 601, $new ) );
+	$html_cp  = WPCMCP_Elementor_Checkpoint::create( get_post( 601 ), $old, 'elementor-update-widget' );
+	$html_dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $html_cp, 'dry_run' => true ) );
+	$html_go  = call( 'checkpoint-restore', array( 'checkpoint_id' => $html_cp, 'confirm' => true, 'expected_state_hash' => $html_dry['state_hash'] ) );
+	check( 'elementor restore keeps the exact tree when a save hook throws', is_array( $html_go ) && true === $html_go['applied'] && $documents->items[601]->saves > 0 && $old === $documents->items[601]->get_elements_data(), array( $html_go, $documents->items[601]->get_elements_data() ) );
+
+	wps_reset();
+	wps_post( 602, array( 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => 'Old title', 'post_content' => 'Old body' ) );
+	$put( 602, $old );
+	$documents->items = array( 602 => new V03_Filtering_Document( 602, $old ) );
+	$restorers  = apply_filters( 'wpcmcp_checkpoint_restorers', array() );
+	$content_cp = WPCMCP_State_Checkpoint::create( 'content', '602', 'content-update', call_user_func( $restorers['content']['read'], 602 ) );
+	$put( 602, $new );
+	$c_dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $content_cp, 'dry_run' => true ) );
+	$c_go  = call( 'checkpoint-restore', array( 'checkpoint_id' => $content_cp, 'confirm' => true, 'expected_state_hash' => $c_dry['state_hash'] ) );
+	check( 'content restore keeps the exact Elementor tree when a save hook throws', is_array( $c_go ) && true === $c_go['applied'] && $old === $documents->items[602]->get_elements_data(), array( $c_go, $documents->items[602]->get_elements_data() ) );
+
+	/* ------------------------------------------------------------------
+	 * 12. Review: the write is already done when its checkpoint is described. A broken restorer
+	 *     of another module must not turn it into an exception.
+	 * ------------------------------------------------------------------ */
+	wps_post( 603, array( 'post_type' => 'post', 'post_status' => 'draft', 'post_title' => 'Before' ) );
+	$throwing = static function () { throw new RuntimeException( 'broken restorer' ); };
+	add_filter( 'wpcmcp_checkpoint_restorers', $throwing, 99 );
+	$read603 = call( 'content-get', array( 'post_id' => 603 ) );
+	try {
+		$safe = call( 'content-update', array( 'post_id' => 603, 'title' => 'Written', 'confirm' => true, 'expected_state_hash' => $read603['state_hash'] ) );
+	} catch ( Throwable $error ) {
+		$safe = $error->getMessage();
+	}
+	remove_filter( 'wpcmcp_checkpoint_restorers', $throwing, 99 );
+	check( 'a restorer filter that throws gives restorable false, not an exception after the write', is_array( $safe ) && true === $safe['applied'] && 'Written' === get_post( 603 )->post_title && 'content' === $safe['checkpoint']['resource_type'] && false === $safe['checkpoint']['restorable'], $safe );
+
 	finish();
 }
