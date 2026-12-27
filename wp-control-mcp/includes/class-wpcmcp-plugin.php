@@ -58,8 +58,10 @@ final class WPCMCP_Plugin {
 		$names = array(
 			'seo-content-get',
 			'seo-content-update',
+			'rank-math-seo-audit',
 			'rank-math-modules-list',
 			'rank-math-module-set',
+			'rank-math-indexnow-submit',
 			'rank-math-redirections-list',
 			'rank-math-redirection-create',
 			'rank-math-redirection-update',
