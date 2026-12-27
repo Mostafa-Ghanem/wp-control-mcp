@@ -16,7 +16,7 @@ final class WPCMCP_Rank_Math_Onpage {
 	const YOAST_FOLLOW  = '_yoast_wpseo_meta-robots-nofollow';
 	const YOAST_ADV     = '_yoast_wpseo_meta-robots-adv';
 	const SCHEMA_PREFIX = 'rank_math_schema_';
-	const SCHEMA_TYPES  = array( 'Article', 'BlogPosting', 'NewsArticle', 'WebPage', 'Service' );
+	const SCHEMA_TYPES  = array( 'Article', 'BlogPosting', 'NewsArticle', 'WebPage', 'Service', 'FAQPage', 'Product' );
 	/* Which typed properties each schema type takes, and their length limit. */
 	const SCHEMA_FIELDS = array(
 		'Article'     => array( 'headline' => 200, 'description' => 1000 ),
@@ -24,7 +24,13 @@ final class WPCMCP_Rank_Math_Onpage {
 		'NewsArticle' => array( 'headline' => 200, 'description' => 1000 ),
 		'WebPage'     => array( 'name' => 200, 'description' => 1000 ),
 		'Service'     => array( 'name' => 200, 'description' => 1000, 'serviceType' => 100 ),
+		'FAQPage'     => array( 'questions' => 0 ),
+		'Product'     => array( 'name' => 200, 'description' => 1000, 'sku' => 100, 'brand' => 200, 'price' => 0, 'currency' => 0, 'availability' => 0, 'image_id' => 0 ),
 	);
+	const AVAILABILITY = array( 'InStock', 'OutOfStock', 'PreOrder', 'BackOrder', 'Discontinued' );
+	const SCHEMA_ORG   = 'https://schema.org/';
+	/* Active ISO 4217 codes. */
+	const CURRENCIES = 'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VED VES VND VUV WST XAF XCD XCG XOF XPF YER ZAR ZMW ZWG';
 	/* Group of each field, which decides the Rank Math capability. */
 	const GROUPS = array(
 		'focus_keyword'    => 'general',
@@ -84,9 +90,27 @@ final class WPCMCP_Rank_Math_Onpage {
 				'properties'           => array(
 					'type'        => array( 'type' => 'string', 'enum' => array_merge( self::SCHEMA_TYPES, array( 'none' ) ) ),
 					'headline'    => $text( 200, 'Article types.' ),
-					'name'        => $text( 200, 'WebPage and Service.' ),
-					'description' => $text( 1000, 'All types.' ),
+					'name'        => $text( 200, 'WebPage, Service and Product.' ),
+					'description' => $text( 1000, 'All types but FAQPage.' ),
 					'serviceType' => $text( 100, 'Service only.' ),
+					'questions'   => array(
+						'type'        => 'array',
+						'minItems'    => 1,
+						'maxItems'    => 20,
+						'items'       => array(
+							'type'                 => 'object',
+							'properties'           => array( 'question' => $text( 250, 'Plain text.' ), 'answer' => $text( 1500, 'Plain text.' ) ),
+							'required'             => array( 'question', 'answer' ),
+							'additionalProperties' => false,
+						),
+						'description' => 'FAQPage only, required.',
+					),
+					'sku'          => $text( 100, 'Product only. All Product fields are required.' ),
+					'brand'        => $text( 200, 'Product only.' ),
+					'price'        => $text( 15, 'Product only. A non-negative decimal with up to two fraction digits, for example "19.90".' ),
+					'currency'     => $text( 3, 'Product only. An ISO 4217 code in uppercase.' ),
+					'availability' => array( 'type' => 'string', 'enum' => self::AVAILABILITY, 'description' => 'Product only.' ),
+					'image_id'     => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'Product only. An image attachment ID.' ),
 				),
 				'required'             => array( 'type' ),
 				'additionalProperties' => false,
@@ -458,22 +482,94 @@ final class WPCMCP_Rank_Math_Onpage {
 				if ( ! is_int( $setting ) || $setting < 0 ) {
 					return self::invalid( $field );
 				}
-				$url = null;
-				if ( $setting ) {
-					$attachment = get_post( $setting );
-					if ( ! $attachment || 'attachment' !== $attachment->post_type || 0 !== strpos( (string) $attachment->post_mime_type, 'image/' ) || ! current_user_can( 'read_post', $setting ) ) {
-						return self::error( 'wpcmcp_seo_invalid_image', __( 'The image_id is not an image you may use.', 'wp-control-mcp' ), 400 );
-					}
-					$url = (string) wp_get_attachment_url( $setting );
-					if ( '' === $url ) {
-						return self::invalid( $field );
-					}
+				$url = $setting ? self::image_url( $setting, $field ) : null;
+				if ( is_wp_error( $url ) ) {
+					return $url;
 				}
 				$writes[ "rank_math_{$network}_image_id" ] = $setting ? (string) $setting : null;
 				$writes[ "rank_math_{$network}_image" ]    = $url;
 			}
 		}
 		return $writes;
+	}
+
+	/* The URL of an image attachment this user may read, or WP_Error. */
+	private static function image_url( $id, $field ) {
+		$attachment = get_post( $id );
+		if ( ! $attachment || 'attachment' !== $attachment->post_type || 0 !== strpos( (string) $attachment->post_mime_type, 'image/' ) || ! current_user_can( 'read_post', $id ) ) {
+			return self::error( 'wpcmcp_seo_invalid_image', __( 'The image_id is not an image you may use.', 'wp-control-mcp' ), 400 );
+		}
+		$url = (string) wp_get_attachment_url( $id );
+		return '' === $url ? self::invalid( $field ) : $url;
+	}
+
+	/* Non-empty plain text, or null. */
+	private static function required_text( $value, $max ) {
+		$text = self::text( $value, $max );
+		return '' === $text ? null : $text;
+	}
+
+	/* The native FAQPage properties, or null. */
+	private static function faq_properties( $value ) {
+		$pairs = isset( $value['questions'] ) ? $value['questions'] : null;
+		if ( ! is_array( $pairs ) || ! $pairs || count( $pairs ) > 20 ) {
+			return null;
+		}
+		$entities = array();
+		foreach ( $pairs as $pair ) {
+			if ( ! is_array( $pair ) || array_diff( array_keys( $pair ), array( 'question', 'answer' ) ) || ! isset( $pair['question'], $pair['answer'] ) ) {
+				return null;
+			}
+			$question = self::required_text( $pair['question'], 250 );
+			$answer   = self::required_text( $pair['answer'], 1500 );
+			if ( null === $question || null === $answer ) {
+				return null;
+			}
+			$entities[] = array( '@type' => 'Question', 'name' => $question, 'acceptedAnswer' => array( '@type' => 'Answer', 'text' => $answer ) );
+		}
+		return array( 'mainEntity' => $entities );
+	}
+
+	/* The native Product properties, null when a value is not valid, or WP_Error for the image. */
+	private static function product_properties( $value ) {
+		$text = array();
+		foreach ( array( 'name', 'description', 'sku', 'brand' ) as $name ) {
+			$text[ $name ] = isset( $value[ $name ] ) ? self::required_text( $value[ $name ], self::SCHEMA_FIELDS['Product'][ $name ] ) : null;
+			if ( null === $text[ $name ] ) {
+				return null;
+			}
+		}
+		if ( ! isset( $value['price'], $value['currency'], $value['availability'], $value['image_id'] )
+			|| ! is_string( $value['price'] ) || ! preg_match( '/\A[0-9]{1,12}(?:\.[0-9]{1,2})?\z/', $value['price'] )
+			|| ! is_string( $value['currency'] ) || ! in_array( $value['currency'], explode( ' ', self::CURRENCIES ), true )
+			|| ! in_array( $value['availability'], self::AVAILABILITY, true )
+			|| ! is_int( $value['image_id'] ) || $value['image_id'] < 1 ) {
+			return null;
+		}
+		$url = self::image_url( $value['image_id'], 'schema' );
+		if ( is_wp_error( $url ) ) {
+			return $url;
+		}
+		return array(
+			'name'        => $text['name'],
+			'description' => $text['description'],
+			'sku'         => $text['sku'],
+			'brand'       => array( '@type' => 'Brand', 'name' => $text['brand'] ),
+			// Rank Math's front end drops an image given as a plain string.
+			'image'       => array( '@type' => 'ImageObject', 'url' => $url ),
+			'offers'      => array( '@type' => 'Offer', 'price' => $value['price'], 'priceCurrency' => $value['currency'], 'availability' => self::SCHEMA_ORG . $value['availability'] ),
+		);
+	}
+
+	/* True when Rank Math would already print this type from another source, which a new entry would double. */
+	private static function printed_elsewhere( $post, $type ) {
+		if ( 'FAQPage' === $type ) {
+			return false !== strpos( (string) $post->post_content, '<!-- wp:rank-math/faq-block ' );
+		}
+		if ( 'Product' === $type ) {
+			return metadata_exists( 'post', $post->ID, self::SCHEMA_PREFIX . 'WooCommerceProduct' ) || metadata_exists( 'post', $post->ID, self::SCHEMA_PREFIX . 'EDDProduct' );
+		}
+		return false;
 	}
 
 	private static function plan_schema( $post, $value ) {
@@ -484,6 +580,9 @@ final class WPCMCP_Rank_Math_Onpage {
 		$props = 'none' === $type ? array() : self::SCHEMA_FIELDS[ $type ];
 		if ( array_diff( array_keys( $value ), array_merge( array( 'type' ), array_keys( $props ) ) ) ) {
 			return self::invalid( 'schema' );
+		}
+		if ( self::printed_elsewhere( $post, $type ) ) {
+			return self::error( 'wpcmcp_seo_schema_conflict', __( 'This content already gets a schema of this type from a block or a saved Rank Math entry.', 'wp-control-mcp' ), 409 );
 		}
 		$writes = array();
 		foreach ( self::SCHEMA_TYPES as $candidate ) {
@@ -503,16 +602,30 @@ final class WPCMCP_Rank_Math_Onpage {
 			'@type'    => $type,
 			'metadata' => array( 'title' => $type, 'type' => 'template', 'shortcode' => 's-wpcmcp' . (int) $post->ID, 'isPrimary' => '0', 'wpcmcp' => '1' ),
 		);
-		foreach ( $props as $name => $max ) {
-			if ( ! array_key_exists( $name, $value ) ) {
-				continue;
+		if ( 'FAQPage' === $type || 'Product' === $type ) {
+			$built = 'FAQPage' === $type ? self::faq_properties( $value ) : self::product_properties( $value );
+			if ( is_wp_error( $built ) ) {
+				return $built;
 			}
-			$text = self::text( $value[ $name ], $max );
-			if ( null === $text ) {
+			if ( null === $built ) {
 				return self::invalid( 'schema' );
 			}
-			if ( '' !== $text ) {
-				$entry[ $name ] = $text;
+			$entry += $built;
+			if ( 'Product' === $type ) {
+				$entry['metadata']['image_id'] = (string) $value['image_id']; // Not printed; only for reading back.
+			}
+		} else {
+			foreach ( $props as $name => $max ) {
+				if ( ! array_key_exists( $name, $value ) ) {
+					continue;
+				}
+				$text = self::text( $value[ $name ], $max );
+				if ( null === $text ) {
+					return self::invalid( 'schema' );
+				}
+				if ( '' !== $text ) {
+					$entry[ $name ] = $text;
+				}
 			}
 		}
 		$writes[ self::SCHEMA_PREFIX . $type ] = $entry;
@@ -578,17 +691,47 @@ final class WPCMCP_Rank_Math_Onpage {
 					$out[ $field ][ $name ] = $value;
 					break;
 				case 'schema':
-					$schema = array( 'type' => substr( $key, strlen( self::SCHEMA_PREFIX ) ) );
-					foreach ( array( 'headline', 'name', 'description', 'serviceType' ) as $name ) {
-						if ( isset( $value[ $name ] ) ) {
-							$schema[ $name ] = (string) $value[ $name ];
-						}
-					}
-					$out[ $field ] = $schema;
+					$out[ $field ] = self::schema_view( substr( $key, strlen( self::SCHEMA_PREFIX ) ), (array) $value );
 					break;
 			}
 		}
 		return $out;
+	}
+
+	/* A stored entry in the shape of the input. It may have been edited since, so nothing is assumed about nesting. */
+	private static function schema_view( $type, $entry ) {
+		$view = array( 'type' => $type );
+		$add  = static function ( $name, $value ) use ( &$view ) {
+			if ( is_scalar( $value ) ) {
+				$view[ $name ] = (string) $value;
+			}
+		};
+		$get = static function ( $data, $name ) { return is_array( $data ) && isset( $data[ $name ] ) ? $data[ $name ] : null; };
+		foreach ( array( 'headline', 'name', 'description', 'serviceType', 'sku' ) as $name ) {
+			$add( $name, $get( $entry, $name ) );
+		}
+		if ( 'FAQPage' === $type ) {
+			$view['questions'] = array();
+			foreach ( (array) $get( $entry, 'mainEntity' ) as $entity ) {
+				$question = $get( $entity, 'name' );
+				$answer   = $get( $get( $entity, 'acceptedAnswer' ), 'text' );
+				if ( is_scalar( $question ) && is_scalar( $answer ) ) {
+					$view['questions'][] = array( 'question' => (string) $question, 'answer' => (string) $answer );
+				}
+			}
+		} elseif ( 'Product' === $type ) {
+			$offer = $get( $entry, 'offers' );
+			$add( 'brand', $get( $get( $entry, 'brand' ), 'name' ) );
+			$add( 'price', $get( $offer, 'price' ) );
+			$add( 'currency', $get( $offer, 'priceCurrency' ) );
+			$availability = $get( $offer, 'availability' );
+			$add( 'availability', is_string( $availability ) ? str_replace( self::SCHEMA_ORG, '', $availability ) : null );
+			$image_id = $get( $get( $entry, 'metadata' ), 'image_id' );
+			if ( is_scalar( $image_id ) ) {
+				$view['image_id'] = (int) $image_id;
+			}
+		}
+		return $view;
 	}
 
 	/* ---- State, writing and restoring. ---- */
