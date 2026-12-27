@@ -56,9 +56,12 @@ final class WPCMCP_Elementor_Support {
 	 * Contract: $elements may contain only values already stored on this document, plus client values that passed
 	 * WPCMCP_Elementor_Write_Abilities::sanitize_settings_patch(). Unsanitized client input must never reach this method.
 	 *
+	 * $restoring is for putting back a checkpoint only. Elementor runs hooks of other plugins after it stored the filtered
+	 * tree. When one of them throws, a new change stops here, but a checkpoint must still be written whole.
+	 *
 	 * @return true|WP_Error
 	 */
-	public static function save_exact( $post_id, $elements ) {
+	public static function save_exact( $post_id, $elements, $restoring = false ) {
 		$post_id  = absint( $post_id );
 		$document = self::get_document( $post_id );
 		if ( is_wp_error( $document ) ) { return $document; }
@@ -70,6 +73,12 @@ final class WPCMCP_Elementor_Support {
 			if ( ! $document->save( array( 'elements' => $expected ) ) ) {
 				return new WP_Error( 'wpcmcp_elementor_save_failed', __( 'Elementor did not confirm the document save.', 'wp-control-mcp' ), array( 'status' => 500 ) );
 			}
+		} catch ( Throwable $error ) {
+			if ( ! $restoring ) {
+				return new WP_Error( 'wpcmcp_elementor_save_failed', __( 'Elementor failed while saving the document.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+			}
+		}
+		try {
 			$stored = self::get_raw_data( $post_id );
 			if ( $stored !== $expected ) {
 				update_post_meta( $post_id, self::DATA_META, wp_slash( wp_json_encode( $expected ) ) );

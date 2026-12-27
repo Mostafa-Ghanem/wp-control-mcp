@@ -16,7 +16,7 @@ Read `docs/project-map.md` and `docs/plans/phase9-plan.md` first. They have the 
 
 - Module `elementor-document`, no abilities. Class `WPCMCP_Elementor_Document`.
 - `state( $post_id )`: `WP_Error`, or an array with `id`, `post_type`, `status`, `title`, `modified_gmt`, `elements`, `page_settings`, `template`, `edit_mode`. Post types `page` and `elementor_library`, with `edit_post`. An autosave newer than the document gives `wpcmcp_elementor_staged_changes`, and a lock gives `wpcmcp_content_locked`.
-- `restore( $post_id, $state )`: elements through `WPCMCP_Elementor_Support::save_exact()`, then page settings and template meta exactly, then CSS. It never changes the status. `same( $now, $before )`: everything except `modified_gmt`.
+- `restore( $post_id, $state )`: elements through `WPCMCP_Elementor_Support::save_exact( $post_id, $elements, true )`, then page settings and template meta exactly, then CSS. It never changes the status. `same( $now, $before )`: everything except `modified_gmt`.
 - `public_view( $state )`: `state_hash`, status, title, number of elements, template. Never settings.
 - Register the type `elementor_document` on `wpcmcp_checkpoint_restorers` with `read`, `restore`, `same` and `public`.
 - Class `WPCMCP_Elementor_Policy`: `widget_allowed( $type )`, `check_settings( $type, $settings )`, `check_tree( $elements )`. V1 allows `container` and these widgets: `heading`, `text-editor`, `image`, `button`, `icon`, `icon-box`, `image-box`, `icon-list`, `divider`, `spacer`, `counter`, `progress`, `testimonial`, `tabs`, `accordion`, `toggle`, `alert`, `social-icons`, `image-gallery`, `image-carousel`, `star-rating`, `video`. The filter `wpcmcp_elementor_allowed_widgets` may only remove entries.

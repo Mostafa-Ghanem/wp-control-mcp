@@ -52,7 +52,10 @@ final class WPCMCP_Elementor_Write_Abilities {
 				return new WP_Error( 'wpcmcp_elementor_setting_not_present', sprintf( __( 'The setting key "%s" is not present on this widget; the safe-write slice only patches existing top-level settings.', 'wp-control-mcp' ), sanitize_text_field( (string) $patch_key ) ), array( 'status' => 400 ) );
 			}
 		}
-		if ( 'form' === $widget_type ) {
+		$dynamic = self::check_dynamic_values( $current_settings, self::merge_patch( $current_settings, $patch ) );
+		if ( is_wp_error( $dynamic ) ) { return $dynamic; }
+		// "form" is the widget of Elementor Pro, "e-form" the form element of Elementor V4.
+		if ( in_array( $widget_type, array( 'form', 'e-form' ), true ) ) {
 			$recipient_confirmation = self::confirm_form_recipient_changes( $current_settings, self::merge_patch( $current_settings, $patch ), $input );
 			if ( is_wp_error( $recipient_confirmation ) ) { return $recipient_confirmation; }
 		}
@@ -208,6 +211,7 @@ final class WPCMCP_Elementor_Write_Abilities {
 		try {
 			WPCMCP_Elementor_Checkpoint::restore( $checkpoint_id );
 			$now = WPCMCP_Elementor_Support::get_raw_data( $page_id );
+			$now = is_wp_error( $now ) ? $now : WPCMCP_Elementor_Support::as_stored( $now );
 		} catch ( Throwable $failure ) {
 			$now = null;
 		}
@@ -243,7 +247,8 @@ final class WPCMCP_Elementor_Write_Abilities {
 		foreach ( $nodes as $node ) {
 			if ( ! is_array( $node ) ) { continue; }
 			if ( isset( $node['id'] ) && (string) $node['id'] === $widget_id ) {
-				return isset( $node['widgetType'] ) ? sanitize_key( (string) $node['widgetType'] ) : '';
+				$type = ! empty( $node['widgetType'] ) ? $node['widgetType'] : ( isset( $node['elType'] ) ? $node['elType'] : '' );
+				return sanitize_key( (string) $type );
 			}
 			if ( isset( $node['elements'] ) && is_array( $node['elements'] ) ) {
 				$found = self::find_widget_type( $node['elements'], $widget_id );
@@ -298,13 +303,41 @@ final class WPCMCP_Elementor_Write_Abilities {
 			$values = array();
 			array_walk_recursive(
 				$value,
-				static function ( $item ) use ( &$values ) {
-					if ( is_string( $item ) ) { $values[] = $item; }
+				static function ( $item, $key ) use ( &$values ) {
+					// V4 wraps each value as {"$$type": …, "value": …}. The type is not a destination.
+					if ( is_string( $item ) && '$$type' !== $key ) { $values[] = $item; }
 				}
 			);
 			return implode( ', ', $values );
 		}
 		return is_scalar( $value ) ? (string) $value : '';
+	}
+
+	/** A patch is merged into the stored value, so it could change the tag inside a dynamic value without naming its type. */
+	private static function check_dynamic_values( $before, $after ) {
+		$old = self::dynamic_values( $before );
+		foreach ( self::dynamic_values( $after ) as $path => $value ) {
+			if ( ! array_key_exists( $path, $old ) || $old[ $path ] !== $value ) { return self::dynamic_blocked(); }
+		}
+		return true;
+	}
+
+	private static function dynamic_values( $settings, $path = '' ) {
+		$found = array();
+		foreach ( $settings as $key => $value ) {
+			if ( ! is_array( $value ) ) { continue; }
+			$here = $path . '/' . $key;
+			if ( isset( $value['$$type'] ) && 'dynamic' === $value['$$type'] ) {
+				$found[ $here ] = $value;
+			} else {
+				$found += self::dynamic_values( $value, $here );
+			}
+		}
+		return $found;
+	}
+
+	private static function dynamic_blocked() {
+		return new WP_Error( 'wpcmcp_elementor_setting_blocked', __( 'Dynamic tags cannot be added or changed here. Leave them out of the patch, or replace one with a plain value.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 	}
 
 	private static function merge_patch( $base, $patch ) {
@@ -347,7 +380,12 @@ final class WPCMCP_Elementor_Write_Abilities {
 			if ( ! is_string( $value ) || ! preg_match( '/^[A-Za-z0-9-]{1,64}$/', $value ) ) {
 				return new WP_Error( 'wpcmcp_elementor_atomic_type_invalid', __( 'Atomic $$type must be a short alphanumeric type identifier.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 			}
-			return sanitize_key( $value );
+			$type = sanitize_key( $value );
+			// The V4 form of __dynamic__: it can render any dynamic tag, also a shortcode.
+			if ( 'dynamic' === $type ) {
+				return self::dynamic_blocked();
+			}
+			return $type;
 		}
 		if ( '' !== $key ) {
 			if ( ! preg_match( '/^[A-Za-z0-9_-]{1,128}$/', $key ) || '__globals__' === $key || '__dynamic__' === strtolower( $key ) || preg_match( self::$blocked_key_pattern, $key ) ) {

@@ -77,7 +77,7 @@ final class WPCMCP_Elementor_Checkpoint {
 
 		// save_exact() calls $document->save() first and writes the exact tree when Elementor changed it.
 		// The snapshot holds only values that were stored on this document.
-		return WPCMCP_Elementor_Support::save_exact( absint( $payload['page_id'] ), $payload['elements'] );
+		return WPCMCP_Elementor_Support::save_exact( absint( $payload['page_id'] ), $payload['elements'], true );
 	}
 
 	private static function prune( $page_id ) {
