@@ -27,10 +27,10 @@ The route runs this same ability as the ticket's user, so `upload_files`, guardr
 ## What happens to the file
 
 1. Size and SHA-256 must match.
-2. JPEG, PNG, WebP or GIF, by `getimagesize()` and `wp_check_filetype_and_ext()`. At most 40 megapixels (every GIF frame and the WebP canvas are measured), checked before decoding. Animated GIF, PNG and WebP are refused.
+2. JPEG, PNG, WebP or GIF, by `getimagesize()` and `wp_check_filetype_and_ext()`. At most 40 megapixels (the JPEG frame, every GIF frame and the WebP canvas are measured, not only what `getimagesize()` says), checked before decoding. Animated GIF, PNG and WebP are refused.
 3. Rotated by its EXIF orientation, then re-encoded with `wp_get_image_editor()`. A site without an editor for the type refuses the upload.
-4. Metadata (GPS, camera data, comments, XMP) and appended data are removed from the result. This is needed besides the re-encode, because the Imagick editor keeps EXIF. The colour profile stays.
-5. The name is `sanitize_file_name()` of yours, with other dots replaced; the extension comes from the real type.
+4. Metadata (GPS, camera data, comments, XMP) and appended data are removed from the result. This is needed besides the re-encode, because the Imagick editor keeps EXIF. A colour profile stays when the editor keeps it: Imagick does, GD drops it, so a wide-gamut photo can look duller.
+5. The name is `sanitize_file_name()` of yours, with other dots replaced and at most 50 characters; the extension comes from the real type.
 
 ## Errors
 
@@ -42,6 +42,6 @@ The route runs this same ability as the ticket's user, so `upload_files`, guardr
 - A JPEG with broken data between its segments is refused, even if a browser would show it.
 - Without the PHP `exif` extension, the orientation cannot be read and a phone photo may be stored sideways.
 - The site must give `WP_Filesystem()` direct access; with FTP credentials the upload is refused.
-- WordPress reads the request body into memory before the route runs. The web server's body limit is the only guard before that.
+- WordPress reads the request body into memory before the route runs. The web server's body limit is the only guard before that. A `post_max_size` below the file size can leave the body empty, which is reported as a mismatch and uses up the ticket.
 - The checkpoint cannot be restored. Delete the attachment in wp-admin to undo.
 - If PHP stops mid-upload (out of memory, timeout), files can be left in the temp or upload folder.

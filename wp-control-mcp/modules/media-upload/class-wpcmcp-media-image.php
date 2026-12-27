@@ -35,14 +35,18 @@ final class WPCMCP_Media_Image {
 		return array( 'clean' => $clean, 'animated' => $animated, 'pixels' => $pixels );
 	}
 
-	/* JPEG: drop comments and APP segments except JFIF, the colour profile and Adobe. Stop at the first end marker. */
+	/*
+	 * JPEG: drop comments and APP segments except JFIF, the colour profile and Adobe. Stop at the first end marker.
+	 * The frame is measured here, because getimagesize() can be led past the frame that a decoder uses.
+	 */
 	private static function jpeg( $data ) {
 		$size = strlen( $data );
 		if ( "\xff\xd8" !== substr( $data, 0, 2 ) ) {
 			return null;
 		}
-		$out = "\xff\xd8";
-		$pos = 2;
+		$out    = "\xff\xd8";
+		$pos    = 2;
+		$pixels = 0;
 		while ( $pos + 1 < $size && "\xff" === $data[ $pos ] ) {
 			while ( $pos + 1 < $size && "\xff" === $data[ $pos + 1 ] ) {
 				++$pos;
@@ -53,13 +57,10 @@ final class WPCMCP_Media_Image {
 			$marker = ord( $data[ $pos + 1 ] );
 			$pos   += 2;
 			if ( 0xd9 === $marker ) {
-				return self::result( $out . "\xff\xd9" );
+				return $pixels ? self::result( $out . "\xff\xd9", false, $pixels ) : null;
 			}
-			if ( 0x01 === $marker || ( $marker >= 0xd0 && $marker <= 0xd7 ) ) {
-				$out .= "\xff" . chr( $marker );
-				continue;
-			}
-			if ( $pos + 2 > $size ) {
+			// Markers without a length do not belong between segments, and readers disagree about what follows them.
+			if ( $marker < 0xc0 || ( $marker >= 0xd0 && $marker <= 0xd8 ) || $pos + 2 > $size ) {
 				return null;
 			}
 			$length = ( ord( $data[ $pos ] ) << 8 ) | ord( $data[ $pos + 1 ] );
@@ -69,6 +70,12 @@ final class WPCMCP_Media_Image {
 			$segment = substr( $data, $pos, $length );
 			$body    = (string) substr( $segment, 2 );
 			$pos    += $length;
+			if ( $marker <= 0xcf && ! in_array( $marker, array( 0xc4, 0xc8, 0xcc ), true ) ) {
+				if ( $pixels || $length < 8 ) {
+					return null;
+				}
+				$pixels = self::number( $body, 1, 2, true ) * self::number( $body, 3, 2, true );
+			}
 			$keep    = 0xfe !== $marker && ( $marker < 0xe0 || $marker > 0xef )
 				|| ( 0xe0 === $marker && 0 === strpos( $body, "JFIF\0" ) )
 				|| ( 0xe2 === $marker && 0 === strpos( $body, "ICC_PROFILE\0" ) )

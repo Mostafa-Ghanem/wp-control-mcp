@@ -432,12 +432,13 @@ final class WPCMCP_Media_Upload {
 		}
 	}
 
-	/* The name without extension and without any other dot, so that no server reads a second extension. */
+	/* The name without extension and without any other dot, so that no server reads a second extension.
+	   50 characters are at most 200 bytes, which leaves room for the suffixes of the image sizes. */
 	private static function base_name( $filename ) {
 		$name = sanitize_file_name( $filename );
 		$name = preg_replace( '/\.[^.]*\z/', '', $name );
 		$name = trim( str_replace( '.', '-', (string) $name ), '-_ ' );
-		$name = 1 === preg_match( '/\A.{1,80}/us', $name, $cut ) ? rtrim( $cut[0], '-_ ' ) : '';
+		$name = 1 === preg_match( '/\A.{1,50}/us', $name, $cut ) ? rtrim( $cut[0], '-_ ' ) : '';
 		return '' !== $name ? $name : 'image';
 	}
 
@@ -451,6 +452,8 @@ final class WPCMCP_Media_Upload {
 				'orderby'        => 'ID',
 				'order'          => 'ASC',
 				'fields'         => 'ids',
+				// Another request may have stored the file since this one last asked.
+				'cache_results'  => false,
 				'meta_key'       => self::SOURCE_META,
 				'meta_value'     => $sha256,
 			)
