@@ -10,10 +10,23 @@ namespace Elementor {
 }
 
 namespace Elementor\Core\Files\CSS {
+	/** As in 4.4.4: create() gives one object per request, and the rules of an object only accumulate. */
 	class Post {
-		public static function create( $post_id ) { return new self(); }
-		public function update() {}
-		public function delete() {}
+		public static $cached = array();
+		public static $css    = array(); // Post ID => the element IDs in its stylesheet.
+		private $post_id;
+		private $rules = array();
+		public function __construct( $post_id ) { $this->post_id = (int) $post_id; }
+		public static function create( $post_id ) {
+			if ( ! isset( self::$cached[ $post_id ] ) ) { self::$cached[ $post_id ] = new self( $post_id ); }
+			return self::$cached[ $post_id ];
+		}
+		public function update() {
+			preg_match_all( '/"id":"([a-z0-9]+)"/', (string) \get_post_meta( $this->post_id, '_elementor_data', true ), $match );
+			$this->rules = array_values( array_unique( array_merge( $this->rules, $match[1] ) ) );
+			self::$css[ $this->post_id ] = $this->rules;
+		}
+		public function delete() { unset( self::$css[ $this->post_id ] ); }
 	}
 }
 
@@ -113,6 +126,8 @@ namespace {
 		wps_reset();
 		register_post_type( 'page' );
 		register_post_type( 'elementor_library' );
+		\Elementor\Core\Files\CSS\Post::$cached = array();
+		\Elementor\Core\Files\CSS\Post::$css    = array();
 		\Elementor\Plugin::$instance            = new \Elementor\Plugin();
 		\Elementor\Plugin::$instance->documents = new EL5_Documents();
 		\Elementor\Plugin::$instance->frontend  = new EL5_Frontend();
@@ -264,6 +279,8 @@ namespace {
 		check( "$what: rolled back", 'wpcmcp_write_failed' === code( $r ) && $case[2] === err( $r, 'cause' ) && true === err( $r, 'rolled_back' ), $r );
 		check( "$what: exact old tree, template and status", el5_tree() === el5_data() && 'elementor_canvas' === get_post_meta( 5, '_wp_page_template', true ) && 'publish' === get_post( 5 )->post_status );
 		check( "$what: buffers, document, cache and audit are clean", $level === ob_get_level() && null === \Elementor\Plugin::$instance->documents->get_current() && ! metadata_exists( 'post', 5, '_elementor_element_cache' ) && 'rolled_back' === last_audit( 'status' ), last_audit( 'status' ) );
+		check( "$what: the page CSS has no rules of the change that was taken back", array( 'aaaaaaa', 'bbbbbbb', 'ccccccc', 'ddddddd', 'eeeeeee', 'fffffff' ) === \Elementor\Core\Files\CSS\Post::$css[5], \Elementor\Core\Files\CSS\Post::$css );
+		check( "$what: no page cache, no purge suggestion", null === err( $r, 'cache_purge_suggested' ), $r );
 		check( "$what: no paths in the error", false === strpos( serialize( is_wp_error( $r ) ? $r->get_error_data() : $r ), 'secret' ) );
 	}
 
@@ -331,6 +348,13 @@ namespace {
 	check( 'a dry run suggests no purge', ! is_wp_error( $dry ) && ! isset( $dry['cache_purge_suggested'] ), $dry );
 	$r = el5_apply( array( el5_add() ), EL5_LIVE );
 	check( 'a page cache: the page is suggested', ! is_wp_error( $r ) && array( 'post_ids' => array( 5 ) ) === $r['cache_purge_suggested'], $r );
+	// The new tree was live until it was taken back, so a page cache may hold it.
+	el5_setup();
+	\Elementor\Plugin::$instance->frontend->mode = 'drop_new';
+	$r = el5_apply( array( el5_add() ), EL5_LIVE );
+	check( 'a write that was taken back suggests the purge too', 'wpcmcp_write_failed' === code( $r ) && true === err( $r, 'rolled_back' ) && 500 === err( $r, 'status' ) && array( 'post_ids' => array( 5 ) ) === err( $r, 'cache_purge_suggested' ), $r );
+	$r = el5_apply( array( el5_add() ), EL5_LIVE, 'stale' );
+	check( 'a conflict suggests no purge', 'wpcmcp_edit_conflict' === code( $r ) && null === err( $r, 'cache_purge_suggested' ), $r );
 	el5_setup( 'draft' );
 	$r = el5_apply( array( el5_add() ) );
 	check( 'a draft gets no suggestion', ! is_wp_error( $r ) && ! isset( $r['cache_purge_suggested'] ), $r );
