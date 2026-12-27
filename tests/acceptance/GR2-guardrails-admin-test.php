@@ -112,13 +112,28 @@ check( 'add area rule', 'added' === t_add( 'area', array( 'area' => 'kit' ) ) );
 
 /* The ability list holds registered writes only. */
 t_reset();
-foreach ( array( WPT_PREFIX . 'demo-write' => false, WPT_PREFIX . 'demo-read' => true, 'acme/do-thing' => false, 'core/get-site-info' => true ) as $name => $readonly ) {
-	wp_register_ability( $name, array( 'label' => 'x', 'description' => 'x', 'category' => 'x', 'execute_callback' => '__return_true', 'permission_callback' => '__return_true', 'meta' => array( 'annotations' => array( 'readonly' => $readonly ) ) ) );
+// The harness does not boot the guardrails here, so their first layer is added by hand.
+add_filter( 'wp_register_ability_args', array( $G, 'filter_ability_args' ), PHP_INT_MAX, 2 );
+foreach ( array( WPT_PREFIX . 'demo-write' => false, WPT_PREFIX . 'demo-unknown' => true, 'acme/do-thing' => false, 'core/get-site-info' => true, 'woocommerce/products-query' => true, 'woocommerce/product-update' => false ) as $name => $readonly ) {
+	wp_register_ability( $name, array( 'label' => 'x', 'description' => 'x', 'category' => 'x', 'input_schema' => array( 'type' => 'object' ), 'execute_callback' => '__return_true', 'permission_callback' => '__return_true', 'meta' => array( 'annotations' => array( 'readonly' => $readonly ) ) ) );
 }
-wp_register_ability( 'acme/write-two', array( 'label' => 'x', 'description' => 'x', 'category' => 'x', 'execute_callback' => '__return_true', 'permission_callback' => '__return_true' ) );
+wp_register_ability( 'acme/write-two', array( 'label' => 'x', 'description' => 'x', 'category' => 'x', 'input_schema' => array( 'type' => 'object' ), 'execute_callback' => '__return_true', 'permission_callback' => '__return_true' ) );
 $html = t_render();
 check( 'a registered write is offered', false !== strpos( $html, '<option value="acme/write-two">' ), $html );
-check( 'a read is not offered', false === strpos( $html, 'value="' . WPT_PREFIX . 'demo-read"' ) && false === strpos( $html, 'value="' . WPT_PREFIX . 'guardrail-list"' ) && false === strpos( $html, 'value="core/get-site-info"' ) );
+check( 'a read is not offered', false === strpos( $html, 'value="' . WPT_PREFIX . 'guardrail-list"' ) && false === strpos( $html, 'value="core/get-site-info"' ) );
+check( 'a bridged read is not offered, a bridged write is', false === strpos( $html, 'value="woocommerce/products-query"' ) && false !== strpos( $html, 'value="woocommerce/product-update"' ) );
+check( 'a bridged read cannot be posted', 'invalid' === t_add( 'ability', array( 'ability' => 'woocommerce/products-query' ) ) && null === t_stored() );
+// The guardrails trust a readonly annotation only from a known tool, so a rule on this one does refuse calls.
+check( 'an unknown tool that calls itself a read is offered', false !== strpos( $html, 'value="' . WPT_PREFIX . 'demo-unknown"' ) );
+// Every offered name is one that a rule really refuses, and every other name is one that it does not.
+foreach ( wp_get_abilities() as $ability ) {
+	$name = $ability->get_name();
+	update_option( 'wpcmcp_guardrails', array( 'version' => 1, 'rules' => array( array( 'id' => 'r', 'type' => 'ability', 'value' => $name, 'note' => '' ) ), 'managed_code' => 'allow' ) );
+	$run = $ability->execute( array() );
+	$refused = is_wp_error( $run ) && 'wpcmcp_guardrail_blocked' === $run->get_error_code();
+	check( "the list agrees with the guardrails: $name", $refused === ( false !== strpos( $html, '<option value="' . $name . '">' ) ), $run );
+}
+delete_option( 'wpcmcp_guardrails' );
 check( 'add a registered write', 'added' === t_add( 'ability', array( 'ability' => 'acme/write-two' ) ) && 'acme/write-two' === $G::rules()[0]['value'], t_stored() );
 
 /* Bad values are refused. */
