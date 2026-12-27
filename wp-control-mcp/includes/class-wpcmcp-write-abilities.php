@@ -59,7 +59,7 @@ final class WPCMCP_Write_Abilities {
 		}
 		if('publish'===$page->post_status){$request_id=WPCMCP_Audit::log('wordpress-publish-page','publish','page',$page->ID,WPCMCP_Page_Support::audit_state($page),WPCMCP_Page_Support::audit_state($page),'success');return array('page'=>WPCMCP_Page_Support::page_details($page),'audit_request_id'=>$request_id);}
 		if(!in_array($page->post_status,array('draft','pending','private'),true)){return new WP_Error('wpcmcp_invalid_publish_state',__('This page status cannot be published by this ability.','wp-control-mcp'),array('status'=>409));}
-		$require_preflight = isset( $input['require_preflight'] ) && true === $input['require_preflight'];
+		$require_preflight = isset( $input['require_preflight'] ) && WPCMCP_Guard::flag( $input, 'require_preflight' );
 		$preflight_options = array();
 		foreach ( array( 'expected_template', 'expected_sidebar' ) as $key ) {
 			if ( isset( $input[ $key ] ) ) {
@@ -119,7 +119,13 @@ final class WPCMCP_Write_Abilities {
 				return new WP_Error( 'wpcmcp_elementor_hash_conflict', __( 'The Elementor document changed during preflight. Run elementor-preview-check again before publishing.', 'wp-control-mcp' ), array( 'status' => 409 ) );
 			}
 		}
-		$before=WPCMCP_Page_Support::audit_state($page);$result=wp_update_post(array('ID'=>$page->ID,'post_status'=>'publish'),true);
+		$before = WPCMCP_Page_Support::audit_state( $page );
+		try {
+			$result = wp_update_post( array( 'ID' => $page->ID, 'post_status' => 'publish' ), true );
+		} catch ( Throwable $error ) {
+			// Transition hooks of other plugins run after the status is stored. Their messages can hold private details.
+			$result = new WP_Error( 'wpcmcp_publish_failed', __( 'A plugin failed while the page was being published. Check actual_status before trying again.', 'wp-control-mcp' ), array( 'status' => 500 ) );
+		}
 		if(is_wp_error($result)){$failed_page=get_post($page->ID);$failed_after=WPCMCP_Page_Support::audit_state($failed_page);$error_data=$result->get_error_data();$error_data=is_array($error_data)?$error_data:array();$error_data['actual_status']=$failed_page?(string)$failed_page->post_status:'';WPCMCP_Audit::log('wordpress-publish-page','publish','page',$page->ID,$before,$failed_after,'failed',$result->get_error_message());return new WP_Error($result->get_error_code(),$result->get_error_message(),$error_data);}
 		$after_page=get_post($page->ID);$request_id=WPCMCP_Audit::log('wordpress-publish-page','publish','page',$page->ID,$before,WPCMCP_Page_Support::audit_state($after_page),'success');
 		return array('page'=>WPCMCP_Page_Support::page_details($after_page),'audit_request_id'=>$request_id);

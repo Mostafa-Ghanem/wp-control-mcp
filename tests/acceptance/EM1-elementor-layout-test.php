@@ -546,6 +546,7 @@ namespace {
 		em1_seed_builder_page( 200 + $i, 'elementor_header_footer' );
 	}
 	$dry_conv = call( 'elementor-page-create', array( 'title' => 'Convention Shift Page', 'dry_run' => true ) );
+	check( 'empty layout hints encode as an object', ! is_wp_error( $dry_conv ) && '{}' === json_encode( $dry_conv['layout_hints'] ) && '{}' === json_encode( $dry_conv['before']['layout_hints'] ), $dry_conv );
 	check( 'dry_run resolves initial elementor_header_footer', ! is_wp_error( $dry_conv ) && 'elementor_header_footer' === $dry_conv['template'], $dry_conv );
 	// Flip majority to elementor_canvas before confirm.
 	for ( $i = 1; $i <= 4; $i++ ) {
@@ -563,6 +564,14 @@ namespace {
 	em1_seed_builder_page( 303, 'default', array( 'elements' => array( array( 'id' => 's3', 'elType' => 'section', 'elements' => array() ) ) ) );
 	$d_sec = WPCMCP_Elementor_Layout::detect();
 	check( 'active containers with only section pages reports mode section', 'section' === $d_sec['mode'] && true === $d_sec['containers_active'], $d_sec );
+	$deep = array( 'id' => 'x', 'elType' => 'widget', 'elements' => array() );
+	for ( $i = 0; $i < 12; $i++ ) {
+		$deep = array( 'id' => 'x', 'elType' => 'section', 'elements' => array( $deep ) );
+	}
+	foreach ( em1_page_ids() as $id ) {
+		update_post_meta( $id, '_elementor_data', wp_slash( wp_json_encode( array( $deep ) ) ) );
+	}
+	check( 'deeply nested pages still count for the mode', 'section' === WPCMCP_Elementor_Layout::detect()['mode'] );
 
 	em1_seed_builder_page( 304, 'default', array( 'elements' => array( array( 'id' => 'c1', 'elType' => 'container', 'elements' => array() ) ) ) );
 	$d_mix = WPCMCP_Elementor_Layout::detect();

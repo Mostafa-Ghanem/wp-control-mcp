@@ -173,6 +173,16 @@ final class WPCMCP_Elementor_Page_Create {
 		$result['starter']              = $starter;
 		$result['language']             = $language;
 
+		// An empty PHP array encodes as a JSON list, but these are objects in the output schema.
+		foreach ( array( 'before', 'after' ) as $side ) {
+			if ( isset( $result[ $side ]['layout_hints'] ) && array() === $result[ $side ]['layout_hints'] ) {
+				$result[ $side ]['layout_hints'] = new stdClass();
+			}
+		}
+		if ( array() === $result['layout_hints'] ) {
+			$result['layout_hints'] = new stdClass();
+		}
+
 		return $result;
 	}
 

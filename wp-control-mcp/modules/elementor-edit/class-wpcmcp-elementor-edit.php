@@ -87,7 +87,7 @@ final class WPCMCP_Elementor_Edit {
 		$input      = is_array( $input ) ? $input : array();
 		$post_id    = isset( $input['post_id'] ) ? absint( $input['post_id'] ) : 0;
 		$operations = isset( $input['operations'] ) ? $input['operations'] : null;
-		$require_preflight = isset( $input['require_preflight'] ) && true === $input['require_preflight'];
+		$require_preflight = WPCMCP_Guard::flag( $input, 'require_preflight' );
 		$preflight_options = array();
 		foreach ( array( 'expected_template', 'expected_sidebar' ) as $key ) {
 			if ( isset( $input[ $key ] ) ) {

@@ -211,7 +211,7 @@ final class WPCMCP_Elementor_Preview {
 		$expect_ids  = isset( $input['expect_ids'] ) && is_array( $input['expect_ids'] ) ? array_slice( $input['expect_ids'], 0, self::MAX_EXPECT_IDS ) : array();
 		$expect_text = isset( $input['expect_text'] ) && is_array( $input['expect_text'] ) ? array_slice( $input['expect_text'], 0, self::MAX_EXPECT_TEXT ) : array();
 		$check_live  = ! empty( $input['check_live'] );
-		$do_preflight = isset( $input['preflight'] ) && true === $input['preflight'];
+		$do_preflight = isset( $input['preflight'] ) && WPCMCP_Guard::flag( $input, 'preflight' );
 		$preflight_options = array();
 		foreach ( array( 'expected_template', 'expected_sidebar' ) as $key ) {
 			if ( isset( $input[ $key ] ) ) {

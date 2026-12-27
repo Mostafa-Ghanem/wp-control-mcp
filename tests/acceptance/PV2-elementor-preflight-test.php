@@ -20,7 +20,16 @@ namespace Elementor\Core\Files\CSS {
 }
 
 namespace {
-	require __DIR__ . '/../lib/harness.php';
+	/* The shared stubs, with a wp_update_post() whose transition hooks can throw after the status is stored. */
+	$pv2_lib = dirname( __DIR__ ) . '/lib';
+	eval( '?>' . str_replace( 'function wp_update_post(', 'function pv2_stub_update_post(', file_get_contents( "$pv2_lib/wp-stubs.php" ), $pv2_swapped ) );
+	if ( 1 !== $pv2_swapped ) { echo "FAIL: tests/lib changed\n"; exit( 1 ); }
+	function wp_update_post( $p, $wp_error = false ) {
+		$r = pv2_stub_update_post( $p, $wp_error );
+		if ( ! empty( $GLOBALS['pv2_throw_on_publish'] ) ) { throw new RuntimeException( 'private hook detail' ); }
+		return $r;
+	}
+	eval( '?>' . str_replace( array( "require_once __DIR__ . '/wp-stubs.php';", '__DIR__' ), array( '', var_export( $pv2_lib, true ) ), file_get_contents( "$pv2_lib/harness.php" ) ) );
 
 	$GLOBALS['pv2_http_calls'] = array();
 	$GLOBALS['pv2_http_response'] = array( 'response' => array( 'code' => 200 ), 'headers' => array( 'content-type' => 'image/png' ), 'body' => 'x' );
@@ -42,8 +51,11 @@ namespace {
 	class WPCMCP_Elementor_Layout {
 		public static function detect( $language = '' ) {
 			$GLOBALS['pv2_layout_detect_calls']++;
-			return array( 'template' => 'elementor_canvas', 'sidebar' => 'no-sidebar', 'mode' => 'container' );
+			$GLOBALS['pv2_layout_language'] = $language;
+			return $GLOBALS['pv2_layout'];
 		}
+		public static function default_template() { return $GLOBALS['pv2_kit_template']; }
+		public static function is_astra_compatible_template( $template ) { return ! in_array( $template, array( 'elementor_canvas', 'elementor_header_footer', 'elementor_theme' ), true ); }
 	}
 
 	class PV2_Document {
@@ -94,10 +106,19 @@ namespace {
 			$document = $documents->get( $post_id );
 			$documents->switch_to_document( $document );
 			$data = apply_filters( 'elementor/frontend/builder_content_data', $document->get_elements_data(), $post_id );
+			// Like Elementor's element cache: a stored render wins over the data, and a new render is stored. Core runs these filters.
+			$short = apply_filters( 'get_post_metadata', null, $post_id, '_elementor_element_cache', true, 'post' );
+			$cached = null === $short ? get_post_meta( $post_id, '_elementor_element_cache', true ) : ( is_array( $short ) ? $short[0] : $short );
+			if ( is_array( $cached ) && isset( $cached['html'] ) ) {
+				$documents->restore_document();
+				return $cached['html'];
+			}
 			$css = apply_filters( 'elementor/frontend/builder_content/before_enqueue_css_file', new PV2_CssFile( $post_id ) );
 			$css->enqueue();
 			if ( $with_css ) { $css->print_css(); }
-			update_post_meta( $post_id, '_elementor_element_cache', 'changed-by-render' );
+			if ( null === apply_filters( 'update_post_metadata', null, $post_id, '_elementor_element_cache', 'changed-by-render', '' ) ) {
+				update_post_meta( $post_id, '_elementor_element_cache', 'changed-by-render' );
+			}
 			$this->last_tree = $data;
 			$html = $this->tree_html( $data );
 			if ( $GLOBALS['pv2_fail_title'] && $this->has_title( $data, $GLOBALS['pv2_fail_title'] ) ) {
@@ -181,6 +202,8 @@ namespace {
 		$GLOBALS['pv2_fail_title'] = '';
 		$GLOBALS['pv2_fail_after_first_render'] = false;
 		$GLOBALS['pv2_layout_detect_calls'] = 0;
+		$GLOBALS['pv2_layout'] = array( 'template' => 'elementor_canvas', 'template_source' => 'site_pages', 'sidebar' => 'no-sidebar', 'mode' => 'container' );
+		$GLOBALS['pv2_kit_template'] = 'default';
 		$GLOBALS['pv2_css_enqueue_calls'] = 0;
 		$GLOBALS['pv2_css_print_calls'] = 0;
 		$GLOBALS['pv2_css_path'] = __FILE__;
@@ -365,12 +388,79 @@ namespace {
 	unset( $budget_widget );
 	update_post_meta( 5, '_elementor_data', wp_slash( wp_json_encode( $budget_tree ) ) );
 	$budget_check = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
-	check( 'shared asset budget caps probes and makes strict result inconclusive', 'inconclusive' === $budget_check['preflight']['status'] && 5 === $budget_check['preflight']['assets']['probed'] && 1 === $budget_check['preflight']['assets']['budget_exhausted'] && 5 === count( $GLOBALS['pv2_http_calls'] ), $budget_check );
+	check( 'shared asset budget caps probes and reports it without blocking', 'pass' === $budget_check['preflight']['status'] && '' === $budget_check['preflight']['code'] && 'inconclusive' === $budget_check['preflight']['checks']['assets']['status'] && 5 === $budget_check['preflight']['assets']['probed'] && 1 === $budget_check['preflight']['assets']['budget_exhausted'] && 5 === count( $GLOBALS['pv2_http_calls'] ), $budget_check );
 
 	pv2_setup();
 	$layout_match = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true, 'expected_template' => 'elementor_canvas', 'expected_sidebar' => 'no-sidebar' ) );
 	$layout_fail = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true, 'expected_template' => 'default' ) );
 	check( 'explicit template and sidebar expectations are checked', isset( $layout_match['preflight']['status'], $layout_fail['preflight']['status'], $layout_fail['preflight']['checks']['layout']['code'] ) && 'pass' === $layout_match['preflight']['status'] && 'fail' === $layout_fail['preflight']['status'] && 'wpcmcp_preflight_template_mismatch' === $layout_fail['preflight']['checks']['layout']['code'], array( $layout_match, $layout_fail ) );
+
+	// Elementor's element cache holds the live tree and must be neither read nor written by a candidate render.
+	pv2_setup();
+	$cache = array( 'html' => '<div data-id="aaaaaaa"></div><div data-id="bbbbbbb">Saved title</div>', 'path' => 'a\\b' );
+	$GLOBALS['wps']['meta'][5]['_elementor_element_cache'] = $cache;
+	$dry = WPCMCP_Elementor_Edit::edit( pv2_edit_input( array( 'dry_run' => true, 'require_preflight' => true ) ) );
+	check( 'a candidate render ignores the cached live render', ! is_wp_error( $dry ) && 'pass' === $dry['preflight']['status'], $dry );
+	check( 'a candidate render leaves the live cache byte for byte', $cache === $GLOBALS['wps']['meta'][5]['_elementor_element_cache'], $GLOBALS['wps']['meta'][5]['_elementor_element_cache'] );
+	check( 'the cache filters are gone after the render', null === apply_filters( 'get_post_metadata', null, 5, '_elementor_element_cache', true, 'post' ) && null === apply_filters( 'update_post_metadata', null, 5, '_elementor_element_cache', 'x', '' ) );
+
+	// REST accepts "true" and 1 for a boolean.
+	pv2_setup();
+	$GLOBALS['pv2_fail_title'] = 'Planned title';
+	foreach ( array( 'true', 1 ) as $flag ) {
+		$r = pv2_apply( pv2_edit_input( array( 'require_preflight' => $flag ) ) );
+		check( 'require_preflight ' . json_encode( $flag ) . ' is not skipped by an edit', 'wpcmcp_elementor_preflight_failed' === code( $r ), $r );
+		$r = WPCMCP_Write_Abilities::publish_page( array( 'page_id' => 5, 'confirm' => true, 'expected_modified_gmt' => get_post( 5 )->post_modified_gmt, 'require_preflight' => $flag ) );
+		check( 'require_preflight ' . json_encode( $flag ) . ' is not skipped by a publish', 'wpcmcp_elementor_hash_required' === code( $r ), $r );
+	}
+	$r = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => 'true' ) );
+	check( 'preflight "true" is not skipped by the preview', ! is_wp_error( $r ) && isset( $r['preflight'] ), $r );
+
+	// Elementor deletes the page CSS on save and builds it on the next view.
+	pv2_setup();
+	$GLOBALS['pv2_css_path'] = '';
+	delete_post_meta( 5, '_elementor_css' );
+	$r = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'CSS that is not built yet does not fail', 'pass' === $r['preflight']['status'] && 'wpcmcp_preflight_css_pending' === $r['preflight']['checks']['css']['code'], $r );
+	update_post_meta( 5, '_elementor_css', array( 'status' => 'file' ) );
+	$dry = WPCMCP_Elementor_Edit::edit( pv2_edit_input( array( 'dry_run' => true, 'require_preflight' => true ) ) );
+	check( 'a planned tree is not judged by the CSS of the stored one', ! is_wp_error( $dry ) && 'pass' === $dry['preflight']['status'], $dry );
+
+	// Layout evidence.
+	pv2_setup();
+	$GLOBALS['pv2_layout'] = array( 'template' => 'default', 'template_source' => 'default', 'sidebar' => null, 'mode' => 'container' );
+	$r = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'no site convention is no evidence against a template', 'pass' === $r['preflight']['status'], $r );
+	pv2_setup();
+	$GLOBALS['pv2_layout']['template_source'] = 'kit';
+	$GLOBALS['pv2_kit_template'] = 'elementor_canvas';
+	update_post_meta( 5, '_wp_page_template', 'default' );
+	$r = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'a page that inherits the kit template matches it', 'pass' === $r['preflight']['status'] && 'elementor_canvas' === $r['preflight']['layout']['template'], $r );
+	$GLOBALS['pv2_kit_template'] = 'default';
+	$r = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'a template that differs from the site convention fails', 'wpcmcp_preflight_template_mismatch' === $r['preflight']['code'], $r );
+	pv2_setup();
+	delete_post_meta( 5, 'site-sidebar-layout' );
+	$r = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'a template without a sidebar needs no sidebar value', 'pass' === $r['preflight']['status'], $r );
+	$GLOBALS['wps']['posts'][5]->post_type = 'elementor_library';
+	update_post_meta( 5, '_wp_page_template', 'default' );
+	$r = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'the page convention is not applied to templates', ! is_wp_error( $r ) && 'pass' === $r['preflight']['status'], $r );
+	pv2_setup();
+	$language = static function ( $value, $args ) { return 5 === $args['element_id'] ? (object) array( 'language_code' => 'ar' ) : $value; };
+	add_filter( 'wpml_element_language_details', $language, 10, 2 );
+	WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'the convention of the page language is used', 'ar' === $GLOBALS['pv2_layout_language'], $GLOBALS['pv2_layout_language'] );
+	remove_filter( 'wpml_element_language_details', $language, 10 );
+
+	// A transition hook that throws after the status changed.
+	pv2_setup();
+	$GLOBALS['pv2_throw_on_publish'] = true;
+	$r = WPCMCP_Write_Abilities::publish_page( array( 'page_id' => 5, 'confirm' => true, 'expected_modified_gmt' => get_post( 5 )->post_modified_gmt ) );
+	$GLOBALS['pv2_throw_on_publish'] = false;
+	check( 'a throwing publish hook reports the real status', 'wpcmcp_publish_failed' === code( $r ) && 'publish' === err( $r, 'actual_status' ) && false === strpos( $r->get_error_message(), 'private' ), $r );
 
 	pv2_setup();
 	$generic = call( 'content-set-status', array( 'post_id' => 5, 'status' => 'publish', 'confirm' => true, 'expected_state_hash' => 'x' ) );

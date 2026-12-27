@@ -314,6 +314,16 @@ final class WPCMCP_Elementor_Layout {
 		);
 	}
 
+	/**
+	 * The template that a page set to "default" gets from the active kit, or "default" for the theme's own.
+	 *
+	 * @return string
+	 */
+	public static function default_template() {
+		$template = self::kit_default_template( self::recognized_templates() );
+		return '' !== $template ? $template : 'default';
+	}
+
 	private static function kit_default_template( $recognized ) {
 		$kit_id = absint( get_option( 'elementor_active_kit', 0 ) );
 		if ( $kit_id <= 0 ) {
@@ -396,7 +406,7 @@ final class WPCMCP_Elementor_Layout {
 			if ( ! is_string( $raw ) || '' === $raw || strlen( $raw ) > self::MAX_DATA_BYTES ) {
 				continue;
 			}
-			$nodes = json_decode( $raw, true, 16 );
+			$nodes = json_decode( $raw, true );
 			if ( ! is_array( $nodes ) ) {
 				continue;
 			}

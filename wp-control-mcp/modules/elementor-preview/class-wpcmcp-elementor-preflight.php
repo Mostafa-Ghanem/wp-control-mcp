@@ -90,8 +90,6 @@ final class WPCMCP_Elementor_Preflight {
 		$had_post      = array_key_exists( 'post', $GLOBALS );
 		$previous_post = $had_post ? $GLOBALS['post'] : null;
 		$previous_doc  = is_object( $documents ) && is_callable( array( $documents, 'get_current' ) ) ? $documents->get_current() : null;
-		$had_cache     = function_exists( 'metadata_exists' ) && metadata_exists( 'post', $post_id, '_elementor_element_cache' );
-		$cache         = get_post_meta( $post_id, '_elementor_element_cache', true );
 		$filter_seen   = false;
 		$css_isolated  = false;
 		$warnings      = array( 'warning' => 0, 'notice' => 0, 'deprecated' => 0 );
@@ -116,6 +114,19 @@ final class WPCMCP_Elementor_Preflight {
 			return is_object( $checked ) && (int) $checked->ID === $post_id ? false : $required;
 		};
 
+		// Elementor prints a cached render of the live tree when there is one, and stores the render of the candidate as that cache.
+		$cache_read  = static function ( $value, $object_id, $meta_key ) use ( $post_id ) {
+			return (int) $object_id === $post_id && '_elementor_element_cache' === $meta_key ? array( '' ) : $value;
+		};
+		$cache_write = static function ( $check, $object_id, $meta_key ) use ( $post_id ) {
+			return (int) $object_id === $post_id && 0 === strpos( (string) $meta_key, '_elementor_' ) ? false : $check;
+		};
+		$write_hooks = array( 'add_post_metadata', 'update_post_metadata', 'delete_post_metadata' );
+
+		add_filter( 'get_post_metadata', $cache_read, PHP_INT_MAX, 3 );
+		foreach ( $write_hooks as $hook ) {
+			add_filter( $hook, $cache_write, PHP_INT_MAX, 3 );
+		}
 		add_filter( 'elementor/frontend/builder_content_data', $data_filter, PHP_INT_MAX, 2 );
 		add_filter( 'elementor/frontend/builder_content/before_enqueue_css_file', $css_filter, PHP_INT_MAX, 1 );
 		add_filter( 'post_password_required', $password_filter, PHP_INT_MAX, 2 );
@@ -182,10 +193,9 @@ final class WPCMCP_Elementor_Preflight {
 				}
 			}
 			self::restore_document( $documents, $previous_doc );
-			if ( $had_cache ) {
-				update_post_meta( $post_id, '_elementor_element_cache', $cache );
-			} else {
-				delete_post_meta( $post_id, '_elementor_element_cache' );
+			remove_filter( 'get_post_metadata', $cache_read, PHP_INT_MAX );
+			foreach ( $write_hooks as $hook ) {
+				remove_filter( $hook, $cache_write, PHP_INT_MAX );
 			}
 		}
 
@@ -233,7 +243,7 @@ final class WPCMCP_Elementor_Preflight {
 			}
 		}
 		$widgets_ok = $render_ok && array() === $missing;
-		$css = self::check_css( (int) $post->ID );
+		$css = self::check_css( (int) $post->ID, $elements );
 		$assets = self::check_assets( $inspect_html, $post );
 		$layout = self::check_layout( $post, $options );
 		$checks = array(
@@ -249,7 +259,7 @@ final class WPCMCP_Elementor_Preflight {
 
 		$status = self::overall_status( $checks );
 		$code   = '';
-		foreach ( $checks as $check ) {
+		foreach ( 'pass' === $status ? array() : $checks as $check ) {
 			if ( 'pass' !== $check['status'] && '' !== $check['code'] ) {
 				$code = $check['code'];
 				break;
@@ -322,11 +332,13 @@ final class WPCMCP_Elementor_Preflight {
 		return WPCMCP_Guard::state_hash( $state );
 	}
 
-	private static function check_css( $post_id ) {
-		$method = (string) get_option( 'elementor_css_print_method', 'external' );
-		$mode   = 'internal' === $method ? 'inline' : ( 'external' === $method ? 'external' : '' );
-		if ( '' === $mode ) {
-			return self::check( 'inconclusive', 'wpcmcp_preflight_css_mode_unsupported', 0 );
+	private static function check_css( $post_id, $elements ) {
+		// Elementor treats every value other than internal as external files.
+		$mode   = 'internal' === (string) get_option( 'elementor_css_print_method', 'external' ) ? 'inline' : 'external';
+		$stored = class_exists( 'WPCMCP_Elementor_Support' ) ? WPCMCP_Elementor_Support::get_raw_data( $post_id ) : null;
+		if ( is_array( $stored ) && $stored !== $elements ) {
+			// The stored CSS belongs to the stored tree. Saving the candidate builds its own.
+			return self::check( 'pass', 'wpcmcp_preflight_css_pending', 0 );
 		}
 		$file_exists = false;
 		if ( class_exists( '\Elementor\Core\Files\CSS\Post' ) ) {
@@ -344,6 +356,10 @@ final class WPCMCP_Elementor_Preflight {
 		$meta_status = is_array( $meta ) && isset( $meta['status'] ) ? (string) $meta['status'] : '';
 		if ( 'empty' === $meta_status ) {
 			return self::check( 'pass', '', 0 );
+		}
+		if ( '' === $meta_status && ! $file_exists ) {
+			// Elementor deletes the CSS on save and builds it on the next view.
+			return self::check( 'pass', 'wpcmcp_preflight_css_pending', 0 );
 		}
 		if ( 'external' === $mode && ! $file_exists ) {
 			return self::check( 'fail', 'wpcmcp_preflight_css_missing', 0 );
@@ -553,19 +569,35 @@ final class WPCMCP_Elementor_Preflight {
 	private static function check_layout( $post, $options ) {
 		$detected = null;
 		$detect_failed = false;
-		if ( class_exists( 'WPCMCP_Elementor_Layout' ) && is_callable( array( 'WPCMCP_Elementor_Layout', 'detect' ) ) ) {
+		$has_expectation = isset( $options['expected_template'] ) || isset( $options['expected_sidebar'] );
+		// The site convention comes from pages, so it says nothing about templates and other types.
+		if ( ( $has_expectation || 'page' === (string) $post->post_type ) && class_exists( 'WPCMCP_Elementor_Layout' ) && is_callable( array( 'WPCMCP_Elementor_Layout', 'detect' ) ) ) {
 			try {
-				$detected = WPCMCP_Elementor_Layout::detect();
+				$detected = WPCMCP_Elementor_Layout::detect( self::language( $post ) );
 			} catch ( Throwable $error ) {
 				unset( $error );
 				$detect_failed = true;
 			}
 		}
 		$actual_template = function_exists( 'get_page_template_slug' ) ? (string) get_page_template_slug( $post ) : (string) get_post_meta( $post->ID, '_wp_page_template', true );
-		$actual_template = '' === $actual_template || 'default' === $actual_template ? 'default' : $actual_template;
+		$stored_template = '' === $actual_template ? 'default' : $actual_template;
+		$actual_template = $stored_template;
+		if ( 'default' === $actual_template && is_callable( array( 'WPCMCP_Elementor_Layout', 'default_template' ) ) ) {
+			$actual_template = (string) WPCMCP_Elementor_Layout::default_template();
+		}
 		$actual_sidebar = (string) get_post_meta( $post->ID, 'site-sidebar-layout', true );
 		$expected_template = isset( $options['expected_template'] ) ? (string) $options['expected_template'] : '';
 		$expected_sidebar = isset( $options['expected_sidebar'] ) ? (string) $options['expected_sidebar'] : '';
+		if ( is_array( $detected ) && 'page' !== (string) $post->post_type ) {
+			$detected['template'] = $detected['sidebar'] = null;
+		}
+		if ( is_array( $detected ) && ( ! isset( $detected['template_source'] ) || ! in_array( $detected['template_source'], array( 'site_pages', 'kit' ), true ) ) ) {
+			// The fallback value is not a convention of this site.
+			$detected['template'] = null;
+		}
+		if ( is_array( $detected ) && is_callable( array( 'WPCMCP_Elementor_Layout', 'is_astra_compatible_template' ) ) && ! WPCMCP_Elementor_Layout::is_astra_compatible_template( $actual_template ) ) {
+			$detected['sidebar'] = null;
+		}
 		$detected_template = is_array( $detected ) && isset( $detected['template'] ) && in_array( (string) $detected['template'], self::TEMPLATES, true ) ? (string) $detected['template'] : '';
 		$detected_sidebar = is_array( $detected ) && isset( $detected['sidebar'] ) && in_array( (string) $detected['sidebar'], self::SIDEBARS, true ) ? (string) $detected['sidebar'] : '';
 		$mode = is_array( $detected ) && isset( $detected['mode'] ) && is_string( $detected['mode'] ) ? sanitize_key( $detected['mode'] ) : '';
@@ -576,7 +608,8 @@ final class WPCMCP_Elementor_Preflight {
 				return array( 'status' => 'inconclusive', 'code' => 'wpcmcp_preflight_template_unsupported', 'checked' => 0, 'template' => '', 'sidebar' => in_array( $actual_sidebar, self::SIDEBARS, true ) ? $actual_sidebar : '', 'mode' => $mode );
 			}
 			$checked++;
-			if ( $actual_template !== $expected ) {
+			// expected_template can name the saved choice or the template it resolves to.
+			if ( $actual_template !== $expected && ( '' === $expected_template || $stored_template !== $expected ) ) {
 				return array( 'status' => 'fail', 'code' => 'wpcmcp_preflight_template_mismatch', 'checked' => $checked, 'template' => $actual_template, 'sidebar' => in_array( $actual_sidebar, self::SIDEBARS, true ) ? $actual_sidebar : '', 'mode' => $mode );
 			}
 		}
@@ -599,6 +632,12 @@ final class WPCMCP_Elementor_Preflight {
 		return array( 'status' => 'pass', 'code' => '', 'checked' => $checked, 'template' => $actual_template, 'sidebar' => $actual_sidebar, 'mode' => $mode );
 	}
 
+	private static function language( $post ) {
+		$details = apply_filters( 'wpml_element_language_details', null, array( 'element_id' => (int) $post->ID, 'element_type' => (string) $post->post_type ) );
+		$details = is_object( $details ) ? get_object_vars( $details ) : $details;
+		return is_array( $details ) && isset( $details['language_code'] ) && is_string( $details['language_code'] ) ? $details['language_code'] : '';
+	}
+
 	private static function intentional_nonvisual( $tree, $id ) {
 		$type = isset( $tree['widget_types'][ $id ] ) ? (string) $tree['widget_types'][ $id ] : '';
 		return in_array( $type, array( 'spacer', 'divider', 'icon' ), true );
@@ -606,11 +645,12 @@ final class WPCMCP_Elementor_Preflight {
 
 	private static function overall_status( $checks ) {
 		$inconclusive = false;
-		foreach ( $checks as $check ) {
+		foreach ( $checks as $name => $check ) {
 			if ( 'fail' === $check['status'] ) {
 				return 'fail';
 			}
-			if ( 'inconclusive' === $check['status'] ) {
+			// Assets beyond the probe budget, or a site that cannot call itself, are reported but do not block.
+			if ( 'inconclusive' === $check['status'] && 'assets' !== $name ) {
 				$inconclusive = true;
 			}
 		}
