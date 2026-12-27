@@ -3,6 +3,7 @@
 defined( 'ABSPATH' ) || exit;
 
 require_once dirname( __DIR__, 2 ) . '/includes/class-wpcmcp-rank-math-onpage.php';
+require_once __DIR__ . '/class-wpcmcp-rank-math-seo-audit.php';
 
 /*
  * SEO title, meta description and canonical URL for every item that WPCMCP_Content_Read serves (posts, pages,
@@ -40,6 +41,7 @@ final class WPCMCP_SEO_Content {
 				'keywords'      => array( 'seo', 'meta title', 'meta description', 'canonical', 'yoast', 'rank math', 'product', 'custom post type' ),
 				'idempotent'    => true,
 			),
+			WPCMCP_Rank_Math_SEO_Audit::definition(),
 		);
 	}
 

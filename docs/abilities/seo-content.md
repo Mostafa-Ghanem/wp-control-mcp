@@ -4,7 +4,7 @@ Reads and writes the SEO title, meta description and canonical URL of every item
 
 ## Abilities
 
-Both need `edit_posts`. Both are reached through the meta endpoint, as every new ability is (see `docs/project-map.md`).
+The two content tools need `edit_posts`; `rank-math-seo-audit` needs `manage_options` (see below). All are reached through the meta endpoint, as every new ability is (see `docs/project-map.md`).
 
 | Ability | Mode | Input | Output |
 |---|---|---|---|
@@ -14,6 +14,27 @@ Both need `edit_posts`. Both are reached through the meta endpoint, as every new
 - Read the state with `seo-content-get`. To write, send its `state_hash` back as `expected_state_hash`, with `confirm: true`.
 - `dry_run: true` returns the current state and hash and writes nothing. It wins over `confirm`, so `expected_state_hash` is not needed. It still validates the fields you send. With no fields it returns `wpcmcp_no_changes`; use `seo-content-get` to read the state alone.
 - `updated_fields` lists the fields whose stored value changed. A field that already has the requested value is neither written nor listed. If every field already has its value, the call still makes a checkpoint and an audit entry, and `updated_fields` is empty.
+
+## rank-math-seo-audit
+
+A read-only list of SEO flags for published items. Class `WPCMCP_Rank_Math_SEO_Audit`, task T3 of v1.4.0. Needs Rank Math, `manage_options`, and `rank_math_onpage_general`, `rank_math_onpage_advanced` and `rank_math_onpage_snippet`.
+
+| Input | Meaning |
+|---|---|
+| `page` | from 1, default 1 |
+| `per_page` | 1–50, default 20 |
+| `post_type` | one public, viewable post type (not attachments). Default: all of them |
+| `language` | a WPML or Polylang language code. Refused without one of those plugins |
+| `only_issues` | default `false`. `true` keeps items with a missing title, description or focus keyword, or noindex |
+
+Output: `{page, per_page, has_more, items}`; each item is `{id, post_type, missing_title, missing_description, missing_focus_keyword, noindex, canonical_set, schema_type}`.
+
+- Only published items without a password, ordered by ID. All filters apply before paging. There is no total count.
+- `missing_*` and `canonical_set` look at the item's own stored value. An item with a missing title may still get one from the site's template.
+- `noindex` is the item's robots value if it has one, else the post type's custom robots setting, else the global one. It is `true` everywhere while the site is hidden from search engines, and for the WooCommerce cart, checkout and account pages while Rank Math's WooCommerce module is on. Changes made by other code through the `rank_math/frontend/robots` filter are not seen.
+- `schema_type` is the stored entry marked primary, else the first stored one, else `null`. Default and block schemas are not stored, so they give `null`. Entries this plugin writes are not marked primary.
+- With `language`, only items assigned to that language are listed, so a post type that the language plugin does not translate gives nothing. Without it, all languages are listed.
+- A page costs two database queries (one for IDs, one for their SEO meta). It reads no content, writes nothing, makes no audit entry and no network call.
 
 ## Items and fields
 
@@ -71,7 +92,8 @@ The developer documentation of both plugins leaves most of this out, so it was c
 ## Tests
 
 - `bash tests/acceptance/run.sh S01`: runs once per SEO plugin set (Yoast only, Rank Math only, both, none), on the in-memory WordPress stubs. The checks are 56, 59, 8 and 8. The fake SEO plugins follow the source named above.
-- `bash tests/verify.sh`: `F02-manifest-test.php` checks the two ability names against `tests/manifest/seo-content.txt`.
+- `bash tests/acceptance/run.sh RM1 RM6`: the schema builders, and the audit, whose SQL runs against SQLite (`pdo_sqlite`).
+- `bash tests/verify.sh`: `F02-manifest-test.php` checks the ability names against `tests/manifest/seo-content.txt`.
 - Not seen on a real site: real Yoast and Rank Math versions, the indexable update, and PHP 7.4 (the CI matrix includes it; the local PHP is 8.4).
 
 Stub tests show the logic. They do not show behaviour on a real WordPress site. The stub counts `maxLength` in bytes, not characters, so for non-ASCII text its schema check differs from a real site.
@@ -90,11 +112,26 @@ Stub tests show the logic. They do not show behaviour on a real WordPress site. 
 | `breadcrumb_title` | `""` | `rank_math_onpage_advanced` |
 | `open_graph` `{title, description, image_id}` | `""` / `0` | `rank_math_onpage_social` |
 | `twitter` (also `use_facebook`, `card_type`) | `""` / `0` / `use_facebook: true` | `rank_math_onpage_social` |
-| `schema` `{type, ...}` (`Article`, `BlogPosting`, `NewsArticle`, `WebPage`, `Service`) | `type: "none"` | `rank_math_onpage_snippet`, module `rich-snippet` |
+| `schema` `{type, ...}` (`Article`, `BlogPosting`, `NewsArticle`, `WebPage`, `Service`, `FAQPage`, `Product`) | `type: "none"` | `rank_math_onpage_snippet`, module `rich-snippet` |
 
 - Every applicable capability is checked, also in a mixed patch. Fields you may not edit are left out of reads; the version token does not change with permissions.
 - The primary taxonomy must be the one in Rank Math's Titles settings for the post type, and the term must be assigned. Image URLs come from an image attachment.
 - One schema entry is owned by this plugin. Editor-made schemas and site defaults are not changed; a type the editor already uses is refused.
+
+### FAQPage and Product
+
+Both take only the fields listed here. All text is stored as plain text: tags and line breaks are removed.
+
+| Type | Fields (all required) |
+| --- | --- |
+| `FAQPage` | `questions`: 1–20 of `{question, answer}`, up to 250 and 1500 characters |
+| `Product` | `name` (200), `description` (1000), `sku` (100), `brand` (200), `price` (string, up to 12 digits and two decimals, such as `"19.90"`), `currency` (ISO 4217, uppercase), `availability` (`InStock`, `OutOfStock`, `PreOrder`, `BackOrder`, `Discontinued`), `image_id` (an image attachment you may read) |
+
+- Stored as `rank_math_schema_FAQPage` (`mainEntity` of `Question` with `acceptedAnswer`) and `rank_math_schema_Product` (`brand`, `image` as an `ImageObject`, `offers` with a schema.org availability URI). Rank Math prints a FAQ as part of the WebPage node, and turns the WebPage of a Product into an `ItemPage`.
+- A duplicate is refused with `wpcmcp_seo_schema_conflict`: an editor-made entry of the same type, a Rank Math FAQ block in the content (for `FAQPage`), or a saved `WooCommerceProduct` or `EDDProduct` entry (for `Product`). A FAQ block inside a synced pattern is not detected.
+- **WooCommerce products.** Once any schema is saved on a product, Rank Math stops printing its automatic WooCommerce product schema for it. This also holds for `FAQPage`, `Article` and the other types: the page then has no Product node unless the saved entry is a `Product`. The saved `Product` has only the fields above (no ratings, GTIN or variants). `type: "none"` brings the automatic one back.
+- Rank Math replaces `%variables%` in stored schema text when it prints it, so text with two `%` signs may be changed.
+
 - Yoast SEO supports `robots` only (with its advanced-field permission). Every other field above is refused with `wpcmcp_seo_field_unsupported`.
 - Keys with more than one row are refused (`wpcmcp_seo_ambiguous_meta`), and a post open in the editor is refused.
 - `seo_hash` and `state_hash` are unchanged while no further override exists.
