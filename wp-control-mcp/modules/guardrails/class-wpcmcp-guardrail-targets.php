@@ -32,6 +32,7 @@ final class WPCMCP_Guardrail_Targets {
 			case 'page':
 			case 'media':
 			case 'elementor':
+			case 'elementor_document':
 			case 'wpml-translation':
 			case 'contact-form-7-form':
 				return self::posts( array( $id ) );
@@ -82,6 +83,10 @@ final class WPCMCP_Guardrail_Targets {
 				return null;
 			}
 			$types[] = $type;
+			// A create names only the type. An existing kit is a post, and is told apart from a template below.
+			if ( 'elementor_library' === $type ) {
+				$areas[] = 'templates';
+			}
 		}
 
 		$queue = array();
@@ -278,7 +283,7 @@ final class WPCMCP_Guardrail_Targets {
 		$info = WPCMCP_Checkpoint_Info::describe( $checkpoint_id );
 		$type = isset( $info['resource_type'] ) ? (string) $info['resource_type'] : '';
 		$id   = isset( $info['resource_id'] ) ? (string) $info['resource_id'] : '';
-		if ( in_array( $type, array( 'content', 'content_seo', 'page', 'media', 'elementor', 'contact-form-7-form' ), true ) ) {
+		if ( in_array( $type, array( 'content', 'content_seo', 'page', 'media', 'elementor', 'elementor_document', 'contact-form-7-form' ), true ) ) {
 			return self::posts( array( $id ) );
 		}
 		// Anything else, a redirect too, does not say enough about what a restore would change.
@@ -307,6 +312,26 @@ final class WPCMCP_Guardrail_Targets {
 		return self::redirect( $sources );
 	}
 
+	/* The path of the home page, and of each WPML language home such as /ar/. The translations share one front page rule. */
+	private static function home_paths() {
+		$urls      = array( home_url( '/' ) );
+		$languages = apply_filters( 'wpml_active_languages', null, array( 'skip_missing' => 0 ) );
+		foreach ( is_array( $languages ) ? $languages : array() as $key => $language ) {
+			$language = (array) $language;
+			$code     = isset( $language['language_code'] ) ? $language['language_code'] : $key;
+			$urls[]   = apply_filters( 'wpml_permalink', home_url( '/' ), $code );
+			$urls[]   = isset( $language['url'] ) ? $language['url'] : '';
+		}
+		$paths = array();
+		foreach ( $urls as $url ) {
+			$path = is_string( $url ) && '' !== $url ? parse_url( $url, PHP_URL_PATH ) : null;
+			if ( is_string( $path ) ) {
+				$paths[] = strtolower( trim( rawurldecode( $path ), '/' ) );
+			}
+		}
+		return $paths;
+	}
+
 	/* $sources: list of array( URL, is regex ). A pattern can match any page, so it cannot be resolved. */
 	private static function redirect( $sources ) {
 		$home  = parse_url( home_url( '/' ) );
@@ -327,7 +352,7 @@ final class WPCMCP_Guardrail_Targets {
 			$path  = trim( isset( $parts['path'] ) ? rawurldecode( $parts['path'] ) : '', '/' );
 			$query = isset( $parts['query'] ) ? $parts['query'] : '';
 			// url_to_postid() does not know the front page.
-			$is_front = ( '' === $path || 'index.php' === substr( $path, -9 ) || 0 === strcasecmp( $path, trim( isset( $home['path'] ) ? $home['path'] : '', '/' ) ) ) && ! preg_match( '/(?:\A|&)(?:p|page_id)=/', $query );
+			$is_front = ( '' === $path || 'index.php' === substr( $path, -9 ) || in_array( strtolower( $path ), self::home_paths(), true ) ) && ! preg_match( '/(?:\A|&)(?:p|page_id)=/', $query );
 			$id       = $is_front ? absint( get_option( 'page_on_front', 0 ) ) : absint( url_to_postid( $url ) );
 			if ( $id ) {
 				$posts[] = $id;

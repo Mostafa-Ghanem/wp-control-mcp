@@ -16,7 +16,7 @@ Read. Capability `edit_pages`. Returns `rules` (`id`, `type`, `value`, `note`, `
 | `post_type` | post type name | any post of that type, and creating one |
 | `area` | `kit`, `templates`, `menus`, `redirects`, `plugins` | that area |
 
-`templates` covers `elementor_library`, `wp_template` and `wp_template_part`; the active Elementor Kit counts as `kit` only.
+`templates` covers `elementor_library` (also creating one), `wp_template` and `wp_template_part`; the active Elementor Kit counts as `kit` only.
 
 ## Where rules come from
 
@@ -58,6 +58,6 @@ add_filter( 'wpcmcp_guardrail_targets', function ( $map ) {
 - Not covered: wp-admin, the core REST API (`/wp/v2`), WP-CLI, other plugins' own code, a direct database change.
 - Reads are never refused.
 - A post rule does not protect what the page shows from elsewhere (templates, global widgets, menus, the kit, theme files, media alt text). `theme-update-managed-file` is not blocked.
-- A redirect is tied to a post only when WordPress `url_to_postid()` recognizes the source URL, or the URL is the home page.
+- A redirect is tied to a post only when WordPress `url_to_postid()` recognizes the source URL, or the URL is the home page or a WPML language home such as `/ar/`.
 - `front_page` uses `page_on_front` even when the site shows latest posts, if an old value is still stored.
 - An ability with a custom `ability_class` that uses neither `execute_callback` nor `permission_callback` cannot be wrapped. For a custom class refused in `permission_callback`, WordPress reports `ability_invalid_permissions` instead of the guardrail code.
