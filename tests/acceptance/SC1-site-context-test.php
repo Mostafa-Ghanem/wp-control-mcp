@@ -67,6 +67,7 @@ if ( ! defined( 'WPCMCP_VERSION' ) ) {
 	define( 'WPCMCP_VERSION', 'test' );
 }
 load_module( 'meta-tools' );
+WPCMCP_Meta_Tools::boot();
 $adapter = new class() {
 	public $calls = array();
 	public function create_server( ...$args ) {

@@ -147,7 +147,7 @@ final class WPCMCP_Meta_Tools {
 			'wp-control-mcp',
 			'meta',
 			'Grenada WP Control Meta Tools',
-			'Find available Grenada WP Control abilities, inspect their schemas, and execute them in order. A batch is not a transaction.',
+			'Start with grenada-wp-control/site-context-get. Find available Grenada WP Control abilities, inspect their schemas, and execute them in order. A batch is not a transaction.',
 			WPCMCP_VERSION,
 			array( \WP\MCP\Transport\HttpTransport::class ),
 			\WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler::class,
