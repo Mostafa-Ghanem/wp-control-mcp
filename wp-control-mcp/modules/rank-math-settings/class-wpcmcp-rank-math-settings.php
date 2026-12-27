@@ -1216,8 +1216,7 @@ final class WPCMCP_Rank_Math_Settings {
 	private static function option_name( $group ) { return 'rank-math-options-' . $group; }
 
 	private static function module_active( $slug ) {
-		if ( ! is_callable( array( '\\RankMath\\Helper', 'is_module_active' ) ) ) { return false; }
-		try { return true === call_user_func( array( '\\RankMath\\Helper', 'is_module_active' ), $slug ); } catch ( Throwable $error ) { return false; }
+		return WPCMCP_Rank_Math_Onpage::module_available( $slug ) && WPCMCP_Rank_Math_Onpage::module_active( $slug );
 	}
 
 	private static function has_static_front_page() {

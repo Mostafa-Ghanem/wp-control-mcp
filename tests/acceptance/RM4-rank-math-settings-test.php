@@ -64,7 +64,17 @@ namespace RankMath\Sitemap\Providers {
 namespace {
 	require __DIR__ . '/../lib/harness.php';
 
-	function rank_math() { return (object) array( 'settings' => new RankMath\Helper() ); }
+	class RM4_Manager {
+		public $modules = array();
+		public $available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
+		public function setup_modules() { $this->modules = array_fill_keys( $this->available_modules, true ); }
+	}
+
+	function rank_math() {
+		static $instance = null;
+		if ( null === $instance ) { $instance = (object) array( 'settings' => new RankMath\Helper(), 'manager' => new RM4_Manager() ); }
+		return $instance;
+	}
 
 	if ( ! function_exists( 'wp_attachment_is_image' ) ) { function wp_attachment_is_image( $id ) { return isset( $GLOBALS['rm4_images'][ (int) $id ] ); } }
 	if ( ! function_exists( 'wp_get_attachment_url' ) ) { function wp_get_attachment_url( $id ) { return isset( $GLOBALS['rm4_images'][ (int) $id ] ) ? $GLOBALS['rm4_images'][ (int) $id ] : false; } }
@@ -152,6 +162,8 @@ namespace {
 		$GLOBALS['rm4_images'] = array( 21 => 'https://example.test/site/wp-content/uploads/logo.png' );
 		$GLOBALS['wps']['caps'] = null;
 		RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor' );
+		rank_math()->manager->modules = array();
+		rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
 		rank_math()->settings->reset();
 		RankMath\Helper::$accessible_posts = array( 'post', 'page', 'our_products' );
 		RankMath\Helper::$accessible_taxonomies = array( 'category' );
@@ -185,8 +197,9 @@ namespace {
 
 	// Sitemap provider discovery and exact field mapping.
 	rm4_reset();
+	check( 'REST settings test starts with an empty Rank Math module registry', array() === rank_math()->manager->modules );
 	$r = rm4_get( 'sitemap' );
-	check( 'sitemap read identifies eligible native providers', ! is_wp_error( $r ) && isset( $r['providers']['post_types']['our_products'] ) && false === $r['providers']['post_types']['our_products']['configured_inclusion'] && isset( $r['providers']['taxonomies']['category'] ), $r );
+	check( 'sitemap settings load after initializing the empty REST registry', ! is_wp_error( $r ) && isset( rank_math()->manager->modules['sitemap'], $r['providers']['post_types']['our_products'] ) && false === $r['providers']['post_types']['our_products']['configured_inclusion'] && isset( $r['providers']['taxonomies']['category'] ), $r );
 	$before = rm4_option( 'sitemap' );
 	$dry = rm4_dry( 'sitemap', array( 'items_per_page' => 350, 'include_images' => false, 'post_types' => array( 'our_products' => true ), 'taxonomies' => array( 'category' => false ) ) );
 	check( 'sitemap dry run returns hash and writes nothing', ! is_wp_error( $dry ) && $dry['dry_run'] && $dry['state_hash'] && $before === rm4_option( 'sitemap' ) && 0 === rm4_checkpoint_count(), $dry );
@@ -217,8 +230,14 @@ namespace {
 	check( 'filtered sitemap provider cannot be enabled', 'wpcmcp_rank_math_settings_object_filtered' === code( $r ), $r );
 	remove_all_filters( 'rank_math/sitemap/exclude_post_type' );
 	RankMath\Helper::$modules = array( 'local-seo', '404-monitor' );
+	update_option( 'rank_math_modules', array( 'local-seo', '404-monitor' ) );
 	$r = rm4_dry( 'sitemap', array( 'include_images' => false ) );
 	check( 'disabled sitemap feature blocks writes', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
+	rank_math()->manager->modules = array();
+	rank_math()->manager->available_modules = array( 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
+	$r = rm4_get( 'sitemap' );
+	check( 'settings fail closed when the installed Rank Math has no sitemap module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
+	rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
 
 	// Titles, local SEO, robots intent and static-front-page handling.
 	rm4_reset();
@@ -242,6 +261,7 @@ namespace {
 	$r = rm4_dry( 'titles', array( 'homepage_title' => 'Direct home page title' ) );
 	check( 'static front page edits are directed to on-page fields', 'wpcmcp_rank_math_settings_front_page_managed_by_page' === code( $r ), $r );
 	RankMath\Helper::$modules = array( 'sitemap', '404-monitor' );
+	update_option( 'rank_math_modules', array( 'sitemap', '404-monitor' ) );
 	$r = rm4_get( 'titles' );
 	check( 'post type title templates remain readable when Local SEO is inactive', ! is_wp_error( $r ) && isset( $r['settings']['pt_post_title'] ) && ! isset( $r['settings']['knowledgegraph_name'] ), $r );
 	$r = rm4_dry( 'titles', array( 'local_business_type' => 'Organization' ) );
@@ -266,9 +286,11 @@ namespace {
 	check( '404 monitor subsection requires its stricter capability', 'wpcmcp_rank_math_settings_forbidden' === code( $r ), $r );
 	$GLOBALS['wps']['denied'] = array();
 	RankMath\Helper::$modules = array( 'sitemap', 'local-seo' );
+	update_option( 'rank_math_modules', array( 'sitemap', 'local-seo' ) );
 	$r = rm4_dry( 'general', array( '404_monitor_limit' => 500 ) );
 	check( '404 monitor settings require their feature module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
 	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor' );
+	update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor' ) );
 	update_option( 'rewrite_rules', array( 'old' => 'rules' ) );
 	delete_option( 'rank_math_flush_rewrite' );
 	$general_cp = $permalink_result;
