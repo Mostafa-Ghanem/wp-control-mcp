@@ -90,6 +90,11 @@ final class WPCMCP_Page_Duplicate {
 			return self::error( 'wpcmcp_duplicate_slug_invalid', __( 'The duplicate slug is empty after WordPress cleans it.', 'wp-control-mcp' ), 400 );
 		}
 
+		// WordPress filters a new title on save. The source title is already stored, so it is copied exactly.
+		$exact_title = ! array_key_exists( 'title', $input );
+		$stored      = $exact_title ? $title : (string) wp_unslash( sanitize_post_field( 'post_title', wp_slash( $title ), 0, 'db' ) );
+		$titles      = $exact_title ? array( $title ) : array( $title, $stored, wp_encode_emoji( $stored ) );
+
 		$created_id = 0;
 		$copied_meta = array();
 		$css_regenerated = false;
@@ -101,7 +106,7 @@ final class WPCMCP_Page_Duplicate {
 				'resource_id'   => (string) $source_id,
 				'input'         => $input,
 				'read'          => static function () use ( $source_id ) { return self::source_state( $source_id ); },
-				'apply'         => static function ( $before ) use ( $source_id, $title, $slug, &$created_id, &$copied_meta, &$css_regenerated ) {
+				'apply'         => static function ( $before ) use ( $source_id, $title, $exact_title, $slug, &$created_id, &$copied_meta, &$css_regenerated ) {
 					$source = self::load_source( $source_id );
 					if ( is_wp_error( $source ) ) { return $source; }
 					$current = self::source_state( $source_id );
@@ -117,9 +122,11 @@ final class WPCMCP_Page_Duplicate {
 						'post_excerpt' => (string) $source->post_excerpt,
 						'post_parent'  => (int) $source->post_parent,
 						'post_author'  => get_current_user_id(),
+						// Without it, publishing the copy would show protected content to everyone.
+						'post_password' => (string) $source->post_password,
 					);
 					if ( '' !== $slug ) { $post_data['post_name'] = $slug; }
-					$new_id = self::insert_draft( $post_data, $source );
+					$new_id = self::insert_draft( $post_data, $source, $exact_title );
 					if ( is_wp_error( $new_id ) || ! $new_id ) {
 						return is_wp_error( $new_id ) ? $new_id : self::error( 'wpcmcp_duplicate_insert_failed', __( 'WordPress did not create the draft duplicate.', 'wp-control-mcp' ), 500 );
 					}
@@ -138,17 +145,18 @@ final class WPCMCP_Page_Duplicate {
 					}
 					return true;
 				},
-				'verify'        => static function ( $after, $before ) use ( $source_id, $title, $slug, &$created_id, &$copied_meta ) {
+				'verify'        => static function ( $after, $before ) use ( $source_id, $titles, $slug, &$created_id, &$copied_meta ) {
 					$source_state = self::source_state( $source_id );
 					$post = $created_id ? get_post( $created_id ) : null;
 					if ( is_wp_error( $source_state ) || ! $post || (string) $post->post_type !== (string) $before['post_type'] || 'draft' !== (string) $post->post_status ) {
 						return false;
 					}
-					if ( (string) $post->post_title !== $title || ! self::slug_matches( (string) $post->post_name, $slug ) ) {
+					if ( ! in_array( (string) $post->post_title, $titles, true ) || ! self::slug_matches( (string) $post->post_name, $slug ) ) {
 						return false;
 					}
-					if ( (string) $post->post_content !== (string) get_post( $source_id )->post_content || (string) $post->post_excerpt !== (string) get_post( $source_id )->post_excerpt ) {
-						return false;
+					$source = get_post( $source_id );
+					foreach ( array( 'post_content', 'post_excerpt', 'post_password' ) as $column ) {
+						if ( (string) $post->$column !== (string) $source->$column ) { return false; }
 					}
 					foreach ( $copied_meta as $key => $value ) {
 						if ( get_post_meta( $created_id, $key, true ) !== $value ) { return false; }
@@ -172,7 +180,7 @@ final class WPCMCP_Page_Duplicate {
 		$result['new_post_id']          = (int) $created_id;
 		$result['status']               = $post ? (string) $post->post_status : '';
 		$result['edit_url']             = $post ? admin_url( 'post.php?post=' . (int) $created_id . '&action=edit' ) : '';
-		$result['elementor_editor_url'] = admin_url( 'post.php?post=' . (int) $created_id . '&action=elementor' );
+		$result['elementor_editor_url'] = $post && array_key_exists( '_elementor_data', $copied_meta ) ? admin_url( 'post.php?post=' . (int) $created_id . '&action=elementor' ) : '';
 		$result['copied_meta']          = array( 'count' => count( $meta_keys ), 'keys' => array_values( $meta_keys ) );
 		$result['css_regenerated']      = (bool) $css_regenerated;
 		return $result;
@@ -181,6 +189,10 @@ final class WPCMCP_Page_Duplicate {
 	private static function load_source( $source_id ) {
 		$post = $source_id ? get_post( $source_id ) : null;
 		if ( ! $post || 'trash' === (string) $post->post_status || ! self::eligible_type( (string) $post->post_type ) ) {
+			return self::error( 'wpcmcp_duplicate_source_not_found', __( 'An eligible page or post was not found.', 'wp-control-mcp' ), 404 );
+		}
+		// The kit holds the design of the whole site. A second one is never a page copy.
+		if ( 'kit' === get_post_meta( $source_id, '_elementor_template_type', true ) ) {
 			return self::error( 'wpcmcp_duplicate_source_not_found', __( 'An eligible page or post was not found.', 'wp-control-mcp' ), 404 );
 		}
 		if ( ! current_user_can( 'edit_post', $source_id ) ) {
@@ -269,18 +281,20 @@ final class WPCMCP_Page_Duplicate {
 		return true;
 	}
 
-	private static function insert_draft( $post_data, $source ) {
+	/**
+	 * Saving filters text again, and for a user without unfiltered_html that strips embeds an administrator added. This writes
+	 * the text already stored in the source unchanged. Text from the client must never go into $exact.
+	 */
+	private static function insert_draft( $post_data, $source, $exact_title ) {
 		$exact = array(
 			'post_content' => (string) $source->post_content,
 			'post_excerpt' => (string) $source->post_excerpt,
 		);
+		if ( $exact_title ) { $exact['post_title'] = (string) $source->post_title; }
 		$done = false;
+		// The title is not compared: WordPress has already filtered it here.
 		$filter = static function ( $data, $postarr ) use ( $post_data, $exact, &$done ) {
-			$matches = isset( $postarr['post_type'], $postarr['post_status'], $postarr['post_title'] )
-				&& (string) $postarr['post_type'] === (string) $post_data['post_type']
-				&& 'draft' === (string) $postarr['post_status']
-				&& sanitize_text_field( (string) wp_unslash( $postarr['post_title'] ) ) === (string) $post_data['post_title'];
-			if ( ! $done && $matches ) {
+			if ( ! $done && empty( $postarr['ID'] ) && isset( $postarr['post_type'], $postarr['post_status'] ) && (string) $postarr['post_type'] === (string) $post_data['post_type'] && 'draft' === (string) $postarr['post_status'] ) {
 				$done = true;
 				$data = array_merge( $data, wp_slash( $exact ) );
 			}
@@ -295,7 +309,8 @@ final class WPCMCP_Page_Duplicate {
 	}
 
 	private static function slug_matches( $actual, $wanted ) {
-		if ( '' === $wanted ) { return '' !== $actual; }
+		// WordPress keeps the slug of a draft empty until it is published.
+		if ( '' === $wanted ) { return true; }
 		if ( $actual === $wanted ) { return true; }
 		return (bool) preg_match( '/\A' . preg_quote( $wanted, '/' ) . '-[0-9]+\z/', $actual );
 	}

@@ -24,7 +24,9 @@ final class WPCMCP_Media_Read {
 		$page     = isset( $input['page'] ) ? max( 1, absint( $input['page'] ) ) : 1;
 		$per_page = isset( $input['per_page'] ) ? min( 100, max( 1, absint( $input['per_page'] ) ) ) : 50;
 		$mime     = isset( $input['mime_type'] ) && is_string( $input['mime_type'] ) ? strtolower( substr( sanitize_text_field( $input['mime_type'] ), 0, 100 ) ) : '';
-		$search   = isset( $input['search'] ) && is_string( $input['search'] ) ? substr( sanitize_text_field( $input['search'] ), 0, 200 ) : '';
+		$search   = isset( $input['search'] ) && is_string( $input['search'] ) ? sanitize_text_field( $input['search'] ) : '';
+		// Characters, not bytes: half an Arabic letter would make the query invalid.
+		$search   = preg_match( '/\A.{0,200}/us', $search, $part ) ? $part[0] : '';
 		$query    = array(
 			'post_type'              => 'attachment',
 			'post_status'            => 'inherit',

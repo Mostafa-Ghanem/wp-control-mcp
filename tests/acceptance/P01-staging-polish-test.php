@@ -24,6 +24,8 @@ namespace {
 	define( 'ELEMENTOR_VERSION', '4.4.4' );
 
 	function admin_url( $path = '' ) { return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' ); }
+	function sanitize_post_field( $field, $value, $post_id, $context = 'display' ) { return $value; }
+	function wp_encode_emoji( $text ) { return (string) $text; }
 	function sanitize_title( $value ) { return strtolower( trim( preg_replace( '/[^A-Za-z0-9]+/', '-', (string) $value ), '-' ) ); }
 	function get_post_mime_type( $post ) { return (string) get_post_meta( is_object( $post ) ? $post->ID : $post, '_mime_type', true ); }
 	function wp_get_attachment_url( $post_id ) { return (string) get_post_meta( $post_id, '_attachment_url', true ); }
