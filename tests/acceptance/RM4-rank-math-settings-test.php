@@ -3,7 +3,7 @@
 
 namespace RankMath {
 	final class Helper {
-		public static $modules = array( 'sitemap', 'local-seo', '404-monitor' );
+		public static $modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
 		public static $accessible_posts = array( 'post', 'page', 'our_products' );
 		public static $accessible_taxonomies = array( 'category' );
 		public static $business_types = array( 'Organization' => 'Organization', 'LocalBusiness' => 'Local Business', 'Store' => 'Store' );
@@ -13,10 +13,11 @@ namespace RankMath {
 		public static function is_module_active( $slug ) { return in_array( $slug, self::$modules, true ); }
 		public static function get_accessible_post_types() { return self::$accessible_posts; }
 		public static function get_accessible_taxonomies() { return self::$accessible_taxonomies; }
+		public static function choices_post_types( $force_refresh = false ) { $choices = array(); foreach ( self::$accessible_posts as $slug ) { if ( post_type_exists( $slug ) ) { $choices[ $slug ] = $slug; } } return $choices; }
 		public static function choices_business_types( $include_local = false ) { return self::$business_types; }
 		public static function choices_phone_types() { return self::$phone_types; }
 		public static function choices_separator( $current = '-' ) { return self::$separators; }
-		public static function get_settings( $key = '' ) {
+		public static function get_settings( $key = '', $default = false ) {
 			if ( '' === $key ) { return array(); }
 			$parts = explode( '.', (string) $key, 2 );
 			$group = $parts[0];
@@ -26,7 +27,7 @@ namespace RankMath {
 				foreach ( array( 'titles', 'general', 'sitemap' ) as $id ) { self::$loaded[ $id ] = self::normalize( get_option( 'rank-math-options-' . $id, array() ) ); }
 			}
 			$map = self::$loaded[ $group ];
-			return isset( $parts[1] ) ? ( isset( $map[ $parts[1] ] ) ? $map[ $parts[1] ] : false ) : $map;
+			return isset( $parts[1] ) ? ( array_key_exists( $parts[1], $map ) ? $map[ $parts[1] ] : $default ) : $map;
 		}
 		public function reset() { self::$loaded = null; }
 		public static function schedule_flush_rewrite() { update_option( 'rank_math_flush_rewrite', 1 ); }
@@ -35,6 +36,15 @@ namespace RankMath {
 			if ( 'on' === $value || 'true' === $value ) { return true; }
 			if ( 'off' === $value || 'false' === $value ) { return false; }
 			return '0' === $value || '1' === $value ? (int) $value : $value;
+		}
+	}
+}
+
+namespace RankMath {
+	final class Robots_Txt {
+		public static function get_robots_data() {
+			if ( array_key_exists( 'rm4_robots_native_result', $GLOBALS ) ) { return $GLOBALS['rm4_robots_native_result']; }
+			return array( 'exists' => file_exists( ABSPATH . 'robots.txt' ), 'default' => '', 'public' => absint( get_option( 'blog_public', 1 ) ) );
 		}
 	}
 }
@@ -63,10 +73,13 @@ namespace RankMath\Sitemap\Providers {
 
 namespace {
 	require __DIR__ . '/../lib/harness.php';
+	if ( ! function_exists( 'site_url' ) ) { function site_url( $path = '' ) { return ( isset( $GLOBALS['wps_siteurl'] ) ? $GLOBALS['wps_siteurl'] : ( isset( $GLOBALS['wps_home'] ) ? $GLOBALS['wps_home'] : 'https://example.test' ) ) . $path; } }
+	if ( ! function_exists( 'get_post_type' ) ) { function get_post_type( $post = null ) { $post = get_post( $post ); return $post ? $post->post_type : false; } }
+	if ( ! function_exists( 'get_post_status' ) ) { function get_post_status( $post = null ) { $post = get_post( $post ); return $post ? $post->post_status : false; } }
 
 	class RM4_Manager {
 		public $modules = array();
-		public $available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
+		public $available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo', 'llms-txt', 'robots-txt' );
 		public function setup_modules() { $this->modules = array_fill_keys( $this->available_modules, true ); }
 	}
 
@@ -121,7 +134,9 @@ namespace {
 				'knowledgegraph_type' => 'company', 'knowledgegraph_name' => 'Company', 'website_name' => 'Site',
 				'website_alternate_name' => '', 'knowledgegraph_logo' => '', 'knowledgegraph_logo_id' => '',
 				'local_address' => array(), 'email' => '', 'url' => 'https://example.test/', 'phone' => '',
-				'phone_numbers' => array(), 'local_business_type' => 'Organization', 'homepage_title' => '%sitename% %page% %sep%',
+				'phone_numbers' => array(), 'local_business_type' => 'Organization', 'opening_hours' => array(), 'opening_hours_format' => 'off',
+				'geo' => '', 'price_range' => '', 'local_seo_about_page' => 0, 'local_seo_contact_page' => 0,
+				'homepage_title' => '%sitename% %page% %sep%',
 				'homepage_description' => '', 'robots_global' => array( 'index' ),
 				'advanced_robots_global' => array( 'max-snippet' => '-1', 'max-video-preview' => '-1', 'max-image-preview' => 'large' ),
 				'pt_post_title' => '%title% %sep% %sitename%', 'pt_post_description' => '%excerpt%',
@@ -148,6 +163,7 @@ namespace {
 				'google_verify' => '', 'bing_verify' => '', 'baidu_verify' => '', 'yandex_verify' => '',
 				'pinterest_verify' => '', 'norton_verify' => '', '404_monitor_mode' => 'simple',
 				'404_monitor_limit' => 100, '404_monitor_ignore_query_parameters' => 'on', '404_monitor_exclude' => array(),
+				'llms_post_types' => array(), 'llms_taxonomies' => array(), 'llms_limit' => 50, 'llms_extra_content' => '', 'robots_txt_content' => '',
 				'sibling_setting' => 'keep',
 			),
 		);
@@ -155,15 +171,17 @@ namespace {
 	function rm4_reset() {
 		wps_reset();
 		$GLOBALS['wps_home'] = 'https://example.test/site';
+		$GLOBALS['wps_siteurl'] = 'https://example.test/site';
+		unset( $GLOBALS['rm4_robots_native_result'] );
 		$GLOBALS['rm4_http_calls'] = array();
 		$GLOBALS['rm4_http_response'] = array( 'response' => array( 'code' => 200 ), 'headers' => array( 'content-type' => 'application/xml' ), 'body' => '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://example.test/site/post-sitemap.xml</loc></sitemap></sitemapindex>' );
 		$GLOBALS['rm4_rewrites'] = array();
 		$GLOBALS['rm4_taxonomies'] = array();
 		$GLOBALS['rm4_images'] = array( 21 => 'https://example.test/site/wp-content/uploads/logo.png' );
 		$GLOBALS['wps']['caps'] = null;
-		RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor' );
+		RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
 		rank_math()->manager->modules = array();
-		rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
+		rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo', 'llms-txt', 'robots-txt' );
 		rank_math()->settings->reset();
 		RankMath\Helper::$accessible_posts = array( 'post', 'page', 'our_products' );
 		RankMath\Helper::$accessible_taxonomies = array( 'category' );
@@ -173,10 +191,11 @@ namespace {
 		register_post_type( 'private_type', array( 'public' => false ) );
 		register_taxonomy( 'category', array( 'post' ), array( 'public' => true, 'show_ui' => true ) );
 		update_option( 'rank_math_version', '1.0.250' );
+		update_option( 'blog_public', 1 );
 		update_option( 'rank-math-options-sitemap', rm4_defaults()['sitemap'] );
 		update_option( 'rank-math-options-titles', rm4_defaults()['titles'] );
 		update_option( 'rank-math-options-general', rm4_defaults()['general'] );
-		update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor' ) );
+		update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' ) );
 	}
 	function rm4_get( $group, $probe = false ) { return call( 'rank-math-settings-get', array( 'group' => $group, 'probe_sitemap' => $probe ) ); }
 	function rm4_dry( $group, $settings, $extra = array() ) { return call( 'rank-math-settings-update', array_merge( array( 'group' => $group, 'settings' => $settings, 'dry_run' => true ), $extra ) ); }
@@ -289,8 +308,8 @@ namespace {
 	update_option( 'rank_math_modules', array( 'sitemap', 'local-seo' ) );
 	$r = rm4_dry( 'general', array( '404_monitor_limit' => 500 ) );
 	check( '404 monitor settings require their feature module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
-	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor' );
-	update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor' ) );
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
+	update_option( 'rank_math_modules', array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' ) );
 	update_option( 'rewrite_rules', array( 'old' => 'rules' ) );
 	delete_option( 'rank_math_flush_rewrite' );
 	$general_cp = $permalink_result;
@@ -364,6 +383,160 @@ namespace {
 	$GLOBALS['wps']['denied'] = array( 'manage_options' );
 	$r = WPCMCP_Rank_Math_Settings::update_settings( array( 'group' => 'general', 'settings' => array( 'breadcrumbs' => false ), 'dry_run' => true ) );
 	check( 'direct callback enforces manage_options', 'wpcmcp_rank_math_settings_forbidden' === code( $r ), $r );
+
+	// T1: Local SEO fields, llms.txt settings, and the virtual robots.txt editor.
+	rm4_reset();
+	wps_post( 31, array( 'post_type' => 'page', 'post_status' => 'publish' ) );
+	wps_post( 32, array( 'post_type' => 'page', 'post_status' => 'draft' ) );
+	wps_post( 33, array( 'post_type' => 'post', 'post_status' => 'publish' ) );
+	$local_patch = array(
+		'opening_hours' => array( array( 'day' => 'Monday', 'time' => '09:00-12:00' ), array( 'day' => 'Monday', 'time' => '13:00-17:00' ), array( 'day' => 'Friday', 'time' => '22:00-02:00' ) ),
+		'opening_hours_format' => '12h', 'geo' => array( 'latitude' => 30.0444, 'longitude' => 31.2357 ),
+		'price_range' => '$$$', 'local_seo_about_page' => 31, 'local_seo_contact_page' => 0,
+	);
+	$local_dry = rm4_dry( 'titles', $local_patch );
+	check( 'Local SEO settings validate and dry-run returns their preview without writing', ! is_wp_error( $local_dry ) && isset( $local_dry['settings_preview']['opening_hours'], $local_dry['settings_preview']['geo'] ) && '12h' === $local_dry['settings_preview']['opening_hours_format'] && 'off' === rm4_option( 'titles' )['opening_hours_format'], $local_dry );
+	$local_cp = rm4_apply( 'titles', $local_patch );
+	$local_native = rm4_option( 'titles' );
+	check( 'Local SEO fields map to native values and keep repeated weekday shifts', ! is_wp_error( $local_cp ) && $local_patch['opening_hours'] === $local_native['opening_hours'] && 'on' === $local_native['opening_hours_format'] && '30.0444,31.2357' === $local_native['geo'] && '$$$' === $local_native['price_range'] && 31 === (int) $local_native['local_seo_about_page'] && 0 === (int) $local_native['local_seo_contact_page'], $local_native );
+	$local_read = rm4_get( 'titles' );
+	check( 'Local SEO fields decode in the settings view', ! is_wp_error( $local_read ) && $local_patch['opening_hours'] === $local_read['settings']['opening_hours'] && '12h' === $local_read['settings']['opening_hours_format'] && abs( 30.0444 - $local_read['settings']['geo']['latitude'] ) < 0.000001 && 31 === $local_read['settings']['local_seo_about_page'] && 0 === $local_read['settings']['local_seo_contact_page'], $local_read );
+	foreach ( array(
+		array( 'opening_hours' => array( array( 'day' => 'monday', 'time' => '09:00-17:00' ) ) ),
+		array( 'opening_hours' => array( array( 'day' => 'Monday', 'time' => '9:00-17:00' ) ) ),
+		array( 'opening_hours' => array( array( 'day' => 'Monday', 'time' => '09:00-25:00' ) ) ),
+		array( 'geo' => array( 'latitude' => 90.0001, 'longitude' => 0 ) ),
+		array( 'geo' => array( 'latitude' => 0, 'longitude' => INF ) ),
+		array( 'local_seo_about_page' => 32 ),
+		array( 'local_seo_contact_page' => 33 ), array( 'price_range' => "$$\n" ),
+	) as $invalid_local ) {
+		$r = rm4_dry( 'titles', $invalid_local );
+		check( 'malformed Local SEO value is rejected', 'wpcmcp_rank_math_settings_value_invalid' === code( $r ), $r );
+	}
+	$r = rm4_dry( 'titles', array( 'opening_hours' => array_fill( 0, 29, array( 'day' => 'Monday', 'time' => '09:00-17:00' ) ) ) );
+	check( 'opening hours are capped at 28 rows', 'wpcmcp_rank_math_settings_value_invalid' === code( $r ), $r );
+	$r = rm4_apply( 'titles', array( 'opening_hours' => array(), 'opening_hours_format' => '24h', 'geo' => array( 'latitude' => -90, 'longitude' => -180 ), 'local_seo_about_page' => 0 ) );
+	$local_native = rm4_option( 'titles' );
+	check( 'Local SEO list and page fields can be cleared and coordinates accept their exact bounds', ! is_wp_error( $r ) && array() === $local_native['opening_hours'] && 'off' === $local_native['opening_hours_format'] && '-90,-180' === $local_native['geo'] && 0 === (int) $local_native['local_seo_about_page'], $local_native );
+	RankMath\Helper::$modules = array( 'sitemap', '404-monitor', 'llms-txt', 'robots-txt' );
+	update_option( 'rank_math_modules', RankMath\Helper::$modules );
+	$r = rm4_dry( 'titles', array( 'price_range' => '$$' ) );
+	check( 'Local SEO fields require the Local SEO module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
+	rm4_reset();
+	$GLOBALS['wps']['denied'] = array( 'rank_math_titles' );
+	$r = rm4_dry( 'titles', array( 'price_range' => '$$' ) );
+	check( 'Local SEO settings retain the Rank Math titles capability gate', 'wpcmcp_rank_math_settings_forbidden' === code( $r ), $r );
+
+	rm4_reset();
+	register_post_type( 'attachment', array( 'public' => true ) );
+	RankMath\Helper::$accessible_posts[] = 'attachment';
+	$llms_patch = array( 'llms_post_types' => array( 'post', 'page' ), 'llms_taxonomies' => array( 'category' ), 'llms_limit' => 75, 'llms_extra_content' => "## Helpful links\n- https://example.test/guide/" );
+	$llms_dry = rm4_dry( 'general', $llms_patch );
+	check( 'llms.txt validates and dry-run returns the normalized preview', ! is_wp_error( $llms_dry ) && $llms_patch === $llms_dry['settings_preview'], $llms_dry );
+	$llms_cp = rm4_apply( 'general', $llms_patch );
+	$llms_read = rm4_get( 'general' );
+	check( 'llms.txt settings round-trip through native option keys', ! is_wp_error( $llms_cp ) && ! is_wp_error( $llms_read ) && $llms_patch['llms_post_types'] === rm4_option( 'general' )['llms_post_types'] && $llms_patch['llms_taxonomies'] === rm4_option( 'general' )['llms_taxonomies'] && 75 === rm4_option( 'general' )['llms_limit'] && $llms_patch['llms_post_types'] === $llms_read['settings']['llms_post_types'] && $llms_patch['llms_extra_content'] === $llms_read['settings']['llms_extra_content'], $llms_read );
+	$llms_changed = rm4_apply( 'general', array( 'llms_limit' => 81 ) );
+	$llms_restore = ! is_wp_error( $llms_cp ) ? call( 'checkpoint-restore', array( 'checkpoint_id' => $llms_cp['checkpoint_id'], 'dry_run' => true ) ) : $llms_cp;
+	$llms_restore = is_wp_error( $llms_restore ) ? $llms_restore : call( 'checkpoint-restore', array( 'checkpoint_id' => $llms_cp['checkpoint_id'], 'confirm' => true, 'expected_state_hash' => $llms_restore['state_hash'] ) );
+	check( 'llms.txt checkpoint restore restores exact key presence and keeps unrelated settings', ! is_wp_error( $llms_changed ) && ! is_wp_error( $llms_restore ) && 50 === rm4_option( 'general' )['llms_limit'] && array() === rm4_option( 'general' )['llms_post_types'] && 'keep' === rm4_option( 'general' )['sibling_setting'], array( $llms_changed, $llms_restore, rm4_option( 'general' ) ) );
+	$stale_llms = rm4_dry( 'general', array( 'llms_limit' => 61 ) );
+	$changed_general = rm4_option( 'general' );
+	$changed_general['llms_extra_content'] = 'editor changed this meanwhile';
+	update_option( 'rank-math-options-general', $changed_general );
+	$r = call( 'rank-math-settings-update', array( 'group' => 'general', 'settings' => array( 'llms_limit' => 61 ), 'confirm' => true, 'expected_state_hash' => ! is_wp_error( $stale_llms ) ? $stale_llms['state_hash'] : '' ) );
+	check( 'llms.txt managed siblings participate in stale hash checks', 'wpcmcp_edit_conflict' === code( $r ), $r );
+	foreach ( array(
+		array( 'llms_post_types' => array( 'private_type' ) ),
+		array( 'llms_post_types' => array( 'attachment' ) ),
+		array( 'llms_post_types' => array( 'post', 'post' ) ),
+		array( 'llms_taxonomies' => array( 'unknown_tax' ) ),
+		array( 'llms_limit' => 0 ), array( 'llms_limit' => 101 ),
+		array( 'llms_extra_content' => "bad\x01text" ),
+		array( 'llms_extra_content' => '<em>not plain text</em>' ),
+		array( 'llms_extra_content' => str_repeat( 'x', 4097 ) ),
+	) as $invalid_llms ) {
+		$r = rm4_dry( 'general', $invalid_llms );
+		check( 'invalid llms.txt settings are rejected', 'wpcmcp_rank_math_settings_value_invalid' === code( $r ) || 'wpcmcp_rank_math_settings_object_unsupported' === code( $r ), $r );
+	}
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'robots-txt' );
+	update_option( 'rank_math_modules', RankMath\Helper::$modules );
+	$r = rm4_dry( 'general', array( 'llms_limit' => 60 ) );
+	check( 'llms.txt settings require the llms-txt module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
+	rm4_reset();
+	$GLOBALS['wps']['denied'] = array( 'rank_math_general' );
+	$r = rm4_dry( 'general', array( 'llms_limit' => 60 ) );
+	check( 'llms.txt settings retain the Rank Math general capability gate', 'wpcmcp_rank_math_settings_forbidden' === code( $r ), $r );
+
+	rm4_reset();
+	$robots_read = rm4_get( 'general' );
+	check( 'robots.txt read reports an absent physical override and native visibility', ! is_wp_error( $robots_read ) && isset( $robots_read['robots_txt_status']['state'], $robots_read['robots_txt_status']['site_public'] ) && 'absent' === $robots_read['robots_txt_status']['state'] && true === $robots_read['robots_txt_status']['site_public'] && '' === $robots_read['settings']['robots_txt_content'], $robots_read );
+	$robots_text = "# preserve this note\r\nUser-Agent: *\r\nDisallow: /private/\r\nAllow: /private/open/\r\nSitemap: https://example.test/site/sitemap_index.xml\r\n";
+	$robots_dry = rm4_dry( 'general', array( 'robots_txt_content' => $robots_text ) );
+	check( 'robots.txt accepts comments, directives, and normalizes line endings in preview', ! is_wp_error( $robots_dry ) && "# preserve this note\nUser-Agent: *\nDisallow: /private/\nAllow: /private/open/\nSitemap: https://example.test/site/sitemap_index.xml\n" === $robots_dry['settings_preview']['robots_txt_content'], $robots_dry );
+	$robots_cp = rm4_apply( 'general', array( 'robots_txt_content' => $robots_text ) );
+	$robots_read = rm4_get( 'general' );
+	check( 'robots.txt virtual content round-trips without creating a file', ! is_wp_error( $robots_cp ) && ! is_wp_error( $robots_read ) && $robots_dry['settings_preview']['robots_txt_content'] === rm4_option( 'general' )['robots_txt_content'] && $robots_read['settings']['robots_txt_content'] === rm4_option( 'general' )['robots_txt_content'] && ! file_exists( ABSPATH . 'robots.txt' ), $robots_read );
+	foreach ( array( "Disallow: /\x7F", "Unexpected: /blocked/", 'User-agent: *' . "\n" . 'Disallow: relative-path' ) as $bad_robots ) {
+		$r = rm4_dry( 'general', array( 'robots_txt_content' => $bad_robots ) );
+		check( 'invalid robots.txt syntax or control characters are rejected', 'wpcmcp_rank_math_settings_value_invalid' === code( $r ), $r );
+	}
+	$r = rm4_dry( 'general', array( 'robots_txt_content' => str_repeat( 'a', 16385 ) ) );
+	check( 'robots.txt content is capped at 16 KiB', 'wpcmcp_rank_math_settings_value_invalid' === code( $r ), $r );
+	foreach ( array( "User-agent: *\nDisallow: /", "User-agent: Googlebot\nDisallow : /*", "User-agent: *\nDisallow: /**$", "User-agent: *\nAllow: /\n\nUser-agent: OtherBot\n Disallow : /" ) as $broad_robots ) {
+		$r = rm4_dry( 'general', array( 'robots_txt_content' => $broad_robots ) );
+		check( 'broad root blocks in every user-agent group need an explicit acknowledgement', 'wpcmcp_rank_math_settings_robots_block_all_confirmation_required' === code( $r ), $r );
+	}
+	$ack_robots = "# root block\nUser-agent: ExampleBot\nDisallow : /*\n";
+	$ack_dry = rm4_dry( 'general', array( 'robots_txt_content' => $ack_robots ), array( 'acknowledge_robots_block_all' => true ) );
+	check( 'literal robots block-all acknowledgement validates the dry-run', ! is_wp_error( $ack_dry ) && $ack_robots === $ack_dry['settings_preview']['robots_txt_content'], $ack_dry );
+	$r = rm4_apply( 'general', array( 'robots_txt_content' => $ack_robots ), null, array( 'acknowledge_robots_block_all' => true ) );
+	check( 'acknowledged broad robots rule applies through the guarded checkpoint path', ! is_wp_error( $r ) && $ack_robots === rm4_option( 'general' )['robots_txt_content'], $r );
+	$r = call( 'rank-math-settings-update', array( 'group' => 'general', 'settings' => array( 'robots_txt_content' => $ack_robots ), 'confirm' => true, 'acknowledge_robots_block_all' => true ) );
+	check( 'robots.txt broad block still requires the expected state hash', 'wpcmcp_state_hash_required' === code( $r ), $r );
+	$r = call( 'rank-math-settings-update', array( 'group' => 'general', 'settings' => array( 'robots_txt_content' => $ack_robots ), 'dry_run' => true, 'acknowledge_robots_block_all' => 'true' ) );
+	check( 'robots.txt acknowledgement must be a literal boolean', 'ability_invalid_input' === code( $r ), $r );
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt' );
+	update_option( 'rank_math_modules', RankMath\Helper::$modules );
+	$r = rm4_dry( 'general', array( 'robots_txt_content' => 'User-agent: *' ) );
+	check( 'virtual robots.txt settings require the robots-txt module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
+	update_option( 'rank_math_modules', RankMath\Helper::$modules );
+
+	$subsite = "https://example.test/site";
+	$GLOBALS['wps_home'] = $subsite;
+	$GLOBALS['wps_siteurl'] = $subsite . '/wp';
+	$site_root_robots = dirname( __DIR__ ) . DIRECTORY_SEPARATOR . 'robots.txt';
+	$created_physical = false;
+	if ( ! file_exists( $site_root_robots ) ) { file_put_contents( $site_root_robots, "User-agent: *\nDisallow: /" ); $created_physical = true; }
+	$physical_read = rm4_get( 'general' );
+	$r = rm4_dry( 'general', array( 'robots_txt_content' => 'User-agent: *' ) );
+	check( 'physical robots.txt at a subdirectory site root is detected and blocks virtual edits', ! is_wp_error( $physical_read ) && 'present' === $physical_read['robots_txt_status']['state'] && 'wpcmcp_rank_math_settings_robots_physical_override' === code( $r ), array( $physical_read, $r ) );
+	if ( $created_physical ) { unlink( $site_root_robots ); }
+	$GLOBALS['wps_home'] = 'https://example.test/site';
+	$GLOBALS['wps_siteurl'] = 'https://example.test/site';
+	$GLOBALS['rm4_robots_native_result'] = new WP_Error( 'filesystem_unavailable', 'native filesystem detail must not leak' );
+	$unknown_read = rm4_get( 'general' );
+	$r = rm4_dry( 'general', array( 'robots_txt_content' => 'User-agent: *' ) );
+	check( 'indeterminate robots filesystem status is visible and blocks edits', ! is_wp_error( $unknown_read ) && 'indeterminate' === $unknown_read['robots_txt_status']['state'] && 'wpcmcp_rank_math_settings_robots_filesystem_unknown' === code( $r ) && false === strpos( wp_json_encode( $unknown_read ), 'filesystem detail' ), array( $unknown_read, $r ) );
+	unset( $GLOBALS['rm4_robots_native_result'] );
+	update_option( 'blog_public', 0 );
+	$private_robots = rm4_get( 'general' );
+	check( 'robots.txt view reflects Rank Math blog_public behavior', ! is_wp_error( $private_robots ) && false === $private_robots['robots_txt_status']['site_public'], $private_robots );
+	$r = rm4_dry( 'general', array( 'robots_txt_content' => 'User-agent: *' ) );
+	check( 'robots.txt edits are refused while Rank Math suppresses the custom file for a private site', 'wpcmcp_rank_math_settings_robots_site_private' === code( $r ), $r );
+
+	// An older checkpoint captured no Local SEO fields; its restore must preserve fields added afterward.
+	rm4_reset();
+	RankMath\Helper::$modules = array( 'sitemap', '404-monitor', 'llms-txt', 'robots-txt' );
+	update_option( 'rank_math_modules', RankMath\Helper::$modules );
+	$legacy_cp = rm4_apply( 'titles', array( 'homepage_title' => 'Legacy title' ) );
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor', 'llms-txt', 'robots-txt' );
+	update_option( 'rank_math_modules', RankMath\Helper::$modules );
+	$newer = rm4_apply( 'titles', array( 'price_range' => '$$$$' ) );
+	$legacy_restore = ! is_wp_error( $legacy_cp ) ? call( 'checkpoint-restore', array( 'checkpoint_id' => $legacy_cp['checkpoint_id'], 'dry_run' => true ) ) : $legacy_cp;
+	$legacy_restore = is_wp_error( $legacy_restore ) ? $legacy_restore : call( 'checkpoint-restore', array( 'checkpoint_id' => $legacy_cp['checkpoint_id'], 'confirm' => true, 'expected_state_hash' => $legacy_restore['state_hash'] ) );
+	check( 'pre-v1.4 checkpoint restore preserves fields it never captured', ! is_wp_error( $newer ) && ! is_wp_error( $legacy_restore ) && '$$$$' === rm4_option( 'titles' )['price_range'] && '%sitename% %page% %sep%' === rm4_option( 'titles' )['homepage_title'], array( $newer, $legacy_restore, rm4_option( 'titles' ) ) );
 
 	// Read-only sitemap probe: exact origin, no redirects/credentials, bounded XML, no entities.
 	rm4_reset();
