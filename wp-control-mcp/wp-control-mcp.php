@@ -43,3 +43,5 @@ require_once WPCMCP_DIR.'includes/class-wpcmcp-seo-abilities.php';WPCMCP_SEO_Abi
 WPCMCP_Module_Registry::load_all( WPCMCP_DIR . 'modules' );
 require_once WPCMCP_DIR.'includes/class-wpcmcp-plugin.php';
 WPCMCP_Plugin::instance()->boot();
+require_once WPCMCP_DIR.'includes/class-wpcmcp-updater.php';
+WPCMCP_Updater::boot();
