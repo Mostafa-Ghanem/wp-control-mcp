@@ -15,6 +15,7 @@ namespace Elementor\Core\Files\CSS {
 		public static function create( $post_id ) { return new self(); }
 		public function update() { self::$updates++; }
 		public function delete() {}
+		public function get_path() { return isset( $GLOBALS['pv2_css_path'] ) ? (string) $GLOBALS['pv2_css_path'] : ''; }
 	}
 }
 
@@ -41,7 +42,7 @@ namespace {
 	class WPCMCP_Elementor_Layout {
 		public static function detect( $language = '' ) {
 			$GLOBALS['pv2_layout_detect_calls']++;
-			return array( 'template' => 'default', 'sidebar' => 'no-sidebar', 'mode' => 'container' );
+			return array( 'template' => 'elementor_canvas', 'sidebar' => 'no-sidebar', 'mode' => 'container' );
 		}
 	}
 
@@ -182,6 +183,7 @@ namespace {
 		$GLOBALS['pv2_layout_detect_calls'] = 0;
 		$GLOBALS['pv2_css_enqueue_calls'] = 0;
 		$GLOBALS['pv2_css_print_calls'] = 0;
+		$GLOBALS['pv2_css_path'] = __FILE__;
 		$GLOBALS['wps']['options']['elementor_css_print_method'] = 'external';
 		\Elementor\Plugin::$instance = new \Elementor\Plugin();
 		\Elementor\Plugin::$instance->documents = new PV2_Documents();
@@ -213,6 +215,13 @@ namespace {
 		$input['expected_state_hash'] = null === $hash ? pv2_state_hash() : $hash;
 		return WPCMCP_Elementor_Edit::edit( $input );
 	}
+	function pv2_asset_tree( $urls ) {
+		$elements = array();
+		foreach ( $urls as $index => $url ) {
+			$elements[] = array( 'id' => sprintf( '%07x', 0x100 + $index ), 'elType' => 'widget', 'widgetType' => 'image', 'settings' => array( 'image' => array( 'url' => (string) $url ) ), 'elements' => array() );
+		}
+		return array( pv2_box( 'aaaaaaa', $elements ) );
+	}
 
 	$preview_schema = WPCMCP_Elementor_Preview::input_schema();
 	$edit_schema = WPCMCP_Elementor_Edit::abilities()[0]['input_schema'];
@@ -231,10 +240,27 @@ namespace {
 	check( 'opt-in preview preflight reports pass and a saved Elementor hash', ! is_wp_error( $checked ) && isset( $checked['preflight']['status'], $checked['preflight']['elementor_hash'] ) && 'pass' === $checked['preflight']['status'] && 64 === strlen( $checked['preflight']['elementor_hash'] ), $checked );
 	check( 'preflight layout detection runs and restores cached render state', $GLOBALS['pv2_layout_detect_calls'] > 0 && $cache_before === get_post_meta( 5, '_elementor_element_cache', false ), array( $GLOBALS['pv2_layout_detect_calls'], get_post_meta( 5, '_elementor_element_cache', false ) ) );
 	check( 'preflight candidate render blocks additional Elementor CSS enqueue and print', $css_calls_before === array( $GLOBALS['pv2_css_enqueue_calls'], $GLOBALS['pv2_css_print_calls'] ), array( $css_calls_before, $GLOBALS['pv2_css_enqueue_calls'], $GLOBALS['pv2_css_print_calls'] ) );
+	$prior_post = new WP_Post( array( 'ID' => 99, 'post_type' => 'page', 'post_status' => 'draft' ) );
+	$GLOBALS['post'] = $prior_post;
+	$restored = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'preflight restores the prior global post and Elementor document stack', $GLOBALS['post'] === $prior_post && null === \Elementor\Plugin::$instance->documents->get_current() && array() === \Elementor\Plugin::$instance->documents->stack && 'pass' === $restored['preflight']['status'] );
 
+	pv2_setup();
+	$GLOBALS['pv2_css_path'] = '';
+	$css_missing = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'missing external Elementor CSS fails even when metadata says file', 'fail' === $css_missing['preflight']['checks']['css']['status'] && 'wpcmcp_preflight_css_missing' === $css_missing['preflight']['checks']['css']['code'], $css_missing );
+
+	pv2_setup();
+	$GLOBALS['pv2_fail_title'] = 'Decorative divider';
+	$decorative = array( pv2_box( 'aaaaaaa', array( pv2_widget( 'bbbbbbb', 'Decorative divider', 'divider' ) ) ) );
+	update_post_meta( 5, '_elementor_data', wp_slash( wp_json_encode( $decorative ) ) );
+	$nonvisual = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'intentionally empty nonvisual widgets do not fail visible widget checks', 'pass' === $nonvisual['preflight']['status'] && 'pass' === $nonvisual['preflight']['checks']['widgets']['status'] && 0 === $nonvisual['preflight']['counts']['missing_widgets'], $nonvisual );
+
+	pv2_setup();
 	$GLOBALS['pv2_fail_title'] = 'Saved title';
 	$broken = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
-	check( 'missing visible widget fails preflight without returning markup', ! is_wp_error( $broken ) && isset( $broken['preflight']['status'], $broken['preflight']['checks']['widgets']['code'] ) && 'fail' === $broken['preflight']['status'] && 'wpcmcp_preflight_widget_missing' === $broken['preflight']['checks']['widgets']['code'] && false === strpos( wp_json_encode( $broken ), '<div' ), $broken );
+	check( 'missing visible widget fails preflight without returning markup', ! is_wp_error( $broken ) && isset( $broken['preflight']['status'], $broken['preflight']['checks']['widgets']['code'] ) && 'fail' === $broken['preflight']['status'] && 'wpcmcp_preflight_widget_missing' === $broken['preflight']['checks']['widgets']['code'] && false === strpos( wp_json_encode( $broken ), '<div' ), isset( $broken['preflight'] ) ? $broken['preflight'] : $broken );
 
 	pv2_setup();
 	$dry = WPCMCP_Elementor_Edit::edit( pv2_edit_input( array( 'dry_run' => true, 'require_preflight' => true ) ) );
@@ -279,7 +305,7 @@ namespace {
 	$fresh = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
 	$fresh_hash = isset( $fresh['preflight']['elementor_hash'] ) ? $fresh['preflight']['elementor_hash'] : '';
 	$published = WPCMCP_Write_Abilities::publish_page( array( 'page_id' => 5, 'confirm' => true, 'expected_modified_gmt' => $modified, 'require_preflight' => true, 'expected_elementor_hash' => $fresh_hash ) );
-	check( 'checked Elementor draft can publish after a fresh strict preflight', ! is_wp_error( $published ) && 'publish' === $published['page']['status'] && isset( $published['preflight']['status'] ) && 'pass' === $published['preflight']['status'], $published );
+	check( 'checked Elementor draft can publish after a fresh strict preflight', ! is_wp_error( $published ) && 'publish' === $published['page']['status'] && 'pass' === $fresh['preflight']['status'], $published );
 
 	pv2_setup();
 	$GLOBALS['pv2_http_response'] = array( 'response' => array( 'code' => 404 ), 'headers' => array( 'content-type' => 'text/html' ), 'body' => '<html>private body</html>' );
@@ -288,6 +314,32 @@ namespace {
 	$asset_check = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
 	check( 'same-origin missing static assets block preflight with bounded ranged GET', ! is_wp_error( $asset_check ) && isset( $asset_check['preflight']['status'], $asset_check['preflight']['assets']['blocked'] ) && 'fail' === $asset_check['preflight']['status'] && 1 === $asset_check['preflight']['assets']['blocked'] && ! empty( $GLOBALS['pv2_http_calls'] ) && 0 === $GLOBALS['pv2_http_calls'][0]['args']['redirection'] && 1024 === $GLOBALS['pv2_http_calls'][0]['args']['limit_response_size'] && isset( $GLOBALS['pv2_http_calls'][0]['args']['headers']['Range'] ), $asset_check );
 	check( 'asset responses and raw markup are never returned', false === strpos( wp_json_encode( $asset_check ), 'private body' ) && false === strpos( wp_json_encode( $asset_check ), '<html' ) );
+	$GLOBALS['pv2_http_calls'] = array();
+	$GLOBALS['pv2_http_response']['response']['code'] = 403;
+	$asset_forbidden = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'same-origin forbidden static assets block preflight', 'fail' === $asset_forbidden['preflight']['status'] && 1 === $asset_forbidden['preflight']['assets']['blocked'] && 1 === count( $GLOBALS['pv2_http_calls'] ), $asset_forbidden );
+
+	pv2_setup();
+	$relative_tree = pv2_asset_tree( array( '/wp-content/uploads/relative.png' ) );
+	update_post_meta( 5, '_elementor_data', wp_slash( wp_json_encode( $relative_tree ) ) );
+	$relative_asset = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'relative static asset paths resolve against the checked page origin', 1 === count( $GLOBALS['pv2_http_calls'] ) && 'https://example.test/wp-content/uploads/relative.png' === $GLOBALS['pv2_http_calls'][0]['url'], $relative_asset );
+
+	pv2_setup();
+	$unsafe_tree = pv2_asset_tree( array( 'https://user:secret@example.test/wp-content/uploads/unsafe.png' ) );
+	update_post_meta( 5, '_elementor_data', wp_slash( wp_json_encode( $unsafe_tree ) ) );
+	$unsafe_asset = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'asset userinfo is skipped without making a request', 0 === count( $GLOBALS['pv2_http_calls'] ) && 1 === $unsafe_asset['preflight']['assets']['skipped_unsupported'] && false === strpos( wp_json_encode( $unsafe_asset ), 'secret' ), $unsafe_asset );
+
+	pv2_setup();
+	$budget_tree = pv2_asset_tree( array( 'a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png' ) );
+	foreach ( $budget_tree[0]['elements'] as &$budget_widget ) {
+		$budget_widget['settings']['image']['url'] = 'https://example.test/wp-content/uploads/' . $budget_widget['settings']['image']['url'];
+	}
+	unset( $budget_widget );
+	update_post_meta( 5, '_elementor_data', wp_slash( wp_json_encode( $budget_tree ) ) );
+	$budget_check = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true ) );
+	check( 'shared asset budget caps probes and makes strict result inconclusive', 'inconclusive' === $budget_check['preflight']['status'] && 5 === $budget_check['preflight']['assets']['probed'] && 1 === $budget_check['preflight']['assets']['budget_exhausted'] && 5 === count( $GLOBALS['pv2_http_calls'] ), $budget_check );
 
 	pv2_setup();
 	$layout_match = WPCMCP_Elementor_Preview::preview_check( array( 'post_id' => 5, 'preflight' => true, 'expected_template' => 'elementor_canvas', 'expected_sidebar' => 'no-sidebar' ) );
