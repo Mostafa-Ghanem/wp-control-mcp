@@ -21,4 +21,4 @@ Removing a rule, allowing managed code again and the reset need the account pass
 ## Limits
 
 - The hash check covers forms loaded before another save. Two saves running in the same instant are not locked against each other.
-- The ability list can hold a few abilities that only read (a bridged tool that its profile calls a read). A rule on one of them refuses nothing.
+- The ability list holds what the guardrails themselves treat as a write (`WPCMCP_Guardrails::is_write()`). A read is not offered, because a rule on it would refuse nothing.

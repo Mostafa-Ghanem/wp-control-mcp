@@ -267,22 +267,12 @@ final class WPCMCP_Guardrails_Admin {
 		return $types;
 	}
 
-	/* Registered abilities that a rule can refuse: everything that the guardrails do not treat as a read. */
+	/* Registered abilities that a rule can refuse. The guardrails decide what is a write. */
 	private static function write_abilities() {
-		$definitions = class_exists( 'WPCMCP_Module_Registry' ) ? WPCMCP_Module_Registry::definitions() : array();
-		$names       = array();
+		$names = array();
 		foreach ( function_exists( 'wp_get_abilities' ) ? wp_get_abilities() : array() as $ability ) {
 			$name = (string) $ability->get_name();
-			if ( isset( $definitions[ $name ]['mode'] ) ) {
-				$read = in_array( $definitions[ $name ]['mode'], array( 'read', 'meta' ), true );
-			} elseif ( 0 === strpos( $name, WPCMCP_Guardrails::PREFIX ) ) {
-				$meta = $ability->get_meta();
-				$read = isset( $meta['annotations']['readonly'] ) && true === $meta['annotations']['readonly'];
-			} else {
-				// Another plugin's readonly annotation is not trusted, as in the guardrails themselves.
-				$read = 1 === preg_match( '#\Acore/(?:get-[a-z0-9-]+|[a-z0-9-]+-query)\z#', $name );
-			}
-			if ( ! $read ) {
+			if ( WPCMCP_Guardrails::is_write( $name, $ability->get_meta() ) ) {
 				$names[] = $name;
 			}
 		}
