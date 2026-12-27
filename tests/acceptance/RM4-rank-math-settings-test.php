@@ -161,7 +161,10 @@ namespace {
 	function rm4_option( $group ) { return get_option( 'rank-math-options-' . $group, null ); }
 	function rm4_checkpoint_count() { $n = 0; foreach ( $GLOBALS['wps']['posts'] as $p ) { if ( WPCMCP_State_Checkpoint::POST_TYPE === $p->post_type ) { $n++; } } return $n; }
 
-	manifest_check( 'rank-math-settings' );
+	$manifest = preg_split( '/\s+/', trim( file_get_contents( dirname( __DIR__ ) . '/manifest/rank-math-settings.txt' ) ), -1, PREG_SPLIT_NO_EMPTY );
+	$module_abilities = array_map( static function ( $ability ) { return $ability['name']; }, WPCMCP_Rank_Math_Settings::abilities() );
+	sort( $manifest ); sort( $module_abilities );
+	check( 'rank-math-settings manifest lists exactly its module abilities', $manifest === $module_abilities, $module_abilities );
 	$defs = WPCMCP_Module_Registry::definitions();
 	check( 'get and update use the registered group ability names', isset( $defs[ WPT_PREFIX . 'rank-math-settings-get' ], $defs[ WPT_PREFIX . 'rank-math-settings-update' ] ) );
 	check( 'update requires manage_options', 'manage_options' === $defs[ WPT_PREFIX . 'rank-math-settings-update' ]['capability'] );
@@ -184,8 +187,10 @@ namespace {
 	$cp = $r['checkpoint_id'];
 	$restore_dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'dry_run' => true ) );
 	check( 'manual restore dry run resolves the setting resource', ! is_wp_error( $restore_dry ) && 'rank_math_settings' === $restore_dry['resource_type'] && 'sitemap' === $restore_dry['resource_id'], $restore_dry );
+	update_option( 'rank-math-options-sitemap', array_merge( rm4_option( 'sitemap' ), array( 'sibling_setting' => array( 'keep' => 'newer admin value' ) ) ) );
+	$restore_dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'dry_run' => true ) );
 	$restore = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'confirm' => true, 'expected_state_hash' => $restore_dry['state_hash'] ) );
-	check( 'manual restore returns managed keys to their exact prior values', ! is_wp_error( $restore ) && 200 === rm4_option( 'sitemap' )['items_per_page'] && 'off' === rm4_option( 'sitemap' )['pt_our_products_sitemap'] && 'on' === rm4_option( 'sitemap' )['tax_category_sitemap'] && $before['sibling_setting'] === rm4_option( 'sitemap' )['sibling_setting'], $restore );
+	check( 'manual restore returns managed keys while preserving a newer opaque sibling', ! is_wp_error( $restore ) && 200 === rm4_option( 'sitemap' )['items_per_page'] && 'off' === rm4_option( 'sitemap' )['pt_our_products_sitemap'] && 'on' === rm4_option( 'sitemap' )['tax_category_sitemap'] && array( 'keep' => 'newer admin value' ) === rm4_option( 'sitemap' )['sibling_setting'], $restore );
 
 	// Dynamic provider rejection and feature/version fail-closed behaviour.
 	rm4_reset();
@@ -223,6 +228,8 @@ namespace {
 	$r = rm4_dry( 'titles', array( 'homepage_title' => 'Direct home page title' ) );
 	check( 'static front page edits are directed to on-page fields', 'wpcmcp_rank_math_settings_front_page_managed_by_page' === code( $r ), $r );
 	RankMath\Helper::$modules = array( 'sitemap', '404-monitor' );
+	$r = rm4_get( 'titles' );
+	check( 'post type title templates remain readable when Local SEO is inactive', ! is_wp_error( $r ) && isset( $r['settings']['pt_post_title'] ) && ! isset( $r['settings']['knowledgegraph_name'] ), $r );
 	$r = rm4_dry( 'titles', array( 'local_business_type' => 'Organization' ) );
 	check( 'local SEO fields require the local-seo module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
 
@@ -235,7 +242,9 @@ namespace {
 	check( 'domain lists use native newline storage and false maps to off', ! is_wp_error( $r ) && "example.org\nexample.net" === $general['nofollow_domains'] && 'off' === $general['new_window_external_links'] && 'keep' === $general['sibling_setting'], $general );
 	$r = rm4_dry( 'general', array( 'strip_category_base' => true ) );
 	check( 'category base changes need explicit acknowledgement', 'wpcmcp_rank_math_settings_permalink_confirmation_required' === code( $r ), $r );
-	$r = rm4_apply( 'general', array( 'strip_category_base' => true ), null, array( 'acknowledge_permalink_change' => true ) );
+	$r = rm4_dry( 'general', array( 'attachment_redirect_default' => 'https://example.test/landing/' ) );
+	check( 'active attachment redirect destination changes need explicit acknowledgement', 'wpcmcp_rank_math_settings_permalink_confirmation_required' === code( $r ), $r );
+	$permalink_result = $r = rm4_apply( 'general', array( 'strip_category_base' => true ), null, array( 'acknowledge_permalink_change' => true ) );
 	check( 'acknowledged category-base write uses native lifecycle and soft rewrite flush', ! is_wp_error( $r ) && 'on' === rm4_option( 'general' )['strip_category_base'] && in_array( false, $GLOBALS['rm4_rewrites'], true ) );
 	$GLOBALS['wps']['denied'] = array( 'rank_math_404_monitor' );
 	$r = rm4_dry( 'general', array( '404_monitor_limit' => 500 ) );
@@ -244,6 +253,18 @@ namespace {
 	RankMath\Helper::$modules = array( 'sitemap', 'local-seo' );
 	$r = rm4_dry( 'general', array( '404_monitor_limit' => 500 ) );
 	check( '404 monitor settings require their feature module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
+	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor' );
+	$before_restore_flushes = count( $GLOBALS['rm4_rewrites'] );
+	$general_cp = $permalink_result;
+	$general_restore = ! is_wp_error( $general_cp ) ? call( 'checkpoint-restore', array( 'checkpoint_id' => $general_cp['checkpoint_id'], 'dry_run' => true ) ) : $general_cp;
+	if ( ! is_wp_error( $general_restore ) ) { $general_restore = call( 'checkpoint-restore', array( 'checkpoint_id' => $general_cp['checkpoint_id'], 'confirm' => true, 'expected_state_hash' => $general_restore['state_hash'] ) ); }
+	check( 'checkpoint restore flushes when a permalink toggle returns to false', ! is_wp_error( $general_cp ) && ! is_wp_error( $general_restore ) && count( $GLOBALS['rm4_rewrites'] ) === $before_restore_flushes + 1 && 'off' === rm4_option( 'general' )['strip_category_base'], array( $general_cp, $general_restore, $GLOBALS['rm4_rewrites'] ) );
+	$throw_once = true;
+	$throw_after_write = static function ( $group ) use ( &$throw_once ) { if ( 'general' === $group && $throw_once ) { $throw_once = false; throw new RuntimeException( 'simulated lifecycle failure' ); } };
+	add_action( 'rank_math/settings/after_save', $throw_after_write, 10, 1 );
+	$r = rm4_apply( 'general', array( 'breadcrumbs' => false ) );
+	remove_filter( 'rank_math/settings/after_save', $throw_after_write, 10 );
+	check( 'partial lifecycle failure compensates the changed native setting', 'wpcmcp_write_failed' === code( $r ) && true === err( $r, 'rolled_back' ) && 'on' === rm4_option( 'general' )['breadcrumbs'], $r );
 
 	// Token privacy and stale state.
 	rm4_reset();
@@ -287,6 +308,10 @@ namespace {
 	check( 'resource resolver maps a settings group to conservative SEO impact', is_array( $target ) && in_array( 'seo', $target['areas'], true ) && in_array( 'page', $target['types'], true ), $target );
 	check( 'resource resolver rejects unknown groups', null === $other, $other );
 	check( 'resource resolver hook is registered', has_filter( 'wpcmcp_guardrail_resource_targets' ) );
+	$layer_one = WPCMCP_Rank_Math_Settings::guardrail_targets( array() );
+	$layer_one_target = call_user_func( $layer_one['grenada-wp-control/rank-math-settings-update'], array( 'group' => 'general' ) );
+	check( 'Layer 1 setting writes resolve through the resource target contract', is_array( $layer_one_target ) && in_array( 'seo', $layer_one_target['areas'], true ), $layer_one_target );
+	check( 'Layer 1 setting writes fail closed for an unknown group', null === call_user_func( $layer_one['grenada-wp-control/rank-math-settings-update'], array( 'group' => 'other' ) ) );
 
 	finish();
 }
