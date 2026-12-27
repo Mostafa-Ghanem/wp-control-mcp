@@ -34,7 +34,7 @@ final class WPCMCP_Elementor_Page_Create {
 			array(
 				'name'          => self::ABILITY_NAME,
 				'label'         => 'Create Elementor Page Draft',
-				'description'   => 'Create a draft page ready to open in Elementor with the chosen page template, optional hide_title, optional empty starter container, and optional WPML language. Always creates a draft; never publishes. Start with dry_run: true to get expected_state_hash. On success, returns state_hash from WPCMCP_Elementor_Document::state() so elementor-edit can start without another dry run.',
+				'description'   => 'Create a draft page ready to open in Elementor with the chosen page template, optional hide_title, optional empty starter container, and optional WPML language. Always creates a draft; never publishes. Start with dry_run: true to get expected_state_hash. After a write, state_hash is that of the new Elementor document, so elementor-edit can use it as expected_state_hash without another dry run.',
 				'mode'          => 'write',
 				'capability'    => self::CAPABILITY,
 				'callback'      => array( __CLASS__, 'create' ),
@@ -129,8 +129,8 @@ final class WPCMCP_Elementor_Page_Create {
 				'read'          => static function () use ( $titles ) {
 					return self::matching_ids( $titles );
 				},
-				'apply'         => static function () use ( $raw_title, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, &$created_id, &$starter_elements ) {
-					return self::apply_create( $raw_title, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, $created_id, $starter_elements );
+				'apply'         => static function () use ( $raw_title, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, &$created_id, &$starter_elements ) {
+					return self::apply_create( $raw_title, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, $created_id, $starter_elements );
 				},
 				'verify'        => static function ( $after, $before ) use ( $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, &$created_id, &$starter_elements, &$doc_state ) {
 					return self::verify_create( $after, $before, $created_id, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $starter_elements, $doc_state );
@@ -235,6 +235,9 @@ final class WPCMCP_Elementor_Page_Create {
 			}
 			$starter = $input['starter'];
 		}
+		if ( 'container' === $starter && ! self::container_registered() ) {
+			return self::error( 'wpcmcp_elementor_container_inactive', __( 'The container element is not active in Elementor on this site, so the editor would not show the starter. Use starter none.', 'wp-control-mcp' ), 409 );
+		}
 
 		$language  = '';
 		$wpml_type = '';
@@ -269,7 +272,7 @@ final class WPCMCP_Elementor_Page_Create {
 		);
 	}
 
-	private static function apply_create( $raw_title, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, &$created_id, &$starter_elements ) {
+	private static function apply_create( $raw_title, $titles, $slug, $parent_id, $template, $hide_title, $starter, $language, $wpml_type, &$created_id, &$starter_elements ) {
 		$post_data = array(
 			'post_type'   => 'page',
 			'post_status' => 'draft',
@@ -282,7 +285,18 @@ final class WPCMCP_Elementor_Page_Create {
 			$post_data['post_parent'] = $parent_id;
 		}
 
-		$id = wp_insert_post( wp_slash( $post_data ), true );
+		// A hook of another plugin can throw while WordPress inserts. The ID is then never returned, but the draft exists.
+		$listener = static function ( $new_status, $old_status, $post ) use ( $titles, &$created_id ) {
+			if ( ! $created_id && 'new' === $old_status && 'draft' === $new_status && 'page' === $post->post_type && in_array( (string) $post->post_title, $titles, true ) ) {
+				$created_id = (int) $post->ID;
+			}
+		};
+		add_action( 'transition_post_status', $listener, PHP_INT_MIN, 3 );
+		try {
+			$id = wp_insert_post( wp_slash( $post_data ), true );
+		} finally {
+			remove_filter( 'transition_post_status', $listener, PHP_INT_MIN );
+		}
 		if ( is_wp_error( $id ) || ! $id ) {
 			return is_wp_error( $id ) ? $id : self::error( 'wpcmcp_page_create_failed', __( 'WordPress did not create the draft page.', 'wp-control-mcp' ), 500 );
 		}
@@ -415,6 +429,19 @@ final class WPCMCP_Elementor_Page_Create {
 		return admin_url( 'post.php?post=' . (int) $post_id . '&action=elementor' );
 	}
 
+	/** Elementor registers the container only while that feature is active. It is off by default on sites older than 3.16. */
+	private static function container_registered() {
+		$manager = isset( \Elementor\Plugin::$instance->elements_manager ) ? \Elementor\Plugin::$instance->elements_manager : null;
+		if ( ! is_object( $manager ) || ! method_exists( $manager, 'get_element_types' ) ) {
+			return false;
+		}
+		try {
+			return is_object( $manager->get_element_types( 'container' ) );
+		} catch ( Throwable $error ) {
+			return false;
+		}
+	}
+
 	private static function generate_element_id() {
 		return substr( hash( 'sha256', wp_generate_uuid4() ), 0, 7 );
 	}
@@ -447,6 +474,7 @@ final class WPCMCP_Elementor_Page_Create {
 				)
 			);
 			foreach ( $posts as $post ) {
+				// The database compares without case and accents.
 				if ( (string) $post->post_title === $title ) {
 					$ids[] = (int) $post->ID;
 				}
