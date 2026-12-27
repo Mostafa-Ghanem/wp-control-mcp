@@ -319,7 +319,8 @@ namespace {
 
 	// Published page, lock, autosave, kit.
 	el4_setup( 'publish' );
-	el4_refused( 'a published page', array( el4_add( 'aaaaaaa', 0, $heading ) ), 'wpcmcp_elementor_draft_only' );
+	register_post_type( 'page' );
+	check( 'a published page needs confirm_live', 'wpcmcp_elementor_live_confirmation_required' === code( el4_apply( array( el4_add( 'aaaaaaa', 0, $heading ) ) ) ) && 0 === el4_checkpoints() );
 	el4_setup();
 	update_post_meta( 5, '_edit_lock', time() . ':3' );
 	$r = el4_dry( array( el4_add( 'aaaaaaa', 0, $heading ) ) );
