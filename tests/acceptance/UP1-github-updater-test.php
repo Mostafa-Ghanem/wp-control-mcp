@@ -161,6 +161,13 @@ $asset_pref     = is_object( $api ) ? $read_prop( $api, 'releaseAssetPreference'
 check( 'GitHub release assets are enabled', true === $assets_enabled, $assets_enabled );
 check( 'release asset filter matches wp-control-mcp.zip and rejects checksums/tarballs', is_string( $asset_regex ) && 1 === preg_match( $asset_regex, 'wp-control-mcp.zip' ) && 0 === preg_match( $asset_regex, 'wp-control-mcp.zip.sha256' ) && 0 === preg_match( $asset_regex, 'source.tar.gz' ), $asset_regex );
 check( 'release asset preference requires release assets (no raw repo tarball fallback)', is_object( $api ) && $api::REQUIRE_RELEASE_ASSETS === $asset_pref, $asset_pref );
+$strategies = null;
+if ( is_object( $api ) ) {
+	$method = new ReflectionMethod( $api, 'getUpdateDetectionStrategies' );
+	$method->setAccessible( true );
+	$strategies = array_keys( apply_filters( $checker->getUniqueName( 'vcs_update_detection_strategies' ), $method->invoke( $api, 'main' ), 'wp-control-mcp' ) );
+}
+check( 'updates come from releases only, never from a tag or branch archive', array( $api::STRATEGY_LATEST_RELEASE ) === $strategies, $strategies );
 check( 'authentication is disabled by default when WPCMCP_GITHUB_TOKEN is not defined', is_object( $api ) && false === $api->isAuthenticationEnabled() );
 
 /* ---- 6. Optional WPCMCP_GITHUB_TOKEN authentication ---- */
@@ -178,5 +185,8 @@ $workflow_src  = is_file( $workflow_path ) ? (string) file_get_contents( $workfl
 check( 'release-zip.yml workflow exists', '' !== $workflow_src );
 check( 'release-zip.yml builds wp-control-mcp.zip and sha256 checksum', false !== strpos( $workflow_src, 'wp-control-mcp.zip' ) && false !== strpos( $workflow_src, 'wp-control-mcp.zip.sha256' ) );
 check( 'release-zip.yml scopes contents: write to release job', false !== strpos( $workflow_src, 'contents: read' ) && false !== strpos( $workflow_src, 'contents: write' ) );
+check( 'release-zip.yml does not pipe the archive list into grep -q, which fails at random under pipefail', false === strpos( $workflow_src, 'echo "$ZIP_LIST" | grep' ) );
+$verify_src = (string) file_get_contents( $root . '/.github/workflows/verify.yml' );
+check( 'verify.yml runs on release branches', false !== strpos( $verify_src, "'release/**'" ) );
 
 finish();

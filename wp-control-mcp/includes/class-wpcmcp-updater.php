@@ -63,6 +63,14 @@ final class WPCMCP_Updater {
 			$api->enableReleaseAssets( self::ASSET_REGEX, $api::REQUIRE_RELEASE_ASSETS );
 		}
 
+		// Without this, a release whose ZIP is not attached yet falls back to the tag or branch archive, which has the repository layout.
+		$updater->addFilter(
+			'vcs_update_detection_strategies',
+			static function ( $strategies ) {
+				return array_intersect_key( (array) $strategies, array( 'latest_release' => true ) );
+			}
+		);
+
 		if ( defined( 'WPCMCP_GITHUB_TOKEN' ) && is_string( WPCMCP_GITHUB_TOKEN ) ) {
 			$token = trim( WPCMCP_GITHUB_TOKEN );
 			if ( '' !== $token ) {

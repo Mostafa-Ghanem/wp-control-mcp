@@ -1,4 +1,4 @@
-﻿# rank-math-settings
+# rank-math-settings
 
 Provides `rank-math-settings-get` and `rank-math-settings-update` for Rank Math's global sitemap, titles and Local SEO, and general settings. The adapter supports the installed Rank Math release's effective setting map and writes only a fixed native option for the selected group. Both callbacks validate their inputs directly as well as through the ability schema.
 
@@ -6,9 +6,9 @@ Provides `rank-math-settings-get` and `rank-math-settings-update` for Rank Math'
 
 Both abilities require `manage_options` and the Rank Math group capability: `rank_math_sitemap`, `rank_math_titles`, or `rank_math_general`. Sitemap settings require the Sitemap module. Local SEO, Image SEO, and 404 Monitor fields require their matching module; 404 Monitor fields also require `rank_math_404_monitor`. The module does not grant capabilities.
 
-An update accepts one non-empty typed patch for one group. Call with `dry_run: true`, then call with `confirm: true` and the returned `state_hash`. Writes use the guarded write path, create a private `rank_math_settings` checkpoint, patch the latest native option map, run Rank Math's settings invalidation action, and verify the changed values and untouched option siblings. Manual checkpoint restore rechecks capabilities and feature availability, restores only fields owned by this version of the adapter, preserves other current option values, verifies key presence and values, and runs the required soft rewrite flush when a permalink behavior changes.
+An update accepts one non-empty typed patch for one group. Call with `dry_run: true`, then call with `confirm: true` and the returned `state_hash`. Writes use the guarded write path, create a private `rank_math_settings` checkpoint, patch the latest native option map, run Rank Math's settings invalidation action, and verify the changed values and untouched option siblings. Manual checkpoint restore rechecks capabilities and feature availability, restores only fields owned by this version of the adapter, preserves other current option values, verifies key presence and values, and clears the stored rewrite rules when a permalink behavior changes, so WordPress rebuilds them on the next request with the new settings. Writes to the same group run one at a time.
 
-A group-wide guardrail mapping targets public post types, the configured front/posts pages, and the `seo` area. Unknown settings groups fail closed. Sibling edits are included in the write's state hash so a stale confirmation fails, while restore leaves sibling values outside the adapter contract alone.
+A group-wide guardrail mapping targets public post types, the configured front/posts pages, and the `seo` area. It counts as a site-wide change, so a rule on any single page or post also applies. Unknown settings groups fail closed. Sibling edits are included in the write's state hash so a stale confirmation fails, while restore leaves sibling values outside the adapter contract alone.
 
 ## Read input
 
@@ -28,10 +28,12 @@ When requested, the sitemap probe makes a read-only request to the exact site or
 | `titles` | `knowledgegraph_type` (`person` or `company`), bounded names, `email`, absolute HTTP(S) `url`, person `phone`, company `phone_numbers` using the installed native type choices, `local_address` parts (`address`, `locality`, `region`, `postalcode`, `country`), native `local_business_type`, `logo_attachment_id`, homepage title/description, `robots_global`, `advanced_robots_global`, and supported `pt_<slug>_{title,description,custom_robots,robots,advanced_robots}` fields. Template variables are preserved as text. |
 | `general` | Breadcrumb toggles, current native separator choice, bounded breadcrumb labels/formats and HTTP(S) home link; Image SEO toggles/formats; permalink behavior and attachment redirect URL; nofollow toggles and exact hostname lists; external new-window behavior; allowlisted `webmaster_verification` tokens (`google`, `bing`, `baidu`, `yandex`, `pinterest`, `norton`); and, with the 404 Monitor capability, mode, bounded log limit, query suppression, and bounded exact path exclusions. |
 
+A supported field can be set even when Rank Math has not stored it yet; restore then removes it again. Text fields refuse HTML markup, which Rank Math would strip. `404_monitor_excludes` replaces the exact-match rows only and keeps pattern rows made in the Rank Math editor; paths are stored without outer slashes and with non-ASCII bytes percent-encoded, the form the monitor compares.
+
 Unknown keys, nested keys, types, enum values, and dynamic post type slugs are rejected. A patch to global robots that includes `noindex` needs `allow_sitewide_noindex: true`. Changing `strip_category_base` or `attachment_redirect_urls` needs `acknowledge_permalink_change: true`. Changing the attachment redirect destination also needs that acknowledgement while attachment redirects are active. Robot directives reject duplicates and the `index` plus `noindex` combination. Per-type robots fields require that type's custom robots setting to be on. Logo URLs are derived from an image attachment; clients provide only its ID. Verification token values are never returned, and audit records contain state hashes only.
 
 ## Checkpoints and limits
 
 Use `checkpoint-restore` with the checkpoint ID returned by an applied update to undo it. The private snapshot holds exact managed values and whether each key existed. The public checkpoint view reports managed field names, verification presence flags, and a state hash only.
 
-This adapter has been exercised with the RM4 stubs and the project's verification suite. A real Rank Math admin and sitemap before/update/restore check is still needed for each supported production release and Free/Pro configuration. No sitemap child request is made, and a valid but empty sitemap does not mean that included content has indexable entries.
+This adapter has been checked against the source of Rank Math 1.0.285, the RM4 stubs and the project's verification suite. A real Rank Math admin and sitemap before/update/restore check is still needed for each supported production release and Free/Pro configuration. No sitemap child request is made, and a valid but empty sitemap does not mean that included content has indexable entries.

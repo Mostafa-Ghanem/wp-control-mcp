@@ -7,9 +7,9 @@ namespace RankMath {
 		public static $accessible_posts = array( 'post', 'page', 'our_products' );
 		public static $accessible_taxonomies = array( 'category' );
 		public static $business_types = array( 'Organization' => 'Organization', 'LocalBusiness' => 'Local Business', 'Store' => 'Store' );
-		public static $phone_types = array( 'customer_support' => 'Customer Support', 'sales' => 'Sales', 'technical_support' => 'Technical Support' );
-		public static $separators = array( '-' => '-', '|' => '|', '»' => '»' );
-		public static $defaults = array();
+		public static $phone_types = array( 'customer support' => 'Customer Service', 'sales' => 'Sales', 'technical support' => 'Technical Support' );
+		public static $separators = array( '-' => '-', '|' => '|', '&raquo;' => '»' );
+		private static $loaded = null;
 		public static function is_module_active( $slug ) { return in_array( $slug, self::$modules, true ); }
 		public static function get_accessible_post_types() { return self::$accessible_posts; }
 		public static function get_accessible_taxonomies() { return self::$accessible_taxonomies; }
@@ -20,10 +20,21 @@ namespace RankMath {
 			if ( '' === $key ) { return array(); }
 			$parts = explode( '.', (string) $key, 2 );
 			$group = $parts[0];
-			$map = get_option( 'rank-math-options-' . $group, isset( self::$defaults[ $group ] ) ? self::$defaults[ $group ] : null );
-			if ( ! is_array( $map ) ) { $map = isset( self::$defaults[ $group ] ) ? self::$defaults[ $group ] : array(); }
-			else { $map = array_merge( isset( self::$defaults[ $group ] ) ? self::$defaults[ $group ] : array(), $map ); }
-			return isset( $parts[1] ) ? ( isset( $map[ $parts[1] ] ) ? $map[ $parts[1] ] : null ) : $map;
+			// Like RankMath\Settings: no defaults, on/off normalized, and one in-memory copy until reset().
+			if ( null === self::$loaded ) {
+				self::$loaded = array();
+				foreach ( array( 'titles', 'general', 'sitemap' ) as $id ) { self::$loaded[ $id ] = self::normalize( get_option( 'rank-math-options-' . $id, array() ) ); }
+			}
+			$map = self::$loaded[ $group ];
+			return isset( $parts[1] ) ? ( isset( $map[ $parts[1] ] ) ? $map[ $parts[1] ] : false ) : $map;
+		}
+		public function reset() { self::$loaded = null; }
+		public static function schedule_flush_rewrite() { update_option( 'rank_math_flush_rewrite', 1 ); }
+		private static function normalize( $value ) {
+			if ( is_array( $value ) ) { return array_map( array( __CLASS__, 'normalize' ), $value ); }
+			if ( 'on' === $value || 'true' === $value ) { return true; }
+			if ( 'off' === $value || 'false' === $value ) { return false; }
+			return '0' === $value || '1' === $value ? (int) $value : $value;
 		}
 	}
 }
@@ -40,18 +51,20 @@ namespace RankMath\Sitemap {
 namespace RankMath\Sitemap\Providers {
 	final class Post_Type {
 		public function handles_type( $slug ) {
-			return post_type_exists( $slug ) && ! apply_filters( 'rank_math/sitemap/exclude_post_type', false, $slug );
+			return post_type_exists( $slug ) && \RankMath\Helper::get_settings( 'sitemap.pt_' . $slug . '_sitemap' ) && ! apply_filters( 'rank_math/sitemap/exclude_post_type', false, $slug );
 		}
 	}
 	final class Taxonomy {
 		public function handles_type( $slug ) {
-			return taxonomy_exists( $slug ) && ! apply_filters( 'rank_math/sitemap/exclude_taxonomy', false, $slug );
+			return taxonomy_exists( $slug ) && \RankMath\Helper::get_settings( 'sitemap.tax_' . $slug . '_sitemap' ) && ! apply_filters( 'rank_math/sitemap/exclude_taxonomy', false, $slug );
 		}
 	}
 }
 
 namespace {
 	require __DIR__ . '/../lib/harness.php';
+
+	function rank_math() { return (object) array( 'settings' => new RankMath\Helper() ); }
 
 	if ( ! function_exists( 'wp_attachment_is_image' ) ) { function wp_attachment_is_image( $id ) { return isset( $GLOBALS['rm4_images'][ (int) $id ] ); } }
 	if ( ! function_exists( 'wp_get_attachment_url' ) ) { function wp_get_attachment_url( $id ) { return isset( $GLOBALS['rm4_images'][ (int) $id ] ) ? $GLOBALS['rm4_images'][ (int) $id ] : false; } }
@@ -76,6 +89,7 @@ namespace {
 	if ( ! function_exists( 'get_taxonomy' ) ) { function get_taxonomy( $taxonomy ) { return isset( $GLOBALS['rm4_taxonomies'][ $taxonomy ] ) ? $GLOBALS['rm4_taxonomies'][ $taxonomy ] : null; } }
 
 	load_foundation();
+	need( 'includes/class-wpcmcp-rank-math-onpage.php' );
 	need( 'modules/rollback/module.php' );
 	need( 'modules/rank-math-settings/module.php' );
 	foreach ( array( 'rollback', 'rank-math-settings' ) as $slug ) {
@@ -138,7 +152,7 @@ namespace {
 		$GLOBALS['rm4_images'] = array( 21 => 'https://example.test/site/wp-content/uploads/logo.png' );
 		$GLOBALS['wps']['caps'] = null;
 		RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor' );
-		RankMath\Helper::$defaults = rm4_defaults();
+		rank_math()->settings->reset();
 		RankMath\Helper::$accessible_posts = array( 'post', 'page', 'our_products' );
 		RankMath\Helper::$accessible_taxonomies = array( 'category' );
 		register_post_type( 'post', array( 'public' => true ) );
@@ -244,8 +258,9 @@ namespace {
 	check( 'category base changes need explicit acknowledgement', 'wpcmcp_rank_math_settings_permalink_confirmation_required' === code( $r ), $r );
 	$r = rm4_dry( 'general', array( 'attachment_redirect_default' => 'https://example.test/landing/' ) );
 	check( 'active attachment redirect destination changes need explicit acknowledgement', 'wpcmcp_rank_math_settings_permalink_confirmation_required' === code( $r ), $r );
+	update_option( 'rewrite_rules', array( 'old' => 'rules' ) );
 	$permalink_result = $r = rm4_apply( 'general', array( 'strip_category_base' => true ), null, array( 'acknowledge_permalink_change' => true ) );
-	check( 'acknowledged category-base write uses native lifecycle and soft rewrite flush', ! is_wp_error( $r ) && 'on' === rm4_option( 'general' )['strip_category_base'] && in_array( false, $GLOBALS['rm4_rewrites'], true ) );
+	check( 'acknowledged category-base write uses native lifecycle and leaves rewrite rules to rebuild on the next request', ! is_wp_error( $r ) && 'on' === rm4_option( 'general' )['strip_category_base'] && 1 === get_option( 'rank_math_flush_rewrite' ) && false === get_option( 'rewrite_rules' ) && true === RankMath\Helper::get_settings( 'general.strip_category_base' ) );
 	$GLOBALS['wps']['denied'] = array( 'rank_math_404_monitor' );
 	$r = rm4_dry( 'general', array( '404_monitor_limit' => 500 ) );
 	check( '404 monitor subsection requires its stricter capability', 'wpcmcp_rank_math_settings_forbidden' === code( $r ), $r );
@@ -254,17 +269,63 @@ namespace {
 	$r = rm4_dry( 'general', array( '404_monitor_limit' => 500 ) );
 	check( '404 monitor settings require their feature module', 'wpcmcp_rank_math_settings_feature_unavailable' === code( $r ), $r );
 	RankMath\Helper::$modules = array( 'sitemap', 'local-seo', '404-monitor' );
-	$before_restore_flushes = count( $GLOBALS['rm4_rewrites'] );
+	update_option( 'rewrite_rules', array( 'old' => 'rules' ) );
+	delete_option( 'rank_math_flush_rewrite' );
 	$general_cp = $permalink_result;
 	$general_restore = ! is_wp_error( $general_cp ) ? call( 'checkpoint-restore', array( 'checkpoint_id' => $general_cp['checkpoint_id'], 'dry_run' => true ) ) : $general_cp;
 	if ( ! is_wp_error( $general_restore ) ) { $general_restore = call( 'checkpoint-restore', array( 'checkpoint_id' => $general_cp['checkpoint_id'], 'confirm' => true, 'expected_state_hash' => $general_restore['state_hash'] ) ); }
-	check( 'checkpoint restore flushes when a permalink toggle returns to false', ! is_wp_error( $general_cp ) && ! is_wp_error( $general_restore ) && count( $GLOBALS['rm4_rewrites'] ) === $before_restore_flushes + 1 && 'off' === rm4_option( 'general' )['strip_category_base'], array( $general_cp, $general_restore, $GLOBALS['rm4_rewrites'] ) );
+	check( 'checkpoint restore flushes when a permalink toggle returns to false', ! is_wp_error( $general_cp ) && ! is_wp_error( $general_restore ) && 1 === get_option( 'rank_math_flush_rewrite' ) && false === get_option( 'rewrite_rules' ) && 'off' === rm4_option( 'general' )['strip_category_base'], array( $general_cp, $general_restore, $GLOBALS['rm4_rewrites'] ) );
 	$throw_once = true;
 	$throw_after_write = static function ( $group ) use ( &$throw_once ) { if ( 'general' === $group && $throw_once ) { $throw_once = false; throw new RuntimeException( 'simulated lifecycle failure' ); } };
 	add_action( 'rank_math/settings/after_save', $throw_after_write, 10, 1 );
 	$r = rm4_apply( 'general', array( 'breadcrumbs' => false ) );
 	remove_filter( 'rank_math/settings/after_save', $throw_after_write, 10 );
 	check( 'partial lifecycle failure compensates the changed native setting', 'wpcmcp_write_failed' === code( $r ) && true === err( $r, 'rolled_back' ) && 'on' === rm4_option( 'general' )['breadcrumbs'], $r );
+
+	// A site only stores the keys Rank Math's installer wrote; the editor adds the others when they are first used.
+	rm4_reset();
+	$fresh = array_diff_key( rm4_defaults()['general'], array_flip( array( 'breadcrumbs_home_link', 'breadcrumbs_prefix', 'nofollow_domains', 'nofollow_exclude_domains', 'google_verify', 'bing_verify', 'baidu_verify', 'yandex_verify', 'pinterest_verify', 'norton_verify', '404_monitor_exclude' ) ) );
+	update_option( 'rank-math-options-general', $fresh );
+	$cp = $r = rm4_apply( 'general', array( 'breadcrumbs_prefix' => 'You are here', 'nofollow_domains' => array( 'example.org' ), 'webmaster_verification' => array( 'google' => 'tok_1=' ), '404_monitor_excludes' => array( '/wp-old/', 'عن' ) ) );
+	$general = rm4_option( 'general' );
+	check( 'keys missing from a fresh Rank Math install can be set', ! is_wp_error( $r ) && 'You are here' === $general['breadcrumbs_prefix'] && 'tok_1=' === $general['google_verify'], $r );
+	check( '404 exclusions use the native exclude/comparison rows', isset( $general['404_monitor_exclude'] ) && array( array( 'exclude' => 'wp-old', 'comparison' => 'exact' ), array( 'exclude' => '%D8%B9%D9%86', 'comparison' => 'exact' ) ) === $general['404_monitor_exclude'], $general );
+	$r = rm4_get( 'general' );
+	check( '404 exclusions read back as paths', ! is_wp_error( $r ) && array( 'wp-old', '%D8%B9%D9%86' ) === $r['settings']['404_monitor_excludes'], $r );
+	$back = is_wp_error( $cp ) ? $cp : call( 'checkpoint-restore', array( 'checkpoint_id' => $cp['checkpoint_id'], 'dry_run' => true ) );
+	$back = is_wp_error( $back ) ? $back : call( 'checkpoint-restore', array( 'checkpoint_id' => $cp['checkpoint_id'], 'confirm' => true, 'expected_state_hash' => $back['state_hash'] ) );
+	check( 'restore removes the keys that did not exist before', ! is_wp_error( $back ) && $fresh === rm4_option( 'general' ), $back );
+	$wild = array( 'exclude' => 'bot', 'comparison' => 'contains' );
+	update_option( 'rank-math-options-general', array( '404_monitor_exclude' => array( $wild, array( 'exclude' => 'gone', 'comparison' => 'exact' ) ) ) + $fresh );
+	$r = rm4_apply( 'general', array( '404_monitor_excludes' => array( 'new' ) ) );
+	check( 'editor-made pattern exclusions survive an exact list update', ! is_wp_error( $r ) && array( $wild, array( 'exclude' => 'new', 'comparison' => 'exact' ) ) === rm4_option( 'general' )['404_monitor_exclude'], rm4_option( 'general' ) );
+	$r = rm4_dry( 'general', array( 'breadcrumbs_prefix' => '<script>x</script>' ) );
+	check( 'text fields refuse markup that Rank Math would strip', 'wpcmcp_rank_math_settings_value_invalid' === code( $r ), $r );
+
+	rm4_reset();
+	update_option( 'rank-math-options-titles', array_diff_key( rm4_defaults()['titles'], array_flip( array( 'phone_numbers', 'email', 'advanced_robots_global', 'knowledgegraph_logo', 'knowledgegraph_logo_id', 'local_address' ) ) ) );
+	$r = rm4_apply( 'titles', array( 'phone_numbers' => array( array( 'type' => 'customer support', 'number' => '+20 100 000 0000' ) ), 'local_address' => array( 'locality' => 'Cairo' ), 'logo_attachment_id' => 21, 'advanced_robots_global' => array( 'max-snippet' => 120 ) ) );
+	check( 'local SEO fields can be set the first time', ! is_wp_error( $r ) && 'Cairo' === rm4_option( 'titles' )['local_address']['addressLocality'] && '120' === rm4_option( 'titles' )['advanced_robots_global']['max-snippet'], $r );
+	$r = rm4_apply( 'titles', array( 'pt_post_custom_robots' => true, 'pt_post_robots' => array( 'noindex' ) ) );
+	$r = is_wp_error( $r ) ? $r : rm4_dry( 'titles', array( 'pt_post_robots' => array( 'index' ) ) );
+	check( 'per-type robots can change once custom robots is stored on', ! is_wp_error( $r ), $r );
+	$r = call( 'rank-math-settings-get', array( 'group' => 'titles' ) );
+	check( 'empty maps in the read encode as JSON objects', ! is_wp_error( $r ) && '{}' === wp_json_encode( $r['providers'] ) && '{}' === wp_json_encode( $r['webmaster_verification'] ), $r );
+
+	// Attachment sitemaps depend on the general attachment redirect setting; a busy group is refused.
+	rm4_reset();
+	register_post_type( 'attachment', array( 'public' => true ) );
+	RankMath\Helper::$accessible_posts[] = 'attachment';
+	$r = rm4_dry( 'sitemap', array( 'post_types' => array( 'attachment' => true ) ) );
+	check( 'attachments are not sitemap-eligible while they redirect', 'wpcmcp_rank_math_settings_object_unsupported' === code( $r ), $r );
+	if ( ! function_exists( 'add_option' ) ) { function add_option( $k, $v = '', $d = '', $a = true ) { if ( array_key_exists( $k, $GLOBALS['wps']['options'] ) ) { return false; } $GLOBALS['wps']['options'][ $k ] = $v; return true; } }
+	$dry = rm4_dry( 'sitemap', array( 'items_per_page' => 300 ) );
+	$lock = WPCMCP_Rank_Math_Onpage::lock( 'rank_math_settings:sitemap' );
+	$r = rm4_apply( 'sitemap', array( 'items_per_page' => 300 ), $dry['state_hash'] );
+	check( 'a second write to the same group waits for the first', 'wpcmcp_resource_busy' === code( $r ), $r );
+	WPCMCP_Rank_Math_Onpage::unlock( $lock );
+	$r = rm4_apply( 'sitemap', array( 'items_per_page' => 300 ), $dry['state_hash'] );
+	check( 'the lock is released after the write', ! is_wp_error( $r ) && false === get_option( $lock ), $r );
 
 	// Token privacy and stale state.
 	rm4_reset();
@@ -306,6 +367,7 @@ namespace {
 	$target = WPCMCP_Rank_Math_Settings::guardrail_resource_targets( null, 'rank_math_settings', 'general' );
 	$other = WPCMCP_Rank_Math_Settings::guardrail_resource_targets( null, 'rank_math_settings', 'other' );
 	check( 'resource resolver maps a settings group to conservative SEO impact', is_array( $target ) && in_array( 'seo', $target['areas'], true ) && in_array( 'page', $target['types'], true ), $target );
+	check( 'settings writes count as site-wide for post and front page rules', is_array( $target ) && ! empty( $target['site'] ), $target );
 	check( 'resource resolver rejects unknown groups', null === $other, $other );
 	check( 'resource resolver hook is registered', has_filter( 'wpcmcp_guardrail_resource_targets' ) );
 	$layer_one = WPCMCP_Rank_Math_Settings::guardrail_targets( array() );

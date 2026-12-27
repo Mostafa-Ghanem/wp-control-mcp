@@ -62,12 +62,12 @@ jobs:
 
           # Verify top-level folder structure and excluded paths.
           ZIP_LIST="$(zipinfo -1 "$DIST_DIR/wp-control-mcp.zip")"
-          echo "$ZIP_LIST" | grep -qx 'wp-control-mcp/wp-control-mcp.php'
-          if echo "$ZIP_LIST" | grep -qvE '^wp-control-mcp/'; then
+          grep -qx 'wp-control-mcp/wp-control-mcp.php' <<<"$ZIP_LIST"
+          if grep -qvE '^wp-control-mcp/' <<<"$ZIP_LIST"; then
             echo 'Unexpected top-level entry outside wp-control-mcp/' >&2
             exit 1
           fi
-          if echo "$ZIP_LIST" | grep -qE '(^|/)(\.git|node_modules|tests|docs)/'; then
+          if grep -qE '(^|/)(\.git|node_modules|tests|docs)/' <<<"$ZIP_LIST"; then
             echo 'Excluded dev directory found in archive' >&2
             exit 1
           fi

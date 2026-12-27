@@ -39,7 +39,7 @@ final class WPCMCP_Rank_Math_Settings {
 			array(
 				'name'          => 'rank-math-settings-get',
 				'label'         => 'Get Rank Math Settings',
-				'description'   => 'Read the supported Rank Math sitemap, titles and Local SEO, or general settings. The group is required. Webmaster verification values are returned as presence flags only. For sitemap, probe=true performs a separately reported, read-only request to the native sitemap index.',
+				'description'   => 'Read the supported Rank Math sitemap, titles and Local SEO, or general settings. The group is required. Webmaster verification values are returned as presence flags only. For sitemap, probe_sitemap=true performs a separately reported, read-only request to the native sitemap index.',
 				'mode'          => 'read',
 				'capability'    => 'manage_options',
 				'callback'      => array( __CLASS__, 'get_settings' ),
@@ -133,6 +133,7 @@ final class WPCMCP_Rank_Math_Settings {
 			'posts' => array_values( array_unique( $posts ) ),
 			'types' => array_values( array_unique( $types ) ),
 			'areas' => array( 'seo' ),
+			'site'  => true,
 		);
 	}
 
@@ -161,9 +162,9 @@ final class WPCMCP_Rank_Math_Settings {
 			'group'                       => $group,
 			'option_exists'               => $state['option_exists'],
 			'state_hash'                  => WPCMCP_Guard::state_hash( $state ),
-			'settings'                    => self::settings_view( $group, $native['effective'] ),
-			'webmaster_verification'      => self::token_presence( $native['effective'] ),
-			'providers'                   => 'sitemap' === $group ? self::provider_view( $native['effective'] ) : array(),
+			'settings'                    => self::object_maps( self::settings_view( $group, $native['effective'] ), array( 'post_types', 'taxonomies', 'local_address', 'advanced_robots_global' ) ),
+			'webmaster_verification'      => self::object_map( 'general' === $group ? self::token_presence( $native['effective'] ) : array() ),
+			'providers'                   => 'sitemap' === $group ? self::object_maps( self::provider_view( $native['effective'] ), array( 'post_types', 'taxonomies' ) ) : new stdClass(),
 			'static_front_page'           => self::has_static_front_page(),
 			'front_page_note'             => self::has_static_front_page() ? 'Use the front page on-page SEO fields for a static front page.' : '',
 			'sitemap_url'                 => 'sitemap' === $group ? self::sitemap_url() : '',
@@ -214,10 +215,18 @@ final class WPCMCP_Rank_Math_Settings {
 			'read'          => static function () use ( $group_id ) { return self::read_state( $group_id ); },
 			'apply'         => static function ( $before ) use ( $group_id, $patch, $rewrite ) { return self::apply_patch( $group_id, $patch, $before, $rewrite ); },
 			'verify'        => static function ( $after, $before ) use ( $patch, $rewrite ) { return self::verify_patch( $after, $before, $patch, $rewrite ); },
-			'restore'       => static function ( $before ) use ( $group_id, $patch ) { return self::compensate_patch( $group_id, $before, $patch ); },
+			'restore'       => static function ( $before ) use ( $group_id, $patch, $rewrite ) { return self::compensate_patch( $group_id, $before, $patch, $rewrite ); },
 			'same'          => array( __CLASS__, 'same_exact_state' ),
 		);
-		$result = WPCMCP_Guard::run_write( $write_spec );
+		$lock = WPCMCP_Rank_Math_Onpage::lock( self::RESOURCE_TYPE . ':' . $group, ! empty( $input['dry_run'] ) );
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
+		try {
+			$result = WPCMCP_Guard::run_write( $write_spec );
+		} finally {
+			WPCMCP_Rank_Math_Onpage::unlock( $lock );
+		}
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
@@ -230,7 +239,7 @@ final class WPCMCP_Rank_Math_Settings {
 			'audit_request_id'            => (string) $result['audit_request_id'],
 			'changed_fields'              => array_values( $patch['public_fields'] ),
 			'option_exists'               => ! empty( $result['after']['option_exists'] ),
-			'webmaster_verification'      => self::state_token_presence( $result['after'] ),
+			'webmaster_verification'      => self::object_map( self::state_token_presence( $result['after'] ) ),
 		);
 	}
 
@@ -327,9 +336,13 @@ final class WPCMCP_Rank_Math_Settings {
 			return $ready;
 		}
 		try {
+			self::reset_native_cache();
 			$effective = call_user_func( array( '\\RankMath\\Helper', 'get_settings' ), $group );
 		} catch ( Throwable $error ) {
 			return self::error( 'wpcmcp_rank_math_settings_unsupported', 'Rank Math did not return a settings definition for this group.', 409 );
+		}
+		if ( false === $effective || null === $effective ) {
+			$effective = array();
 		}
 		if ( ! is_array( $effective ) ) {
 			return self::error( 'wpcmcp_rank_math_settings_unsupported', 'Rank Math did not return a supported settings map for this group.', 409 );
@@ -427,11 +440,10 @@ final class WPCMCP_Rank_Math_Settings {
 				$keys = array_values( array_diff( $keys, self::IMAGE_SEO_KEYS ) );
 			}
 			if ( self::module_active( '404-monitor' ) && current_user_can( 'rank_math_404_monitor' ) ) {
-				$keys = array_merge( $keys, self::MONITOR_KEYS, array( '404_monitor_exclude', '404_monitor_exclude_paths' ) );
+				$keys = array_merge( $keys, self::MONITOR_KEYS, array( '404_monitor_exclude' ) );
 			}
 		}
-		$keys = array_values( array_unique( $keys ) );
-		return array_values( array_filter( $keys, static function ( $key ) use ( $effective ) { return array_key_exists( $key, $effective ); } ) );
+		return array_values( array_unique( $keys ) );
 	}
 
 	private static function title_post_types() {
@@ -495,8 +507,7 @@ final class WPCMCP_Rank_Math_Settings {
 		}
 		if ( self::module_active( '404-monitor' ) && current_user_can( 'rank_math_404_monitor' ) ) {
 			foreach ( self::MONITOR_KEYS as $key ) { if ( array_key_exists( $key, $effective ) ) { $out[ $key ] = '404_monitor_ignore_query_parameters' === $key ? self::native_bool( $effective[ $key ] ) : $effective[ $key ]; } }
-			$exclude_key = self::monitor_exclude_key( $effective );
-			if ( $exclude_key ) { $out['404_monitor_excludes'] = self::exclude_list_from_native( $effective[ $exclude_key ] ); }
+			$out['404_monitor_excludes'] = self::exclude_paths( isset( $effective['404_monitor_exclude'] ) ? $effective['404_monitor_exclude'] : array() );
 		}
 		return $out;
 	}
@@ -519,13 +530,11 @@ final class WPCMCP_Rank_Math_Settings {
 		if ( array_key_exists( 'items_per_page', $settings ) ) {
 			$v = $settings['items_per_page'];
 			if ( ! is_int( $v ) || $v < 1 || $v > 5000 ) { return self::invalid_value( 'items_per_page must be an integer from 1 to 5000.' ); }
-			$ok = self::require_native_key( 'sitemap', 'items_per_page', $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			$writes['items_per_page'] = $v; $public[] = 'items_per_page'; $keys[] = 'items_per_page';
 		}
 		foreach ( array( 'include_images', 'include_featured_image' ) as $field ) {
 			if ( array_key_exists( $field, $settings ) ) {
 				if ( ! is_bool( $settings[ $field ] ) ) { return self::invalid_value( $field . ' must be a boolean.' ); }
-				$ok = self::require_native_key( 'sitemap', $field, $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 				$writes[ $field ] = $settings[ $field ] ? 'on' : 'off'; $public[] = $field; $keys[] = $field;
 			}
 		}
@@ -540,7 +549,6 @@ final class WPCMCP_Rank_Math_Settings {
 				if ( ! empty( $providers[ $kind ][ $slug ]['filtered'] ) ) { return self::error( 'wpcmcp_rank_math_settings_object_filtered', 'A Rank Math filter excludes this sitemap provider.', 409 ); }
 				if ( empty( $providers[ $kind ][ $slug ]['eligible'] ) ) { return self::error( 'wpcmcp_rank_math_settings_object_unsupported', 'The sitemap provider is not supported by this Rank Math release.', 400 ); }
 				$key = ( 'post_types' === $kind ? 'pt_' : 'tax_' ) . $slug . '_sitemap';
-				$ok = self::require_native_key( 'sitemap', $key, $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 				$writes[ $key ] = $enabled ? 'on' : 'off'; $public[] = $kind . '.' . $slug; $keys[] = $key;
 			}
 		}
@@ -563,11 +571,10 @@ final class WPCMCP_Rank_Math_Settings {
 				$public[] = $field;
 				continue;
 			}
-			if ( preg_match( '/\\Apt_([a-z0-9_-]{1,20})_(title|description|custom_robots|robots|advanced_robots)\\z/', $field, $match ) ) {
+			if ( preg_match( '/\\Apt_([a-z0-9_-]{1,20}?)_(title|description|custom_robots|robots|advanced_robots)\\z/', $field, $match ) ) {
 				$slug = $match[1]; $suffix = $match[2];
 				if ( ! in_array( $slug, self::title_post_types(), true ) || ! post_type_exists( $slug ) ) { return self::error( 'wpcmcp_rank_math_settings_field_unsupported', 'The post type title field is not exposed by Rank Math.', 400 ); }
 				$key = $field;
-				$ok = self::require_native_key( 'titles', $key, $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 				if ( 'title' === $suffix || 'description' === $suffix ) {
 					$max = 'title' === $suffix ? 500 : 2000;
 					$validated = self::bounded_text( $value, $max ); if ( is_wp_error( $validated ) ) { return $validated; }
@@ -590,7 +597,7 @@ final class WPCMCP_Rank_Math_Settings {
 		foreach ( $dynamic_seen as $slug => $fields ) {
 			if ( isset( $fields['robots'] ) || isset( $fields['advanced_robots'] ) ) {
 				$custom = 'pt_' . $slug . '_custom_robots';
-				$on = isset( $writes[ $custom ] ) ? 'on' === $writes[ $custom ] : ( isset( $effective[ $custom ] ) && 'on' === $effective[ $custom ] );
+				$on = isset( $writes[ $custom ] ) ? 'on' === $writes[ $custom ] : ( isset( $effective[ $custom ] ) && self::native_bool( $effective[ $custom ] ) );
 				if ( ! $on ) { return self::error( 'wpcmcp_rank_math_settings_dependency', 'Enable this post type custom robots setting in the same patch before changing its robots directives.', 409 ); }
 			}
 		}
@@ -603,10 +610,8 @@ final class WPCMCP_Rank_Math_Settings {
 			if ( ! is_int( $value ) || $value < 1 || ! function_exists( 'wp_attachment_is_image' ) || ! wp_attachment_is_image( $value ) ) { return self::invalid_value( 'logo_attachment_id must identify an image attachment.' ); }
 			$url = function_exists( 'wp_get_attachment_url' ) ? wp_get_attachment_url( $value ) : false;
 			if ( ! is_string( $url ) || ! self::valid_http_url( $url, false ) ) { return self::invalid_value( 'The logo attachment does not have a usable HTTP(S) URL.' ); }
-			foreach ( array( 'knowledgegraph_logo', 'knowledgegraph_logo_id' ) as $key ) { $ok = self::require_native_key( 'titles', $key, $effective ); if ( is_wp_error( $ok ) ) { return $ok; } }
 			return array( 'knowledgegraph_logo' => $url, 'knowledgegraph_logo_id' => (string) $value );
 		}
-		$ok = self::require_native_key( 'titles', $native_key, $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 		if ( in_array( $field, self::LOCAL_TITLE_KEYS, true ) && ! self::module_active( 'local-seo' ) ) { return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'The Rank Math Local SEO module is not active.', 409 ); }
 		if ( in_array( $field, array( 'homepage_title', 'homepage_description' ), true ) && self::has_static_front_page() ) { return self::error( 'wpcmcp_rank_math_settings_front_page_managed_by_page', 'Use the static front page on-page SEO fields instead of Rank Math homepage templates.', 409 ); }
 		if ( 'knowledgegraph_type' === $field ) {
@@ -677,7 +682,6 @@ final class WPCMCP_Rank_Math_Settings {
 		foreach ( $bools as $field ) {
 			if ( ! array_key_exists( $field, $settings ) ) { continue; }
 			if ( ! is_bool( $settings[ $field ] ) ) { return self::invalid_value( $field . ' must be a boolean.' ); }
-			$ok = self::require_native_key( 'general', $field, $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			if ( in_array( $field, self::IMAGE_SEO_KEYS, true ) && ! self::module_active( 'image-seo' ) ) { return self::error( 'wpcmcp_rank_math_settings_feature_unavailable', 'The Rank Math Image SEO module is not active.', 409 ); }
 			if ( in_array( $field, array( 'strip_category_base', 'attachment_redirect_urls' ), true ) && self::native_bool( isset( $effective[ $field ] ) ? $effective[ $field ] : 'off' ) !== $settings[ $field ] && ( ! isset( $input['acknowledge_permalink_change'] ) || true !== $input['acknowledge_permalink_change'] ) ) {
 				return self::error( 'wpcmcp_rank_math_settings_permalink_confirmation_required', 'Set acknowledge_permalink_change=true before changing URL behavior.', 400 );
@@ -686,7 +690,6 @@ final class WPCMCP_Rank_Math_Settings {
 		}
 		foreach ( $texts as $field => $max ) {
 			if ( ! array_key_exists( $field, $settings ) ) { continue; }
-			$ok = self::require_native_key( 'general', $field, $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			$v = self::bounded_text( $settings[ $field ], $max ); if ( is_wp_error( $v ) ) { return $v; }
 			if ( 'attachment_redirect_default' === $field && '' !== $v && ! self::valid_http_url( $v, false ) ) { return self::invalid_value( 'attachment_redirect_default must be an absolute HTTP(S) URL without credentials.' ); }
 			if ( 'attachment_redirect_default' === $field ) {
@@ -699,19 +702,16 @@ final class WPCMCP_Rank_Math_Settings {
 			$writes[ $field ] = $v; $public[] = $field; $keys[] = $field;
 		}
 		if ( array_key_exists( 'breadcrumbs_separator', $settings ) ) {
-			$ok = self::require_native_key( 'general', 'breadcrumbs_separator', $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			$choices = self::native_choices( 'choices_separator', isset( $effective['breadcrumbs_separator'] ) ? $effective['breadcrumbs_separator'] : '-' );
 			if ( is_wp_error( $choices ) || ! array_key_exists( $settings['breadcrumbs_separator'], $choices ) ) { return self::invalid_value( 'breadcrumbs_separator is not a current Rank Math separator.' ); }
 			$writes['breadcrumbs_separator'] = $settings['breadcrumbs_separator']; $public[] = 'breadcrumbs_separator'; $keys[] = 'breadcrumbs_separator';
 		}
 		if ( array_key_exists( 'breadcrumbs_home_link', $settings ) ) {
-			$ok = self::require_native_key( 'general', 'breadcrumbs_home_link', $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			if ( ! self::valid_http_url( $settings['breadcrumbs_home_link'], false ) ) { return self::invalid_value( 'breadcrumbs_home_link must be an absolute HTTP(S) URL without credentials.' ); }
 			$writes['breadcrumbs_home_link'] = $settings['breadcrumbs_home_link']; $public[] = 'breadcrumbs_home_link'; $keys[] = 'breadcrumbs_home_link';
 		}
 		foreach ( array( 'nofollow_domains', 'nofollow_exclude_domains' ) as $field ) {
 			if ( ! array_key_exists( $field, $settings ) ) { continue; }
-			$ok = self::require_native_key( 'general', $field, $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			$list = self::validate_domain_list( $settings[ $field ] ); if ( is_wp_error( $list ) ) { return $list; }
 			$writes[ $field ] = implode( "\n", $list ); $public[] = $field; $keys[] = $field;
 		}
@@ -719,32 +719,31 @@ final class WPCMCP_Rank_Math_Settings {
 			$tokens = $settings['webmaster_verification'];
 			if ( ! is_array( $tokens ) || self::is_list( $tokens ) || count( $tokens ) > count( self::TOKEN_KEYS ) ) { return self::invalid_field( 'webmaster_verification must be a bounded object of allowlisted service tokens.' ); }
 			foreach ( $tokens as $service => $token ) {
-				if ( ! is_string( $service ) || ! isset( self::TOKEN_KEYS[ $service ] ) || ! is_string( $token ) || strlen( $token ) > 200 || ( '' !== $token && ! preg_match( '/\\A[A-Za-z0-9._~-]+\\z/', $token ) ) ) { return self::invalid_value( 'Webmaster verification values must be plain allowlisted tokens.' ); }
-				$key = self::TOKEN_KEYS[ $service ]; $ok = self::require_native_key( 'general', $key, $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
+				if ( ! is_string( $service ) || ! isset( self::TOKEN_KEYS[ $service ] ) || ! is_string( $token ) || strlen( $token ) > 200 || ( '' !== $token && ! preg_match( '/\\A[A-Za-z0-9._~=-]+\\z/', $token ) ) ) { return self::invalid_value( 'Webmaster verification values must be plain allowlisted tokens.' ); }
+				$key = self::TOKEN_KEYS[ $service ];
 				$writes[ $key ] = $token; $keys[] = $key; $public[] = 'webmaster_verification.' . $service;
 			}
 		}
 		if ( array_key_exists( '404_monitor_mode', $settings ) ) {
 			if ( ! in_array( $settings['404_monitor_mode'], array( 'simple', 'advanced' ), true ) ) { return self::invalid_value( '404_monitor_mode must be simple or advanced.' ); }
-			$ok = self::require_native_key( 'general', '404_monitor_mode', $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			$writes['404_monitor_mode'] = $settings['404_monitor_mode']; $keys[] = '404_monitor_mode'; $public[] = '404_monitor_mode';
 		}
 		if ( array_key_exists( '404_monitor_limit', $settings ) ) {
 			$v = $settings['404_monitor_limit'];
 			if ( ! is_int( $v ) || $v < 1 || $v > 10000 ) { return self::invalid_value( '404_monitor_limit must be an integer from 1 to 10000.' ); }
-			$ok = self::require_native_key( 'general', '404_monitor_limit', $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			$writes['404_monitor_limit'] = $v; $keys[] = '404_monitor_limit'; $public[] = '404_monitor_limit';
 		}
 		if ( array_key_exists( '404_monitor_ignore_query_parameters', $settings ) ) {
 			if ( ! is_bool( $settings['404_monitor_ignore_query_parameters'] ) ) { return self::invalid_value( '404_monitor_ignore_query_parameters must be a boolean.' ); }
-			$ok = self::require_native_key( 'general', '404_monitor_ignore_query_parameters', $effective ); if ( is_wp_error( $ok ) ) { return $ok; }
 			$writes['404_monitor_ignore_query_parameters'] = $settings['404_monitor_ignore_query_parameters'] ? 'on' : 'off'; $keys[] = '404_monitor_ignore_query_parameters'; $public[] = '404_monitor_ignore_query_parameters';
 		}
 		if ( array_key_exists( '404_monitor_excludes', $settings ) ) {
-			$key = self::monitor_exclude_key( $effective );
-			if ( ! $key ) { return self::error( 'wpcmcp_rank_math_settings_field_unsupported', 'This Rank Math release has no supported exact-exclude field.', 409 ); }
 			$list = self::validate_exclude_list( $settings['404_monitor_excludes'] ); if ( is_wp_error( $list ) ) { return $list; }
-			$writes[ $key ] = $list; $keys[] = $key; $public[] = '404_monitor_excludes';
+			// Rank Math reads rows of exclude/comparison; pattern rows made in its editor are kept.
+			$stored = self::option_map( 'general' );
+			$rows = array_values( array_filter( is_array( $stored ) && isset( $stored['404_monitor_exclude'] ) && is_array( $stored['404_monitor_exclude'] ) ? $stored['404_monitor_exclude'] : array(), static function ( $row ) { return is_array( $row ) && ! self::is_exact_exclude( $row ); } ) );
+			foreach ( $list as $path ) { $rows[] = array( 'exclude' => $path, 'comparison' => 'exact' ); }
+			$writes['404_monitor_exclude'] = $rows; $keys[] = '404_monitor_exclude'; $public[] = '404_monitor_excludes';
 		}
 		if ( array() === $writes ) { return self::invalid_field( 'The patch must include at least one supported field.' ); }
 		return self::patch_result( $writes, $public, $keys );
@@ -764,7 +763,7 @@ final class WPCMCP_Rank_Math_Settings {
 			if ( false === $updated && self::option_map( $group ) !== $map ) { return self::error( 'wpcmcp_rank_math_settings_write_failed', 'The Rank Math option did not accept the patch.', 500 ); }
 		}
 		try {
-			self::native_lifecycle( $group, $rewrite );
+			self::native_lifecycle( $group, $rewrite, $patch['writes'] );
 		} catch ( Throwable $error ) {
 			return self::error( 'wpcmcp_rank_math_settings_lifecycle_failed', 'Rank Math settings invalidation did not complete.', 500 );
 		}
@@ -781,7 +780,7 @@ final class WPCMCP_Rank_Math_Settings {
 		return true;
 	}
 
-	private static function compensate_patch( $group, $before, $patch ) {
+	private static function compensate_patch( $group, $before, $patch, $rewrite ) {
 		if ( ! self::valid_state( $before, $group ) ) { return array( 'compensated' => false ); }
 		$auth = self::authorize_group( $group, $patch['keys'] );
 		if ( is_wp_error( $auth ) ) { return array( 'compensated' => false ); }
@@ -797,7 +796,7 @@ final class WPCMCP_Rank_Math_Settings {
 		}
 		if ( array() === $map && empty( $before['option_exists'] ) ) { delete_option( self::option_name( $group ) ); }
 		else { update_option( self::option_name( $group ), $map ); }
-		try { self::native_lifecycle( $group, false ); } catch ( Throwable $error ) { return array( 'compensated' => false ); }
+		try { self::native_lifecycle( $group, $rewrite, $map ); } catch ( Throwable $error ) { return array( 'compensated' => false ); }
 		$after = self::read_state( $group );
 		return array( 'compensated' => ! is_wp_error( $after ) && self::same_exact_state( $after, $before ) );
 	}
@@ -815,10 +814,30 @@ final class WPCMCP_Rank_Math_Settings {
 		return false;
 	}
 
-	private static function native_lifecycle( $group, $rewrite ) {
-		if ( function_exists( 'do_action' ) ) { do_action( 'rank_math/settings/after_save', $group ); }
-		if ( $rewrite && function_exists( 'flush_rewrite_rules' ) ) { flush_rewrite_rules( false ); }
+	/* Rank Math keeps its options in memory and registers its rewrite filters at load, so rules must rebuild on a later request. */
+	private static function native_lifecycle( $group, $rewrite, $changed ) {
+		self::reset_native_cache();
+		if ( $rewrite ) {
+			if ( is_callable( array( '\\RankMath\\Helper', 'schedule_flush_rewrite' ) ) ) { call_user_func( array( '\\RankMath\\Helper', 'schedule_flush_rewrite' ) ); }
+			delete_option( 'rewrite_rules' );
+		}
+		do_action( 'rank_math/settings/after_save', $group, $changed );
 	}
+
+	private static function reset_native_cache() {
+		$plugin = function_exists( 'rank_math' ) ? rank_math() : null;
+		if ( is_object( $plugin ) && isset( $plugin->settings ) && is_callable( array( $plugin->settings, 'reset' ) ) ) { $plugin->settings->reset(); }
+	}
+
+	private static function object_maps( $data, $keys ) {
+		foreach ( $keys as $key ) {
+			if ( isset( $data[ $key ] ) ) { $data[ $key ] = self::object_map( $data[ $key ] ); }
+		}
+		return $data;
+	}
+
+	/* An empty PHP array encodes as a JSON list, but these fields are objects in the output schema. */
+	private static function object_map( $map ) { return array() === $map ? new stdClass() : $map; }
 
 	private static function checkpoint_read( $group ) {
 		if ( ! in_array( $group, self::GROUPS, true ) ) { return self::error( 'wpcmcp_rank_math_settings_checkpoint_invalid', 'The Rank Math settings checkpoint group is invalid.', 409 ); }
@@ -856,7 +875,7 @@ final class WPCMCP_Rank_Math_Settings {
 				if ( self::native_bool( $before ) !== self::native_bool( $target ) ) { $rewrite = true; }
 			}
 		}
-		try { self::native_lifecycle( $group, $rewrite ); } catch ( Throwable $error ) { return self::error( 'wpcmcp_rank_math_settings_lifecycle_failed', 'Rank Math settings invalidation did not complete.', 500 ); }
+		try { self::native_lifecycle( $group, $rewrite, $map ); } catch ( Throwable $error ) { return self::error( 'wpcmcp_rank_math_settings_lifecycle_failed', 'Rank Math settings invalidation did not complete.', 500 ); }
 		$after = self::read_state( $group );
 		if ( is_wp_error( $after ) || ! self::managed_matches_snapshot( $after, $state ) ) { return self::error( 'wpcmcp_rank_math_settings_restore_failed', 'The Rank Math settings checkpoint did not verify.', 500 ); }
 		return true;
@@ -925,7 +944,7 @@ final class WPCMCP_Rank_Math_Settings {
 					$out[ $kind ][ $slug ] = array(
 						'configured_inclusion' => (bool) $info['configured'],
 						'eligible'              => (bool) $info['eligible'],
-						'writable'              => (bool) $info['eligible'] && ! empty( $info['field_available'] ),
+						'writable'              => (bool) $info['eligible'],
 						'reason'                => (string) $info['reason'],
 					);
 					if ( empty( $info['eligible'] ) ) { $out['unsupported'][] = array( 'kind' => $kind, 'slug' => (string) $slug, 'reason' => (string) $info['reason'] ); }
@@ -937,10 +956,7 @@ final class WPCMCP_Rank_Math_Settings {
 
 	private static function provider_objects( $effective ) {
 		$out = array( 'post_types' => array(), 'taxonomies' => array() );
-		$post_provider = null;
-		$tax_provider  = null;
-		try { if ( class_exists( '\\RankMath\\Sitemap\\Providers\\Post_Type' ) ) { $post_provider = new \RankMath\Sitemap\Providers\Post_Type(); } } catch ( Throwable $error ) { $post_provider = null; }
-		try { if ( class_exists( '\\RankMath\\Sitemap\\Providers\\Taxonomy' ) ) { $tax_provider = new \RankMath\Sitemap\Providers\Taxonomy(); } } catch ( Throwable $error ) { $tax_provider = null; }
+		// The native handles_type() is also false for a provider that is only switched off, so its other conditions are checked here.
 		$post_types    = self::accessible_objects( 'post' );
 		$taxonomies    = self::accessible_objects( 'taxonomy' );
 		foreach ( $post_types as $slug ) {
@@ -949,13 +965,9 @@ final class WPCMCP_Rank_Math_Settings {
 			$object = function_exists( 'get_post_type_object' ) ? get_post_type_object( $slug ) : null;
 			$configured = array_key_exists( $key, $effective ) && self::native_bool( $effective[ $key ] );
 			$filtered = self::provider_filtered( 'rank_math/sitemap/exclude_post_type', $slug );
-			$eligible = $object && $post_provider && method_exists( $post_provider, 'handles_type' ) && array_key_exists( $key, $effective ) && ! $filtered;
-			if ( 'attachment' === $slug && self::native_bool( isset( $effective['attachment_redirect_urls'] ) ? $effective['attachment_redirect_urls'] : 'off' ) ) { $eligible = false; }
-			if ( $eligible ) {
-				try { $eligible = (bool) $post_provider->handles_type( $slug ); } catch ( Throwable $error ) { $eligible = false; }
-			}
-			$reason = $filtered ? 'filtered' : ( ! $object ? 'not_registered' : ( ! array_key_exists( $key, $effective ) ? 'native_field_unavailable' : ( ! $eligible ? 'ineligible' : '' ) ) );
-			$out['post_types'][ $slug ] = array( 'registered' => (bool) $object, 'eligible' => (bool) $eligible, 'filtered' => (bool) $filtered, 'configured' => (bool) $configured, 'field_available' => array_key_exists( $key, $effective ), 'reason' => $reason );
+			$eligible = $object && ! $filtered && ( 'attachment' !== $slug || ! self::attachments_redirect() );
+			$reason = $filtered ? 'filtered' : ( ! $object ? 'not_registered' : ( ! $eligible ? 'ineligible' : '' ) );
+			$out['post_types'][ $slug ] = array( 'registered' => (bool) $object, 'eligible' => (bool) $eligible, 'filtered' => (bool) $filtered, 'configured' => (bool) $configured, 'reason' => $reason );
 		}
 		$registered = function_exists( 'get_post_types' ) ? get_post_types( array(), 'objects' ) : array();
 		if ( is_array( $registered ) ) {
@@ -964,7 +976,7 @@ final class WPCMCP_Rank_Math_Settings {
 				if ( isset( $out['post_types'][ $slug ] ) || ! self::valid_slug( (string) $slug, 32 ) ) { continue; }
 				$key = 'pt_' . $slug . '_sitemap';
 				$filtered = self::provider_filtered( 'rank_math/sitemap/exclude_post_type', $slug );
-				$out['post_types'][ $slug ] = array( 'registered' => true, 'eligible' => false, 'filtered' => $filtered, 'configured' => array_key_exists( $key, $effective ) && self::native_bool( $effective[ $key ] ), 'field_available' => array_key_exists( $key, $effective ), 'reason' => $filtered ? 'filtered' : 'not_rank_math_accessible' );
+				$out['post_types'][ $slug ] = array( 'registered' => true, 'eligible' => false, 'filtered' => $filtered, 'configured' => array_key_exists( $key, $effective ) && self::native_bool( $effective[ $key ] ), 'reason' => $filtered ? 'filtered' : 'not_rank_math_accessible' );
 			}
 		}
 		foreach ( $taxonomies as $slug ) {
@@ -975,10 +987,9 @@ final class WPCMCP_Rank_Math_Settings {
 			$filtered = self::provider_filtered( 'rank_math/sitemap/exclude_taxonomy', $slug );
 			$viewable = $object && ( ! isset( $object->public ) || true === $object->public ) && ( ! isset( $object->object_type ) || ! is_array( $object->object_type ) || array() !== $object->object_type );
 			if ( is_callable( array( '\\RankMath\\Helper', 'is_taxonomy_viewable' ) ) ) { try { $viewable = (bool) call_user_func( array( '\\RankMath\\Helper', 'is_taxonomy_viewable' ), $slug ); } catch ( Throwable $error ) { $viewable = false; } }
-			$eligible = $object && $tax_provider && method_exists( $tax_provider, 'handles_type' ) && $viewable && array_key_exists( $key, $effective ) && ! $filtered && ! in_array( $slug, array( 'link_category', 'nav_menu', 'post_format' ), true );
-			if ( $eligible ) { try { $eligible = (bool) $tax_provider->handles_type( $slug ); } catch ( Throwable $error ) { $eligible = false; } }
-			$reason = $filtered ? 'filtered' : ( ! $object ? 'not_registered' : ( ! array_key_exists( $key, $effective ) ? 'native_field_unavailable' : ( ! $eligible ? 'ineligible' : '' ) ) );
-			$out['taxonomies'][ $slug ] = array( 'registered' => (bool) $object, 'eligible' => (bool) $eligible, 'filtered' => (bool) $filtered, 'configured' => (bool) $configured, 'field_available' => array_key_exists( $key, $effective ), 'reason' => $reason );
+			$eligible = $object && $viewable && ! $filtered && ! in_array( $slug, array( 'link_category', 'nav_menu', 'post_format' ), true );
+			$reason = $filtered ? 'filtered' : ( ! $object ? 'not_registered' : ( ! $eligible ? 'ineligible' : '' ) );
+			$out['taxonomies'][ $slug ] = array( 'registered' => (bool) $object, 'eligible' => (bool) $eligible, 'filtered' => (bool) $filtered, 'configured' => (bool) $configured, 'reason' => $reason );
 		}
 		$registered_tax = function_exists( 'get_taxonomies' ) ? get_taxonomies( array(), 'objects' ) : array();
 		if ( is_array( $registered_tax ) ) {
@@ -987,10 +998,14 @@ final class WPCMCP_Rank_Math_Settings {
 				if ( isset( $out['taxonomies'][ $slug ] ) || ! self::valid_slug( (string) $slug, 32 ) ) { continue; }
 				$key = 'tax_' . $slug . '_sitemap';
 				$filtered = self::provider_filtered( 'rank_math/sitemap/exclude_taxonomy', $slug );
-				$out['taxonomies'][ $slug ] = array( 'registered' => true, 'eligible' => false, 'filtered' => $filtered, 'configured' => array_key_exists( $key, $effective ) && self::native_bool( $effective[ $key ] ), 'field_available' => array_key_exists( $key, $effective ), 'reason' => $filtered ? 'filtered' : 'not_rank_math_accessible' );
+				$out['taxonomies'][ $slug ] = array( 'registered' => true, 'eligible' => false, 'filtered' => $filtered, 'configured' => array_key_exists( $key, $effective ) && self::native_bool( $effective[ $key ] ), 'reason' => $filtered ? 'filtered' : 'not_rank_math_accessible' );
 			}
 		}
 		return $out;
+	}
+
+	private static function attachments_redirect() {
+		return self::native_bool( call_user_func( array( '\\RankMath\\Helper', 'get_settings' ), 'general.attachment_redirect_urls', true ) );
 	}
 
 	private static function provider_filtered( $hook, $slug ) {
@@ -1028,7 +1043,8 @@ final class WPCMCP_Rank_Math_Settings {
 		$status = function_exists( 'wp_remote_retrieve_response_code' ) ? (int) wp_remote_retrieve_response_code( $response ) : 0;
 		if ( $status < 200 || $status >= 300 ) { return self::probe_result( 'inconclusive', $status, false, false, false, 'The sitemap endpoint did not return a successful response.' ); }
 		$body = function_exists( 'wp_remote_retrieve_body' ) ? wp_remote_retrieve_body( $response ) : '';
-		if ( ! is_string( $body ) || '' === $body || strlen( $body ) > self::MAX_XML_BYTES || preg_match( '/<!\\s*(?:DOCTYPE|ENTITY)\\b/i', $body ) ) { return self::probe_result( 'invalid_xml', $status, false, false, false, 'The response is empty, over the size bound, or contains a forbidden DTD/entity declaration.' ); }
+		if ( is_string( $body ) && strlen( $body ) >= self::MAX_XML_BYTES ) { return self::probe_result( 'inconclusive', $status, false, false, false, 'The sitemap response reached the size bound.' ); }
+		if ( ! is_string( $body ) || '' === $body || preg_match( '/<!\\s*(?:DOCTYPE|ENTITY)\\b/i', $body ) ) { return self::probe_result( 'invalid_xml', $status, false, false, false, 'The response is empty or contains a forbidden DTD/entity declaration.' ); }
 		if ( ! class_exists( 'DOMDocument' ) || ! function_exists( 'libxml_use_internal_errors' ) || ! defined( 'LIBXML_NONET' ) ) { return self::probe_result( 'unavailable', $status, false, false, false, 'A safe XML parser is unavailable.' ); }
 		$previous = libxml_use_internal_errors( true );
 		try {
@@ -1159,7 +1175,8 @@ final class WPCMCP_Rank_Math_Settings {
 		$out = array();
 		foreach ( $value as $path ) {
 			if ( ! is_string( $path ) || '' === $path || strlen( $path ) > 200 || false !== strpos( $path, '?' ) || false !== strpos( $path, '#' ) || false !== strpos( $path, '*' ) || false !== strpos( $path, '\\' ) || 1 === preg_match( '#^[a-z][a-z0-9+.-]*://#i', $path ) || false !== strpos( $path, '..' ) ) { return self::invalid_value( '404 exclusions must be exact local paths without query, fragment, wildcard, or traversal.' ); }
-			$path = ltrim( $path, '/' );
+			// The monitor compares the raw request path, without outer slashes and with non-ASCII bytes percent-encoded.
+			$path = preg_replace_callback( '/[\\x80-\\xFF]/', static function ( $byte ) { return rawurlencode( $byte[0] ); }, trim( $path, '/' ) );
 			if ( '' === $path || preg_match( '/[\\x00-\\x20]/', $path ) ) { return self::invalid_value( 'A 404 exclusion is invalid.' ); }
 			if ( ! in_array( $path, $out, true ) ) { $out[] = $path; }
 		}
@@ -1172,25 +1189,22 @@ final class WPCMCP_Rank_Math_Settings {
 		return array_values( array_filter( array_map( 'trim', preg_split( '/\\r?\\n/', $value ) ), 'strlen' ) );
 	}
 
-	private static function exclude_list_from_native( $value ) {
-		if ( is_array( $value ) && self::is_list( $value ) ) { return array_values( array_filter( array_map( 'strval', $value ), 'strlen' ) ); }
-		return is_string( $value ) ? array_values( array_filter( array_map( 'trim', preg_split( '/\\r?\\n/', $value ) ), 'strlen' ) ) : array();
+	private static function is_exact_exclude( $row ) {
+		return empty( $row['comparison'] ) || 'exact' === $row['comparison'];
 	}
 
-	private static function monitor_exclude_key( $effective ) {
-		foreach ( array( '404_monitor_exclude', '404_monitor_exclude_paths' ) as $key ) { if ( array_key_exists( $key, $effective ) ) { return $key; } }
-		return '';
+	private static function exclude_paths( $rows ) {
+		$out = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			if ( is_array( $row ) && isset( $row['exclude'] ) && is_string( $row['exclude'] ) && '' !== $row['exclude'] && self::is_exact_exclude( $row ) ) { $out[] = $row['exclude']; }
+		}
+		return $out;
 	}
 
 	private static function native_choices( $method, ...$args ) {
 		if ( ! is_callable( array( '\\RankMath\\Helper', $method ) ) ) { return self::error( 'wpcmcp_rank_math_settings_unsupported', 'A native Rank Math choice list is unavailable.', 409 ); }
 		try { $choices = call_user_func_array( array( '\\RankMath\\Helper', $method ), $args ); } catch ( Throwable $error ) { return self::error( 'wpcmcp_rank_math_settings_unsupported', 'A native Rank Math choice list is unavailable.', 409 ); }
 		return is_array( $choices ) ? $choices : self::error( 'wpcmcp_rank_math_settings_unsupported', 'A native Rank Math choice list is invalid.', 409 );
-	}
-
-	private static function require_native_key( $group, $key, $effective ) {
-		if ( ! array_key_exists( $key, $effective ) ) { return self::error( 'wpcmcp_rank_math_settings_field_unsupported', 'The installed Rank Math release does not expose this setting.', 409 ); }
-		return true;
 	}
 
 	private static function option_map( $group ) {
@@ -1222,7 +1236,7 @@ final class WPCMCP_Rank_Math_Settings {
 	}
 
 	private static function bounded_text( $value, $max ) {
-		if ( ! is_string( $value ) || strlen( $value ) > $max || false !== strpos( $value, chr( 0 ) ) || preg_match( '/[\\x01-\\x08\\x0B\\x0C\\x0E-\\x1F]/', $value ) || 1 !== preg_match( '//u', $value ) ) { return self::invalid_value( 'A text field is invalid or exceeds its bound.' ); }
+		if ( ! is_string( $value ) || strlen( $value ) > $max || false !== strpos( $value, chr( 0 ) ) || preg_match( '/[\\x01-\\x08\\x0B\\x0C\\x0E-\\x1F]/', $value ) || preg_match( '#<[a-z!/?]#i', $value ) || 1 !== preg_match( '//u', $value ) ) { return self::invalid_value( 'A text field is invalid or exceeds its bound.' ); }
 		return $value;
 	}
 

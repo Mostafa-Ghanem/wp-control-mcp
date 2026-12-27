@@ -1,6 +1,6 @@
 <?php
 /**
- * Acceptance checks for Z02: release 1.1.0 metadata, docs, manifests and full Phase 9 uninstall cleanup.
+ * Acceptance checks for Z02: release 1.2.0 metadata, docs, manifests and full Phase 9 uninstall cleanup.
  */
 require_once dirname( __DIR__ ) . '/lib/harness.php';
 
@@ -127,7 +127,7 @@ function z02_orphan_manifests( $manifest_dir, $modules_dir ) {
 
 $root = dirname( __DIR__, 2 );
 
-/* ---- 1. Version consistency across all release files (1.1.0) ---- */
+/* ---- 1. Version consistency across all release files (1.2.0) ---- */
 $main       = str_replace( "\r", '', (string) file_get_contents( WPT_PLUGIN . '/wp-control-mcp.php' ) );
 $readme_txt = str_replace( "\r", '', (string) file_get_contents( WPT_PLUGIN . '/readme.txt' ) );
 $readme_md  = str_replace( "\r", '', (string) file_get_contents( $root . '/README.md' ) );
@@ -137,12 +137,12 @@ preg_match( '/^ \* Version: (\S+)$/m', $main, $header );
 preg_match( "/define\('WPCMCP_VERSION','([^']+)'\)/", $main, $constant );
 preg_match( '/^Stable tag: (\S+)$/m', $readme_txt, $stable );
 
-check( 'plugin header version is 1.1.0', isset( $header[1] ) && '1.1.0' === $header[1], $header );
-check( 'WPCMCP_VERSION constant is 1.1.0', isset( $constant[1] ) && '1.1.0' === $constant[1], $constant );
-check( 'readme.txt Stable tag is 1.1.0', isset( $stable[1] ) && '1.1.0' === $stable[1], $stable );
-check( 'readme.txt has 1.1.0 changelog section', false !== strpos( $readme_txt, '= 1.1.0 =' ) );
-check( 'README.md announces Release 1.1.0', false !== strpos( $readme_md, 'Release 1.1.0' ) );
-check( '00-legacy.sh checks version 1.1.0', false !== strpos( $legacy_sh, 'grep -q "1.1.0" "$PLUGIN/wp-control-mcp.php"' ) );
+check( 'plugin header version is 1.2.0', isset( $header[1] ) && '1.2.0' === $header[1], $header );
+check( 'WPCMCP_VERSION constant is 1.2.0', isset( $constant[1] ) && '1.2.0' === $constant[1], $constant );
+check( 'readme.txt Stable tag is 1.2.0', isset( $stable[1] ) && '1.2.0' === $stable[1], $stable );
+check( 'readme.txt has 1.2.0 changelog section', false !== strpos( $readme_txt, '= 1.2.0 =' ) );
+check( 'README.md announces Release 1.2.0', false !== strpos( $readme_md, 'Release 1.2.0' ) );
+check( '00-legacy.sh checks version 1.2.0', false !== strpos( $legacy_sh, 'grep -q "1.2.0" "$PLUGIN/wp-control-mcp.php"' ) );
 
 /* ---- 2. Manifests match modules; a manifest without a module is caught ---- */
 $real_orphans = z02_orphan_manifests( dirname( __DIR__ ) . '/manifest', WPT_PLUGIN . '/modules' );
@@ -286,7 +286,10 @@ $GLOBALS['z02_users'] = array(
 if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	define( 'WP_UNINSTALL_PLUGIN', true );
 }
+if ( ! function_exists( 'delete_site_option' ) ) { function delete_site_option( $name ) { return delete_option( $name ); } }
+$GLOBALS['wps']['options']['external_updates-wp-control-mcp'] = 'cached update state';
 require WPT_PLUGIN . '/uninstall.php';
+check( 'uninstall unschedules the update check', in_array( 'puc_cron_check_updates-wp-control-mcp', $GLOBALS['z02_unscheduled'], true ), $GLOBALS['z02_unscheduled'] );
 
 check( 'uninstall removes media upload tickets and guardrails option', array( 'unrelated_option' ) === array_keys( $GLOBALS['wps']['options'] ), array_keys( $GLOBALS['wps']['options'] ) );
 check( 'uninstall deletes purge-all lock transient', in_array( 'wpcmcp_purge_all_lock', $GLOBALS['z02_deleted_transients'], true ), $GLOBALS['z02_deleted_transients'] );
