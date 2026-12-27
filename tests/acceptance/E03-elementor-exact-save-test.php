@@ -45,6 +45,7 @@ namespace {
 		public $drop_type = '';      // Widget type of an "inactive plugin": save() leaves it out.
 		public $fail_from = 0;       // save() returns false from this call on.
 		public $throw_from = 0;      // save() throws from this call on.
+		public $throw_after = false; // Every save() throws after storing, as a hook of another plugin can.
 		public $read_drops = '';     // Widget type that no read ever returns.
 		public function is_built_with_elementor() { return true; }
 		public function is_editable_by_current_user() { return true; }
@@ -63,6 +64,7 @@ namespace {
 			if ( '' !== $this->drop_type ) { $elements = $this->without( $elements, $this->drop_type ); }
 			update_post_meta( $this->id, '_elementor_data', wp_slash( wp_json_encode( $elements ) ) );
 			update_post_meta( $this->id, '_elementor_element_cache', 'stale' );
+			if ( $this->throw_after ) { throw new RuntimeException( 'after_save hook at C:\\secret\\path' ); }
 			return true;
 		}
 		private function filter( $value ) {
@@ -189,8 +191,8 @@ namespace {
 	check( 'the exact old tree is back after a CSS failure', $before === e03_raw(), e03_raw() );
 	check( 'the rollback is reported and audited as rolled_back', true === err( $r, 'rollback_success' ) && 'rolled_back' === last_audit( 'status' ), array( $r, last_audit( 'status' ) ) );
 
-	// The restore fails too.
-	foreach ( array( 'fail_from', 'throw_from' ) as $mode ) {
+	// The restore fails too: Elementor refuses the document. A hook that throws is another case, see below.
+	foreach ( array( 'fail_from' ) as $mode ) {
 		$doc = e03_setup(); $doc->$mode = 2;
 		\Elementor\Core\Files\CSS\Post::$fail = true;
 		$r = e03_update( 'head', array( 'title' => 'New title' ) );
@@ -238,6 +240,66 @@ namespace {
 		$r = e03_update( 'form', array( $key => $value ) );
 		check( "$key without confirm_recipient is refused", 'wpcmcp_recipient_confirmation_required' === code( $r ) && 0 === $doc->saves, $r );
 	}
+
+	// A hook that throws on every save, after Elementor stored the filtered tree. The checkpoint must still come back whole.
+	$doc = e03_setup(); $before = e03_raw(); $doc->throw_after = true;
+	$r = e03_update( 'head', array( 'title' => 'New title' ) );
+	check( 'a hook that always throws still ends with the exact old tree', 'wpcmcp_elementor_save_failed' === code( $r ) && $before === e03_raw(), e03_raw() );
+	check( 'and that is reported as rolled back', true === err( $r, 'rollback_success' ) && 'rolled_back' === last_audit( 'status' ), $r );
+
+	// 1.0 in stored JSON reads as a float and is written back as 1. That is the same tree.
+	$doc = e03_setup(); $doc->fail_from = 1;
+	update_post_meta( 5, '_elementor_data', wp_slash( str_replace( '"keep me"', '1.0', e03_raw() ) ) );
+	$r = e03_update( 'head', array( 'title' => 'New title' ) );
+	check( 'an untouched tree with 1.0 counts as unchanged', true === err( $r, 'rollback_success' ), $r );
+
+	// Elementor V4: a dynamic tag is a typed value, not a __dynamic__ key.
+	$e03_v4 = static function () {
+		$doc  = e03_setup();
+		$tag  = array( '$$type' => 'dynamic', 'value' => array( 'name' => 'post-title', 'group' => 'post', 'settings' => array() ) );
+		$text = static function ( $value ) { return array( '$$type' => 'string', 'value' => $value ); };
+		$tree = e03_tree();
+		$tree[0]['elements'][] = e03_widget( 'v4', 'e-heading', array( 'title' => $tag, 'tag' => $text( 'h2' ) ) );
+		$form = e03_widget( 'v4form', '', array(
+			'form-name'   => $text( 'Contact' ),
+			'webhook_url' => $text( 'https://old.example.test' ),
+			'email'       => array( '$$type' => 'emails', 'value' => array( 'to' => array( '$$type' => 'string-array', 'value' => array( $text( 'a@example.test' ) ) ), 'subject' => $text( 'Hi' ) ) ),
+		) );
+		$form['elType'] = 'e-form'; unset( $form['widgetType'] );
+		$tree[0]['elements'][] = $form;
+		update_post_meta( 5, '_elementor_data', wp_slash( wp_json_encode( $tree ) ) );
+		return $doc;
+	};
+	foreach ( array(
+		'a new dynamic value'                    => array( 'tag' => array( '$$type' => 'dynamic', 'value' => array( 'name' => 'shortcode', 'group' => 'site', 'settings' => array() ) ) ),
+		'a dynamic type in capitals'             => array( 'tag' => array( '$$type' => 'Dynamic', 'value' => array( 'name' => 'shortcode' ) ) ),
+		'a new tag name inside a dynamic value'  => array( 'title' => array( 'value' => array( 'name' => 'shortcode' ) ) ),
+		'new settings inside a dynamic value'    => array( 'title' => array( 'value' => array( 'settings' => array( 'shortcode' => 'x' ) ) ) ),
+	) as $what => $patch ) {
+		$doc = $e03_v4(); $before = e03_raw();
+		$r = e03_update( 'v4', $patch );
+		check( "$what is blocked", 'wpcmcp_elementor_setting_blocked' === code( $r ) && 0 === $doc->saves && $before === e03_raw(), $r );
+	}
+	$doc = $e03_v4();
+	$r = e03_update( 'v4', array( 'tag' => array( '$$type' => 'string', 'value' => 'h3' ) ) );
+	check( 'another setting next to a dynamic value can change', ! is_wp_error( $r ), $r );
+	$doc = $e03_v4();
+	$r = e03_update( 'v4', array( 'title' => array( '$$type' => 'string', 'value' => 'Plain' ) ) );
+	check( 'a dynamic value can be replaced by plain text', ! is_wp_error( $r ) && array( '$$type' => 'string', 'value' => 'Plain' ) === e03_tree_now()[0]['elements'][4]['settings']['title'], $r );
+
+	// Elementor V4 form.
+	$hook = array( 'webhook_url' => array( '$$type' => 'string', 'value' => 'https://new.example.test' ) );
+	$mail = array( 'email' => array( 'value' => array( 'to' => array( 'value' => array( array( '$$type' => 'string', 'value' => 'b@example.test' ) ) ) ) ) );
+	foreach ( array( 'https://new.example.test' => $hook, 'b@example.test' => $mail ) as $target => $patch ) {
+		$doc = $e03_v4();
+		$r = e03_update( 'v4form', $patch );
+		check( "V4 form: $target without confirm_recipient is refused", 'wpcmcp_recipient_confirmation_required' === code( $r ) && 0 === $doc->saves, $r );
+		$r = e03_update( 'v4form', $patch, array( 'confirm_recipient' => $target ) );
+		check( "V4 form: $target with the exact confirmation is saved", ! is_wp_error( $r ), $r );
+	}
+	$doc = $e03_v4();
+	$r = e03_update( 'v4form', array( 'form-name' => array( '$$type' => 'string', 'value' => 'New name' ) ) );
+	check( 'V4 form: another setting needs no confirmation', ! is_wp_error( $r ), $r );
 
 	finish();
 }

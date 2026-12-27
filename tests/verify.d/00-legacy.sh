@@ -53,8 +53,10 @@ grep -q "expected_modified_gmt" "$PLUGIN/includes/class-wpcmcp-elementor-write-a
 grep -q "dry_run" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "WPCMCP_Elementor_Checkpoint::create" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "WPCMCP_Elementor_Checkpoint::restore" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
-grep -q "document->save" "$PLUGIN/includes/class-wpcmcp-elementor-checkpoint.php"
-grep -q "document->save" "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
+# Every tree is saved by save_exact(), and that one goes through Elementor's own save first.
+grep -Fq 'document->save( array(' "$PLUGIN/includes/class-wpcmcp-elementor-support.php"
+grep -Fq 'return WPCMCP_Elementor_Support::save_exact(' "$PLUGIN/includes/class-wpcmcp-elementor-checkpoint.php"
+grep -Fq '= WPCMCP_Elementor_Support::save_exact(' "$PLUGIN/includes/class-wpcmcp-elementor-write-abilities.php"
 grep -q "checkpoint_id" "$PLUGIN/includes/class-wpcmcp-audit.php"
 if grep -nE "update_post_meta\s*\([^,]+,[[:space:]]*['_\"]_elementor_data" "${STATIC_FILES[@]}"; then echo "Direct Elementor data write found" >&2; exit 1; fi
 if grep -nE '\b(eval|shell_exec|exec|passthru|system)\s*\(' "${STATIC_FILES[@]}"; then echo "Forbidden arbitrary execution primitive found" >&2; exit 1; fi
