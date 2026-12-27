@@ -79,4 +79,4 @@ Uninstall removes non-backup plugin options (including `wpcmcp_guardrails` and m
 
 ## Verification limits
 
-The acceptance tests use in-memory WordPress stubs. They check the plugin's logic but do not prove WordPress core, provider, database, or filesystem behavior on a live site. No live or staging site was used for this release task.
+The acceptance tests use in-memory WordPress stubs. They check the plugin's logic but do not prove WordPress core, provider, database, or filesystem behavior on a live site. No live or staging site was used for this release task: the checks of `tests/staging/phase9/` are still to be run.

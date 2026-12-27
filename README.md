@@ -19,7 +19,7 @@ Each ability applies its own permission checks in addition to the endpoint's aut
 ## Capabilities
 
 - Read and manage pages, posts, custom post types, taxonomies, terms, revisions, and supported Elementor content, including batch Elementor authoring (`elementor-page-create`, `elementor-edit`), widget schema discovery (`elementor-widget-schema`), server-side preview checks (`elementor-preview-check`), and administrator-only global kit color/typography updates (`elementor-update-kit`). See [docs/playbook-elementor.md](docs/playbook-elementor.md).
-- Start a session with a compact site briefing (`site-context-get`), upload re-encoded metadata-stripped images (`media-upload`), and purge LiteSpeed Cache or WP Rocket page caches (`cache-purge`, `cache-purge-all`).
+- Start a session with a compact site briefing (`site-context-get`), upload re-encoded metadata-stripped images (`media-upload`), and purge LiteSpeed Cache or WP Rocket page caches (`cache-purge`; `cache-purge-all` for administrators).
 - Enforce fail-closed write guardrails (`guardrail-list`, **Settings → MCP Guardrails**, and `WPCMCP_GUARDRAILS`), review audit logs and checkpoints (**Tools → MCP Audit Log**), check connection readiness (**Settings → MCP Setup**), and grant or revoke backup/audit capabilities (**Settings → MCP Capabilities**).
 - Duplicate editable pages and eligible posts into drafts, list media attachments, and read one Elementor widget without returning a full page tree.
 - Inspect menus and header sources, manage supported redirects, scan links, and read or update supported SEO metadata.
@@ -85,14 +85,14 @@ It removes the protected folder in uploads, and in `WPCMCP_BACKUP_DIR` only the 
 
 ## Local verification
 
-Run `bash tests/verify.sh` from the repository root. The acceptance suite uses in-memory WordPress stubs; it checks plugin logic and does not prove behavior on a real WordPress site. Measured stub response sizes: `site-context-get` returns 590 bytes on a default stub site and 881 bytes with 100 active plugins (hard-capped at 2048 bytes); a 50-operation `elementor-edit` batch stays under 8192 bytes (8 KB). Backup restore and external integrations have not been validated on a live or staging site as part of this release.
+Run `bash tests/verify.sh` from the repository root. The acceptance suite uses in-memory WordPress stubs; it checks plugin logic and does not prove behavior on a real WordPress site. Answer sizes measured with the stubs: `site-context-get` 662 bytes on a small site and 1890 bytes on one with 100 plugins, 40 colors and 20 languages (limit 2048 bytes); `elementor-edit` 5045 bytes for the largest answer to 50 operations. The Phase 9 tools, backup restore and external integrations have not been validated on a live or staging site as part of this release; the staging checks of `tests/staging/phase9/` (`run.sh Z02` runs all of them) are still to be run.
 
 ## Changelog
 
 ### 1.1.0
 - Safe Elementor authoring: exact tree preservation without `unfiltered_html`, `elementor-widget-schema`, `elementor-page-create`, `elementor-edit` (draft and live with render check), `elementor-preview-check`, and administrator-only `elementor-update-kit`.
 - Fail-closed write guardrails (`guardrail-list`, `WPCMCP_GUARDRAILS`, **Settings → MCP Guardrails** with managed-code switch), compact `site-context-get` briefing, safe `media-upload`, and LiteSpeed Cache / WP Rocket `cache-purge` and `cache-purge-all`.
-- Read-only wp-admin **Tools → MCP Audit Log**, **Settings → MCP Setup**, and **Settings → MCP Capabilities**, plus full uninstall cleanup of tickets, guardrails, purge lock, cron hooks, and metadata.
+- wp-admin pages: **Tools → MCP Audit Log** and **Settings → MCP Setup** (both read-only), and **Settings → MCP Capabilities** to give or take back the backup and audit capabilities, plus full uninstall cleanup of tickets, guardrails, purge lock, cron hooks, and metadata.
 
 ### 1.0.0
 - Initial release of the frozen `/mcp` compatibility server, `/meta` discovery and execution server, OAuth 2.1, backups, code execution gate, and external ability bridge.

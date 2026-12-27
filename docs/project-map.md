@@ -111,7 +111,7 @@ Order: strict `confirm === true` → `expected_state_hash` present → `read` �
 
 `WPCMCP_State_Checkpoint`: `create( $type, $id, $ability, $state )`, `load( $checkpoint_id, $type, $id )`. Post type `wpcmcp_state_cp`; the payload is JSON in meta `_wpcmcp_state` with `resource_type`, `resource_id`, `ability`, `created_at`, `state`. Ten are kept per resource. Errors: `wpcmcp_state_checkpoint_missing`, `_mismatch`, `_corrupt`.
 
-To let `checkpoint-restore` (V02) undo your type later, add to the filter `wpcmcp_checkpoint_restorers`: `$list['menu'] = array( 'read' => fn( $id ), 'restore' => fn( $id, $state ), 'same' => fn( $now, $state ), 'public' => fn( $state ) )` (written as closures for PHP 7.4). The optional `public` callback returns a sanitized view for `before` and `after` (used by Elementor, kit, and bridged restores so raw trees or settings are never returned).
+To let `checkpoint-restore` (V02) undo your type later, add to the filter `wpcmcp_checkpoint_restorers`: `$list['menu'] = array( 'read' => fn( $id ), 'restore' => fn( $id, $state ), 'same' => fn( $now, $state ), 'public' => fn( $state ) )` (written as closures for PHP 7.4). The optional `public` callback returns a sanitized view for `before` and `after` (used by Elementor, kit, and bridged restores so raw trees or settings are never returned). The optional `verify` (`fn( $after, $state, $before )`) replaces `same` as the check after a restore. When `restore` returns an array of facts, `css_regenerated` and `cache_purge_suggested` become fields of the answer.
 
 ### Phase 9 filters and external-bridge profile keys
 
