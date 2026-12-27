@@ -15,7 +15,7 @@ if ( 'constant-valid' === $scenario ) {
 /* Functions the whole plugin needs that the stubs do not have. */
 if ( ! function_exists( 'get_bloginfo' ) ) { function get_bloginfo( $k = '' ) { return '6.9'; } }
 function register_setting() {}
-function sanitize_post_field( $field, $value, $post_id, $context = 'display' ) { return (string) $value; }
+function sanitize_post_field( $field, $value, $post_id, $context = 'display' ) { return (string) $value; } function wp_encode_emoji( $s ) { return (string) $s; }
 function url_to_postid( $url ) { return isset( $GLOBALS['t_urls'][ (string) parse_url( $url, PHP_URL_PATH ) ] ) ? $GLOBALS['t_urls'][ (string) parse_url( $url, PHP_URL_PATH ) ] : 0; }
 function wp_get_current_user() { return (object) array( 'ID' => get_current_user_id(), 'roles' => isset( $GLOBALS['t_roles'] ) ? $GLOBALS['t_roles'] : array( 'administrator' ) ); }
 
