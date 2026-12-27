@@ -111,7 +111,14 @@ Order: strict `confirm === true` → `expected_state_hash` present → `read` �
 
 `WPCMCP_State_Checkpoint`: `create( $type, $id, $ability, $state )`, `load( $checkpoint_id, $type, $id )`. Post type `wpcmcp_state_cp`; the payload is JSON in meta `_wpcmcp_state` with `resource_type`, `resource_id`, `ability`, `created_at`, `state`. Ten are kept per resource. Errors: `wpcmcp_state_checkpoint_missing`, `_mismatch`, `_corrupt`.
 
-To let `checkpoint-restore` (V02) undo your type later, add to the filter `wpcmcp_checkpoint_restorers`: `$list['menu'] = array( 'read' => fn( $id ), 'restore' => fn( $id, $state ), 'same' => fn( $now, $state ) )` (written as closures for PHP 7.4).
+To let `checkpoint-restore` (V02) undo your type later, add to the filter `wpcmcp_checkpoint_restorers`: `$list['menu'] = array( 'read' => fn( $id ), 'restore' => fn( $id, $state ), 'same' => fn( $now, $state ), 'public' => fn( $state ) )` (written as closures for PHP 7.4). The optional `public` callback returns a sanitized view for `before` and `after` (used by Elementor, kit, and bridged restores so raw trees or settings are never returned).
+
+### Phase 9 filters and external-bridge profile keys
+
+- `wpcmcp_guardrail_targets`: maps full ability name → `fn( $input )` → `array( 'posts' => int[], 'types' => string[], 'areas' => string[] )` or `null` (unknown target; fails closed when any scoped guardrail is active).
+- `wpcmcp_guard_write_allowed`: second-layer guardrail check inside `WPCMCP_Guard::run_write()`, returning `true` or `WP_Error` before any checkpoint or write runs.
+- `wpcmcp_active_guardrails`: returns short summary items of active guardrail rules for `site-context-get`.
+- External-bridge profile entries (`modules/external-bridge/profiles/*.php`) may also define `resource` (`fn( $input )` returning `array( 'type' => string, 'id' => string )` or `WP_Error`, storing restorable checkpoints under that type/ID using the registered restorer's `public` view) and `targets` (`fn( $input )`, registered automatically on `wpcmcp_guardrail_targets`).
 
 ## Rules that are easy to get wrong
 

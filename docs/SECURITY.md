@@ -18,6 +18,24 @@ wp user add-cap ADMIN-USER wpcmcp_manage_backups
 
 `wpcmcp_view_audit` belongs to the service role. It only reads audit entries and checkpoint metadata, so an administrator who needs the audit tools can be given it the same way. `wp user remove-cap` takes a capability back, and uninstall removes them all.
 
+An administrator can also grant or revoke `wpcmcp_manage_backups` and `wpcmcp_view_audit` on a single administrator account under **Settings → MCP Capabilities** (never on a role, and never on a user with `grenada_mcp_service`). Every change requires a nonce, an explicit confirmation naming the user and capability, and the acting administrator's account password (locked out for 15 minutes after 5 wrong tries, stored in `_wpcmcp_capability_pw_tries`). Each change is audited and emails both `admin_email` and the target user; it takes effect immediately for existing OAuth connections and Application Passwords. `wpcmcp_execute_code` is never offered on that page and remains WP-CLI only.
+
+## Write guardrails and the managed-code switch
+
+The guardrail engine reads rules from the `wpcmcp_guardrails` option (managed under **Settings → MCP Guardrails**) and the `WPCMCP_GUARDRAILS` constant in `wp-config.php`. Constant rules are locked and cannot be removed in wp-admin. Guardrails wrap every registered ability and check again in `WPCMCP_Guard::run_write()`. They fail closed: a corrupt option or constant refuses all writes with `wpcmcp_guardrails_corrupt`, and an unresolved write target refuses with `wpcmcp_guardrail_unresolved` when any scoped rule (`post`, `front_page`, `post_type`, or `area`) is active. Loosening guardrails in wp-admin (removing a rule, allowing managed code, or resetting) requires the account password (5-try / 15-minute lockout in `_wpcmcp_guardrails_pw_tries`).
+
+Setting `managed_code` to `block` (either in **Settings → MCP Guardrails** or via `WPCMCP_GUARDRAILS`) blocks `plugin-create-managed`, `plugin-update-managed-file`, and `plugin-activate` for users holding the `grenada_mcp_service` role even when no other rules exist. It does not cover `code-run-*` or `theme-update-managed-file`.
+
+**Guardrail limits:** guardrails cover registered abilities and `WPCMCP_Guard::run_write()` only. They do not cover wp-admin, the core REST API (`/wp/v2`), WP-CLI, other plugins' own PHP code, or direct database writes. A `post` rule does not block changes to shared templates, menus, global widgets, the Elementor kit, theme files, or media alt text.
+
+## Media upload route
+
+`media-upload` accepts JPEG, PNG, WebP, or still GIF images up to 10 MB and 40 megapixels (inline base64 up to 256 KB, or a one-time upload ticket for larger files). Larger uploads POST raw bytes to `/wp-json/wp-control-mcp/v1/media-upload` with `Content-Type: application/octet-stream`, an explicit `Content-Length`, and the one-time token in `X-WPCMCP-Upload`. Only the SHA-256 hash of the ticket token is stored (`wpcmcp_mu_ticket_*`), tickets expire after 10 minutes (max 5 open per user), and each ticket is consumed on first use (including failed attempts). The route executes the same `media-upload` ability as the ticket's user, so `upload_files`, guardrails, re-encoding through `wp_get_image_editor()`, EXIF/GPS/comment stripping, and audit logging apply identically. SVG, PDF, ZIP, animated images, and remote URLs are refused. Uploaded attachments are not restored by `checkpoint-restore`; delete them in wp-admin to undo.
+
+## Elementor global kit changes
+
+`elementor-update-kit` modifies existing global colors and typography in the active Elementor kit. It requires `edit_theme_options`, Elementor's own kit edit permission, and `confirm_sitewide: true`. Because the `grenada_mcp_service` role does not receive `edit_theme_options`, kit changes require an administrator connection.
+
 ## Controlled writes
 
 Where an ability uses the shared guard, the caller must provide strict confirmation and the hash from a fresh read or dry run. The guard checkpoints the old state, applies the change, reads and verifies the result, and writes an audit record. A failed write attempts restoration and reports whether it succeeded. Checkpoints cover only the resource state named by the ability. Provider-specific operations use the extra confirmations described in their ability documentation.
@@ -57,7 +75,7 @@ Restoring a backup cannot reverse SQL statements that implicitly commit, writes 
 
 ## Uninstall
 
-Uninstall removes non-backup plugin options, the service role, planned tasks, audit entries, private checkpoint records, and every `wpcmcp_*` capability granted to a user or role, so a later install starts with the code locks closed. The service account, managed plugins and child themes, and the file `WPCMCP_CODE_LOG` stay. Revoke the Application Password of the account. Backup archives and job metadata are retained by default. Define `WPCMCP_DELETE_BACKUPS_ON_UNINSTALL` as boolean `true` in `wp-config.php` to opt into removing the plugin-managed backups. In external storage only the backups that this site made are deleted. Nothing is deleted while a restore is unfinished.
+Uninstall removes non-backup plugin options (including `wpcmcp_guardrails` and media-upload tickets), transients (including `wpcmcp_purge_all_lock`), the service role, planned tasks (including `wpcmcp_media_upload_cleanup`), audit entries, private checkpoint records, `_wpcmcp_source_sha256` attachment meta, password-try user meta (`_wpcmcp_guardrails_pw_tries`, `_wpcmcp_capability_pw_tries`), and every `wpcmcp_*` capability granted to a user or role, so a later install starts with the code locks closed. The service account, managed plugins and child themes, and the file `WPCMCP_CODE_LOG` stay. Revoke the Application Password of the account. Backup archives and job metadata are retained by default. Define `WPCMCP_DELETE_BACKUPS_ON_UNINSTALL` as boolean `true` in `wp-config.php` to opt into removing the plugin-managed backups. In external storage only the backups that this site made are deleted. Nothing is deleted while a restore is unfinished.
 
 ## Verification limits
 

@@ -112,7 +112,7 @@ $clean_site = static function () use ( $option_names, $delete_backups ) {
 	global $wpdb;
 	$backups_removed = defined( 'WPCMCP_DELETE_BACKUPS_ON_UNINSTALL' ) && true === WPCMCP_DELETE_BACKUPS_ON_UNINSTALL && $delete_backups();
 
-	foreach ( array( 'wpcmcp_backup_continue', 'wpcmcp_backup_files_continue', 'wpcmcp_link_check_step', 'wpcmcp_oauth_server_cleanup' ) as $hook ) {
+	foreach ( array( 'wpcmcp_backup_continue', 'wpcmcp_backup_files_continue', 'wpcmcp_link_check_step', 'wpcmcp_oauth_server_cleanup', 'wpcmcp_media_upload_cleanup' ) as $hook ) {
 		wp_unschedule_hook( $hook );
 	}
 
@@ -148,6 +148,13 @@ $clean_site = static function () use ( $option_names, $delete_backups ) {
 		}
 	}
 
+	if ( function_exists( 'delete_metadata' ) ) {
+		delete_metadata( 'post', 0, '_wpcmcp_source_sha256', '', true );
+	}
+	if ( function_exists( 'delete_transient' ) ) {
+		delete_transient( 'wpcmcp_purge_all_lock' );
+	}
+
 	// Plugin options use the wpcmcp_ prefix; token and API cache transients use the same prefix.
 	foreach ( array( 'wpcmcp_', '_transient_wpcmcp_', '_transient_timeout_wpcmcp_' ) as $prefix ) {
 		foreach ( $option_names( $prefix ) as $option_name ) {
@@ -167,4 +174,9 @@ if ( function_exists( 'is_multisite' ) && is_multisite() ) {
 	}
 } else {
 	$clean_site();
+}
+
+if ( function_exists( 'delete_metadata' ) ) {
+	delete_metadata( 'user', 0, '_wpcmcp_guardrails_pw_tries', '', true );
+	delete_metadata( 'user', 0, '_wpcmcp_capability_pw_tries', '', true );
 }

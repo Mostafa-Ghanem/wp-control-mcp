@@ -1,6 +1,6 @@
 # Grenada WP Control MCP
 
-**Release 1.0.0** is a WordPress plugin that exposes site diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
+**Release 1.1.0** is a WordPress plugin that exposes site diagnostics and controlled site operations through the WordPress Abilities API and the official WordPress MCP Adapter.
 
 Requires WordPress 6.9 or newer, PHP 7.4 or newer, and the official `mcp-adapter` plugin. Third-party providers such as Elementor, Redirection, WPML, WooCommerce, and form plugins are optional; their tools appear only when their supported APIs are available and the current user has permission.
 
@@ -18,7 +18,9 @@ Each ability applies its own permission checks in addition to the endpoint's aut
 
 ## Capabilities
 
-- Read and manage pages, posts, custom post types, taxonomies, terms, revisions, and supported Elementor content.
+- Read and manage pages, posts, custom post types, taxonomies, terms, revisions, and supported Elementor content, including batch Elementor authoring (`elementor-page-create`, `elementor-edit`), widget schema discovery (`elementor-widget-schema`), server-side preview checks (`elementor-preview-check`), and administrator-only global kit color/typography updates (`elementor-update-kit`). See [docs/playbook-elementor.md](docs/playbook-elementor.md).
+- Start a session with a compact site briefing (`site-context-get`), upload re-encoded metadata-stripped images (`media-upload`), and purge LiteSpeed Cache or WP Rocket page caches (`cache-purge`, `cache-purge-all`).
+- Enforce fail-closed write guardrails (`guardrail-list`, **Settings → MCP Guardrails**, and `WPCMCP_GUARDRAILS`), review audit logs and checkpoints (**Tools → MCP Audit Log**), check connection readiness (**Settings → MCP Setup**), and grant or revoke backup/audit capabilities (**Settings → MCP Capabilities**).
 - Duplicate editable pages and eligible posts into drafts, list media attachments, and read one Elementor widget without returning a full page tree.
 - Inspect menus and header sources, manage supported redirects, scan links, and read or update supported SEO metadata.
 - Read WPML translation groups and create or link translation drafts.
@@ -44,6 +46,7 @@ The abilities of other plugins that a profile exposes are not in that list; they
 | `WPCMCP_SEMRUSH_KEY` | Semrush API key. |
 | `WPCMCP_SEMRUSH_DAILY_UNITS` | Most Semrush units per day. Default 1000. |
 | `WPCMCP_DELETE_BACKUPS_ON_UNINSTALL` | Boolean `true` deletes the backups on uninstall. |
+| `WPCMCP_GUARDRAILS` | JSON string or PHP array of locked write-guardrail rules (or object with `rules` and `managed_code`). Rules from this constant cannot be removed in wp-admin. |
 
 ## Write and restore behavior
 
@@ -72,7 +75,7 @@ Execution is not a transaction. A backup restore cannot undo SQL changes that im
 
 ## Uninstall and backups
 
-Uninstall removes this plugin's non-backup options, service role, planned tasks, audit entries, private checkpoint records, and every `wpcmcp_*` capability granted to a user or role. On a network it does so on every site. The service account itself, managed plugins and child themes, and the file `WPCMCP_CODE_LOG` stay; delete them by hand. Backup files and their job metadata are retained by default. To delete plugin-managed backups when uninstalling, define this constant as boolean `true` in `wp-config.php`:
+Uninstall removes this plugin's non-backup options (including guardrails and media-upload tickets), transients (including the purge-all lock), service role, planned tasks (including `wpcmcp_media_upload_cleanup`), audit entries, private checkpoint records, `_wpcmcp_source_sha256` attachment meta, password-try user meta (`_wpcmcp_guardrails_pw_tries`, `_wpcmcp_capability_pw_tries`), and every `wpcmcp_*` capability granted to a user or role. On a network it does so on every site. The service account itself, managed plugins and child themes, and the file `WPCMCP_CODE_LOG` stay; delete them by hand. Backup files and their job metadata are retained by default. To delete plugin-managed backups when uninstalling, define this constant as boolean `true` in `wp-config.php`:
 
 ```php
 define( 'WPCMCP_DELETE_BACKUPS_ON_UNINSTALL', true );
@@ -82,7 +85,17 @@ It removes the protected folder in uploads, and in `WPCMCP_BACKUP_DIR` only the 
 
 ## Local verification
 
-Run `bash tests/verify.sh` from the repository root. The acceptance suite uses in-memory WordPress stubs; it checks plugin logic and does not prove behavior on a real WordPress site. Backup restore and external integrations have not been validated on a live or staging site as part of this release.
+Run `bash tests/verify.sh` from the repository root. The acceptance suite uses in-memory WordPress stubs; it checks plugin logic and does not prove behavior on a real WordPress site. Measured stub response sizes: `site-context-get` returns 590 bytes on a default stub site and 881 bytes with 100 active plugins (hard-capped at 2048 bytes); a 50-operation `elementor-edit` batch stays under 8192 bytes (8 KB). Backup restore and external integrations have not been validated on a live or staging site as part of this release.
+
+## Changelog
+
+### 1.1.0
+- Safe Elementor authoring: exact tree preservation without `unfiltered_html`, `elementor-widget-schema`, `elementor-page-create`, `elementor-edit` (draft and live with render check), `elementor-preview-check`, and administrator-only `elementor-update-kit`.
+- Fail-closed write guardrails (`guardrail-list`, `WPCMCP_GUARDRAILS`, **Settings → MCP Guardrails** with managed-code switch), compact `site-context-get` briefing, safe `media-upload`, and LiteSpeed Cache / WP Rocket `cache-purge` and `cache-purge-all`.
+- Read-only wp-admin **Tools → MCP Audit Log**, **Settings → MCP Setup**, and **Settings → MCP Capabilities**, plus full uninstall cleanup of tickets, guardrails, purge lock, cron hooks, and metadata.
+
+### 1.0.0
+- Initial release of the frozen `/mcp` compatibility server, `/meta` discovery and execution server, OAuth 2.1, backups, code execution gate, and external ability bridge.
 
 ## Notes on the older abilities
 
@@ -94,9 +107,18 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 
 ## Ability inventory
 
+### [admin-capabilities](docs/abilities/admin-capabilities.md)
+- wp-admin page (**Settings → MCP Capabilities**); no abilities.
+
+### [admin-setup](docs/abilities/admin-setup.md)
+- wp-admin page (**Settings → MCP Setup**) and Site Health check; no abilities.
+
 ### [audit-read](docs/abilities/audit-read.md)
 - `grenada-wp-control/audit-list`
 - `grenada-wp-control/checkpoint-list`
+
+### [audit-viewer](docs/abilities/audit-viewer.md)
+- wp-admin page (**Tools → MCP Audit Log**); no abilities.
 
 ### [backup-files](docs/abilities/backup-files.md)
 - `grenada-wp-control/backup-files-create`
@@ -109,6 +131,13 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 - `grenada-wp-control/backup-create`
 - `grenada-wp-control/backup-list`
 - `grenada-wp-control/backup-status`
+
+### [cache-purge](docs/abilities/cache-purge.md)
+- `grenada-wp-control/cache-purge`
+- `grenada-wp-control/cache-purge-all`
+
+### [checkpoint-info](docs/abilities/checkpoint-info.md)
+- Shared checkpoint metadata and output contract; no abilities.
 
 ### [code-gate](docs/abilities/code-gate.md)
 - `grenada-wp-control/code-status`
@@ -135,8 +164,26 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 - `grenada-wp-control/content-trash`
 - `grenada-wp-control/content-update`
 
+### [elementor-document](docs/abilities/elementor-document.md)
+- Shared Elementor document state, exact restore and widget policy; no abilities.
+
+### [elementor-edit](docs/abilities/elementor-edit.md)
+- `grenada-wp-control/elementor-edit`
+
+### [elementor-kit](docs/abilities/elementor-kit.md)
+- `grenada-wp-control/elementor-update-kit`
+
+### [elementor-page-create](docs/abilities/elementor-page-create.md)
+- `grenada-wp-control/elementor-page-create`
+
+### [elementor-preview](docs/abilities/elementor-preview.md)
+- `grenada-wp-control/elementor-preview-check`
+
 ### [elementor-widget-read](docs/abilities/elementor-widget-read.md)
 - `grenada-wp-control/elementor-get-widget`
+
+### [elementor-widget-schema](docs/abilities/elementor-widget-schema.md)
+- `grenada-wp-control/elementor-widget-schema`
 
 ### [forms-read](docs/abilities/forms-read.md)
 - `grenada-wp-control/form-entry-get`
@@ -153,6 +200,12 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 
 ### [google-auth](docs/abilities/google-auth.md)
 - `grenada-wp-control/google-connection-status`
+
+### [guardrails-admin](docs/abilities/guardrails-admin.md)
+- wp-admin page (**Settings → MCP Guardrails**); no abilities.
+
+### [guardrails](docs/abilities/guardrails.md)
+- `grenada-wp-control/guardrail-list`
 
 ### [header-read](docs/abilities/header-read.md)
 - `grenada-wp-control/header-get`
@@ -222,6 +275,9 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 ### [media-read](docs/abilities/media-read.md)
 - `grenada-wp-control/media-list`
 
+### [media-upload](docs/abilities/media-upload.md)
+- `grenada-wp-control/media-upload`
+
 ### [meta-tools](docs/abilities/meta-tools.md)
 - `grenada-wp-control/tools-execute`
 - `grenada-wp-control/tools-get-schemas`
@@ -257,6 +313,9 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 - `grenada-wp-control/seo-content-get`
 - `grenada-wp-control/seo-content-update`
 
+### [site-context](docs/abilities/site-context.md)
+- `grenada-wp-control/site-context-get`
+
 ### [terms](docs/abilities/terms.md)
 - `grenada-wp-control/taxonomy-list`
 - `grenada-wp-control/term-list`
@@ -273,53 +332,3 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 ### [wpml-write](docs/abilities/wpml-write.md)
 - `grenada-wp-control/wpml-translation-create`
 - `grenada-wp-control/wpml-translation-link`
-
-## Phase 9 (in progress)
-
-These modules and tools are planned for Phase 9 and are not built yet.
-
-### [admin-capabilities](docs/abilities/admin-capabilities.md)
-- Not built yet (no abilities).
-
-### [admin-setup](docs/abilities/admin-setup.md)
-- Not built yet (no abilities).
-
-### [audit-viewer](docs/abilities/audit-viewer.md)
-- Not built yet (no abilities).
-
-### [cache-purge](docs/abilities/cache-purge.md)
-- `grenada-wp-control/cache-purge`
-- `grenada-wp-control/cache-purge-all`
-
-### [checkpoint-info](docs/abilities/checkpoint-info.md)
-- Not built yet (no abilities).
-
-### [elementor-document](docs/abilities/elementor-document.md)
-- Not built yet (no abilities).
-
-### [elementor-edit](docs/abilities/elementor-edit.md)
-- `grenada-wp-control/elementor-edit`
-
-### [elementor-kit](docs/abilities/elementor-kit.md)
-- `grenada-wp-control/elementor-update-kit`
-
-### [elementor-page-create](docs/abilities/elementor-page-create.md)
-- `grenada-wp-control/elementor-page-create`
-
-### [elementor-preview](docs/abilities/elementor-preview.md)
-- `grenada-wp-control/elementor-preview-check`
-
-### [elementor-widget-schema](docs/abilities/elementor-widget-schema.md)
-- `grenada-wp-control/elementor-widget-schema`
-
-### [guardrails](docs/abilities/guardrails.md)
-- `grenada-wp-control/guardrail-list`
-
-### [guardrails-admin](docs/abilities/guardrails-admin.md)
-- Not built yet (no abilities).
-
-### [media-upload](docs/abilities/media-upload.md)
-- `grenada-wp-control/media-upload`
-
-### [site-context](docs/abilities/site-context.md)
-- `grenada-wp-control/site-context-get`
