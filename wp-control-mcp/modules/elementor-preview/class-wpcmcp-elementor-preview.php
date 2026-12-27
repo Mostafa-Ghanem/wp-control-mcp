@@ -18,6 +18,7 @@ final class WPCMCP_Elementor_Preview {
 	const MAX_LIVE_BYTES      = 1048576; // 1 MB.
 	const LIVE_TIMEOUT        = 8;
 	const MAX_RESPONSE_BYTES  = 8192;
+	const MAX_ECHO_TEXT_CHARS = 40;
 
 	public static function abilities() {
 		return array(
@@ -605,12 +606,21 @@ final class WPCMCP_Elementor_Preview {
 	}
 
 	private static function dom_node_has_content( DOMElement $el ) {
-		if ( '' !== trim( str_replace( "\xC2\xA0", ' ', (string) $el->textContent ) ) ) {
+		$target = $el;
+		foreach ( $el->childNodes as $child ) {
+			if ( $child instanceof DOMElement ) {
+				$class_attr = ' ' . (string) $child->getAttribute( 'class' ) . ' ';
+				if ( false !== strpos( $class_attr, ' elementor-widget-container ' ) ) {
+					$target = $child;
+					break;
+				}
+			}
+		}
+		if ( '' !== trim( str_replace( "\xC2\xA0", ' ', (string) $target->textContent ) ) ) {
 			return true;
 		}
-		$media_tags = array( 'img', 'svg', 'video', 'audio', 'iframe', 'canvas', 'input', 'textarea', 'select', 'button', 'hr', 'picture', 'object', 'embed' );
-		foreach ( $media_tags as $tag ) {
-			if ( $el->getElementsByTagName( $tag )->length > 0 ) {
+		foreach ( $target->childNodes as $child ) {
+			if ( $child instanceof DOMElement ) {
 				return true;
 			}
 		}
@@ -717,7 +727,7 @@ final class WPCMCP_Elementor_Preview {
 					: false !== stripos( $plain, $needle_clean );
 			}
 			$out[] = array(
-				'text'  => sanitize_text_field( (string) $needle_raw ),
+				'text'  => self::truncate_text( sanitize_text_field( (string) $needle_raw ), self::MAX_ECHO_TEXT_CHARS ),
 				'found' => $found,
 			);
 		}
@@ -862,7 +872,50 @@ final class WPCMCP_Elementor_Preview {
 		if ( is_array( $result['live'] ) && isset( $result['live']['cache_headers'] ) ) {
 			$result['live']['cache_headers'] = array_slice( $result['live']['cache_headers'], 0, 4, true );
 		}
+		foreach ( array( 24, 12, 6, 0 ) as $max_chars ) {
+			$encoded = wp_json_encode( $result );
+			if ( is_string( $encoded ) && strlen( $encoded ) < self::MAX_RESPONSE_BYTES ) {
+				return $result;
+			}
+			$result['expected_text'] = self::shorten_expected_text_items( $result['expected_text'], $max_chars );
+			if ( is_array( $result['live'] ) && isset( $result['live']['expected_text'] ) ) {
+				$result['live']['expected_text'] = self::shorten_expected_text_items( $result['live']['expected_text'], $max_chars );
+			}
+		}
 		return $result;
+	}
+
+	private static function shorten_expected_text_items( $items, $max_chars ) {
+		if ( ! is_array( $items ) ) {
+			return array();
+		}
+		foreach ( $items as $idx => $item ) {
+			if ( is_array( $item ) && isset( $item['text'] ) ) {
+				$items[ $idx ]['text'] = $max_chars > 0 ? self::truncate_text( (string) $item['text'], $max_chars ) : '';
+			}
+		}
+		return $items;
+	}
+
+	private static function truncate_text( $text, $max_chars ) {
+		$text = (string) $text;
+		if ( $max_chars <= 0 || '' === $text ) {
+			return '';
+		}
+		if ( function_exists( 'mb_strlen' ) && function_exists( 'mb_substr' ) ) {
+			if ( mb_strlen( $text, 'UTF-8' ) <= $max_chars ) {
+				return $text;
+			}
+			return mb_substr( $text, 0, max( 1, $max_chars - 3 ), 'UTF-8' ) . '...';
+		}
+		$chars = preg_split( '//u', $text, -1, PREG_SPLIT_NO_EMPTY );
+		if ( ! is_array( $chars ) ) {
+			return strlen( $text ) <= $max_chars ? $text : substr( $text, 0, max( 1, $max_chars - 3 ) ) . '...';
+		}
+		if ( count( $chars ) <= $max_chars ) {
+			return $text;
+		}
+		return implode( '', array_slice( $chars, 0, max( 1, $max_chars - 3 ) ) ) . '...';
 	}
 
 	private static function error( $code, $message, $status ) {
