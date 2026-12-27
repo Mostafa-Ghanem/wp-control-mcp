@@ -256,7 +256,8 @@ final class WPCMCP_External_Elementor {
 		if ( 0 === strpos( $type, 'e-' ) ) {
 			return 1 !== preg_match( self::BLOCKED_ATOMIC, $type );
 		}
-		return WPCMCP_Elementor_Policy::widget_allowed( $type );
+		// A widget with a reviewed key list is writable only where that list is enforced. The native writes do not know it.
+		return ! WPCMCP_Elementor_Policy::has_listed_keys( $type ) && WPCMCP_Elementor_Policy::widget_allowed( $type );
 	}
 
 	/** @return true|WP_Error */

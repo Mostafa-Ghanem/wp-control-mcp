@@ -326,7 +326,7 @@ final class WPCMCP_WPML_Strings_Adapter {
 			return true;
 		}
 		if ( class_exists( 'WPML_ST_String_Factory' ) ) {
-			$factory = new WPML_ST_String_Factory();
+			$factory = new WPML_ST_String_Factory( $GLOBALS['wpdb'] );
 			$string  = $factory->find_by_id( $string_id );
 			if ( is_object( $string ) && method_exists( $string, 'delete_translation' ) ) {
 				$string->delete_translation( $language );

@@ -157,7 +157,17 @@ final class WPCMCP_Elementor_Policy {
 				return $rule;
 			}
 			$controls = self::installed_controls( $type );
-			return isset( $controls[ $key ] ) || isset( $controls[ $base ] ) ? $rule : null;
+			$control  = isset( $controls[ $key ] ) ? $controls[ $key ] : ( isset( $controls[ $base ] ) ? $controls[ $base ] : null );
+			if ( null === $control ) {
+				return null;
+			}
+			if ( isset( $rule['values'] ) && isset( $control['options'] ) && is_array( $control['options'] ) && $control['options'] ) {
+				// Only what this version of the widget offers. An empty value means the default.
+				$options        = array_map( 'strval', array_keys( $control['options'] ) );
+				$options[]      = '';
+				$rule['values'] = array_values( array_intersect( $rule['values'], $options ) );
+			}
+			return $rule;
 		}
 
 		$controls = self::installed_controls( $type );

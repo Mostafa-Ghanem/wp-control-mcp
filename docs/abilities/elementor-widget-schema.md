@@ -30,6 +30,8 @@ Compact read-only discovery tool for Elementor widgets, containers, and control 
 `WPCMCP_Elementor_Policy` is the one source for `writable`, for the control hints of reviewed types and for both write paths (`elementor-edit` and `elementor-update-widget`).
 
 - `nav-menu` is writable while it is installed, and the `wpcmcp_elementor_allowed_widgets` filter can remove it. Only reviewed keys that are also controls of the installed widget are listed and written: `menu` (the slug of an existing menu), `layout`, `align_items`, `pointer` and the `animation_*` keys, `dropdown`, `full_width`, `text_align`, `toggle`, `toggle_align`, menu, dropdown and toggle colors, typography (`menu_typography_*`, `dropdown_typography_*`), menu and dropdown spacing sliders, `_margin`, `_padding` and `_css_classes`.
+- Option values are limited to those that the installed version of the widget offers.
+- The bridged native Elementor writes ([external-bridge](external-bridge.md)) refuse `nav-menu`, because they do not enforce this list.
 - Another widget with its own data source needs its own reviewed list before it is writable.
 - `html`, `shortcode`, `form`, `template`, `global` and code widgets stay not writable.
 

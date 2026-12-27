@@ -163,7 +163,7 @@ final class WPCMCP_WPML_Strings {
 		}
 		foreach ( array( 'domain', 'context', 'name', 'text' ) as $key ) {
 			if ( array_key_exists( $key, $input ) ) {
-				if ( ! is_string( $input[ $key ] ) || '' === $input[ $key ] || strlen( $input[ $key ] ) > self::MAX_FILTER_LEN || false !== strpos( $input[ $key ], "\0" ) || 1 !== preg_match( '//u', $input[ $key ] ) ) {
+				if ( ! is_string( $input[ $key ] ) || '' === $input[ $key ] || ! self::within_length( $input[ $key ], self::MAX_FILTER_LEN ) || false !== strpos( $input[ $key ], "\0" ) ) {
 					return self::error( 'wpcmcp_wpml_string_input_invalid', 'A search filter value is invalid or exceeds its bound.', 400 );
 				}
 				$filters[ $key ] = $input[ $key ];
@@ -298,6 +298,9 @@ final class WPCMCP_WPML_Strings {
 			if ( ! WPCMCP_WPML_Strings_Adapter::can_write() ) {
 				return self::error( 'wpcmcp_wpml_st_write_unavailable', 'WPML String Translation write API is unavailable.', 409 );
 			}
+			if ( ! empty( $initial['exists'] ) && null === $initial['value'] ) {
+				return self::error( 'wpcmcp_wpml_st_rollback_unavailable', 'This translation has no value yet, for example because it waits for a translator, and the native API could not restore that.', 409 );
+			}
 			if ( empty( $initial['exists'] ) && ! WPCMCP_WPML_Strings_Adapter::can_delete_translation() ) {
 				return self::error( 'wpcmcp_wpml_st_rollback_unavailable', 'Adding a new string translation is blocked because native single-translation deletion is unavailable for rollback.', 409 );
 			}
@@ -397,10 +400,7 @@ final class WPCMCP_WPML_Strings {
 			if ( ! isset( $state['value'], $state['status'] ) || ! is_string( $state['value'] ) || ! is_int( $state['status'] ) ) {
 				return self::error( 'wpcmcp_wpml_string_checkpoint_invalid', 'The checkpoint translation value or status is invalid.', 409 );
 			}
-			$validated = self::validate_plain_text( $state['value'] );
-			if ( is_wp_error( $validated ) ) {
-				return $validated;
-			}
+			// Not checked as client input: WPML already had this value, which may hold markup or be longer than this tool writes.
 		}
 		return self::restore_translation( $parsed['string_id'], $parsed['language'], $state );
 	}
@@ -449,16 +449,22 @@ final class WPCMCP_WPML_Strings {
 	}
 
 	private static function validate_plain_text( $value ) {
-		if ( ! is_string( $value ) || '' === $value || strlen( $value ) > self::MAX_VALUE_LEN ) {
+		if ( ! is_string( $value ) || '' === $value || ! self::within_length( $value, self::MAX_VALUE_LEN ) ) {
 			return self::error( 'wpcmcp_wpml_string_value_invalid', 'Translation value must be a non-empty bounded UTF-8 string.', 400 );
 		}
-		if ( false !== strpos( $value, "\0" ) || preg_match( '/[\x01-\x08\x0B\x0C\x0E-\x1F\x7F]/', $value ) || 1 !== preg_match( '//u', $value ) ) {
+		if ( false !== strpos( $value, "\0" ) || preg_match( '/[\x01-\x08\x0B\x0C\x0E-\x1F\x7F]/', $value ) ) {
 			return self::error( 'wpcmcp_wpml_string_value_invalid', 'Translation value must be valid UTF-8 plain text without control characters.', 400 );
 		}
 		if ( preg_match( '#<[a-z!/?]#i', $value ) ) {
 			return self::error( 'wpcmcp_wpml_string_value_invalid', 'HTML or markup tags are not allowed in plain-text string translations.', 400 );
 		}
 		return $value;
+	}
+
+	/** Valid UTF-8 of at most this many characters, as maxLength in the schema counts them. */
+	private static function within_length( $text, $max ) {
+		$length = preg_match_all( '/./us', $text );
+		return false !== $length && $length <= $max;
 	}
 
 	private static function parse_resource_id( $resource_id ) {

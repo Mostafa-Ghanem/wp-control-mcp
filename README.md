@@ -358,9 +358,17 @@ Run `bash tests/verify.sh` from the repository root. The acceptance suite uses i
 ### [theme-builder](docs/abilities/theme-builder.md)
 - `grenada-wp-control/site-part-list`
 
+### [wpml-menus](docs/abilities/wpml-menus.md)
+- `grenada-wp-control/wpml-menu-translations-get`
+- `grenada-wp-control/wpml-menu-link`
+
 ### [wpml-read](docs/abilities/wpml-read.md)
 - `grenada-wp-control/wpml-language-list`
 - `grenada-wp-control/wpml-translation-get`
+
+### [wpml-strings](docs/abilities/wpml-strings.md)
+- `grenada-wp-control/wpml-strings-search`
+- `grenada-wp-control/wpml-string-translate`
 
 ### [wpml-write](docs/abilities/wpml-write.md)
 - `grenada-wp-control/wpml-translation-create`

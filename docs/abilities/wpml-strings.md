@@ -22,6 +22,7 @@ Translates one registered `string_id` into one active target `language` (rejecti
 - Checkpoint resource type: `wpml_string_translation`, resource ID: `<string_id>:<language>`.
 - Captures translation existence, value, status, and a `source_fingerprint`.
 - Public checkpoint views redact raw translation values and expose `value_hash` and `value_length`.
+- A manual restore returns the stored value exactly, also when it holds markup or is longer than this tool writes. A translation row without a value (waiting for a translator) is refused before writing, because it could not be restored.
 - Manual restores via `checkpoint-restore` recheck permissions, WPML/ST availability, active language, and `source_fingerprint`.
 - Guardrails treat string translations as site-wide (`site => true`) and fail closed on malformed or ambiguous resource IDs.
 

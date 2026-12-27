@@ -15,13 +15,13 @@ Resolves a real `nav_menu` term, converts its public `term_id` to `term_taxonomy
 
 ### wpml-menu-link
 
-Links an existing standalone menu (or an unassigned menu when a native absence-restore hook is available) into the source menu's WPML translation group using `wpml_set_element_language_details` with `element_type => 'tax_nav_menu'` and `term_taxonomy_id`. Refuses self-linking, invalid languages, occupied target slots, `trid` assertion mismatches, and moves from another populated translation group. Verifies both groups, sibling preservation, menu items, and theme locations after mutation. Identical writes succeed as no-ops.
+Links an existing standalone menu (or an unassigned menu when a native absence-restore hook is available) into the source menu's WPML translation group using `wpml_set_element_language_details` with `element_type => 'tax_nav_menu'` and `term_taxonomy_id`. Refuses self-linking, invalid languages, occupied target slots, `trid` assertion mismatches, and any menu that is already a member of a populated translation group, the source group included. Menus are read with all WPML languages on, and a group that WPML does not return is an error, not an empty group. Verifies both groups, sibling preservation, menu items, and theme locations after mutation. Identical writes succeed as no-ops.
 
 ## Checkpoints, rollback, and guardrails
 
 - Checkpoint resource type: `wpml_menu_translation`, resource ID: `<source_menu_id>:<menu_id>`.
 - Captures both groups, exact target prior assignment, and fingerprints of menu items and theme locations.
-- Manual restores via `checkpoint-restore` recheck permissions, revalidate group membership, refuse occupied prior slots, and confirm menu items and theme locations are preserved.
+- Manual restores via `checkpoint-restore` recheck permissions, revalidate group membership, refuse occupied prior slots, and confirm menu items, theme locations and the other menus of the group are preserved. Only the assignment of the target menu goes back, so a link can be undone after later links or item edits.
 - Guardrails guard both apply and manual restore under the `menus` area and fail closed on malformed resource IDs.
 
 ## Staging verification note

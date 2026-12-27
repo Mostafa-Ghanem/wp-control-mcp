@@ -71,7 +71,7 @@ final class WPCMCP_WPML_Menus {
 		$restorers[ self::RESOURCE_TYPE ] = array(
 			'read'    => static function ( $resource_id ) { return self::checkpoint_read( (string) $resource_id ); },
 			'restore' => static function ( $resource_id, $state ) { return self::checkpoint_restore( (string) $resource_id, $state ); },
-			'same'    => static function ( $now, $state ) { return self::same_state( $now, $state ); },
+			'same'    => static function ( $now, $state ) { return self::same_assignment( $now, $state ); },
 			'public'  => static function ( $state ) { return self::public_state( $state ); },
 		);
 		return $restorers;
@@ -121,7 +121,8 @@ final class WPCMCP_WPML_Menus {
 			return $auth;
 		}
 
-		$group = self::load_menu_group( (int) $input['menu_id'] );
+		$menu_id = (int) $input['menu_id'];
+		$group   = self::in_all_languages( static function () use ( $menu_id ) { return self::load_menu_group( $menu_id ); } );
 		if ( is_wp_error( $group ) ) {
 			return $group;
 		}
@@ -249,6 +250,20 @@ final class WPCMCP_WPML_Menus {
 		);
 	}
 
+	/**
+	 * Run a read with all WPML languages on. In one language WPML replaces a menu by its translation, hides the menus of
+	 * the other languages and translates the theme locations.
+	 */
+	private static function in_all_languages( $callback ) {
+		$language = apply_filters( 'wpml_current_language', null );
+		do_action( 'wpml_switch_language', 'all' );
+		try {
+			return $callback();
+		} finally {
+			do_action( 'wpml_switch_language', $language );
+		}
+	}
+
 	private static function validate_link_plan( $state, $language, $expected_trid ) {
 		$languages = self::active_languages();
 		if ( is_wp_error( $languages ) ) {
@@ -288,8 +303,9 @@ final class WPCMCP_WPML_Menus {
 			return array( 'no_op' => false );
 		}
 
-		if ( (int) $prior['trid'] !== $source_trid && count( $state['target_group']['translations'] ) > 1 ) {
-			return self::error( 'wpcmcp_wpml_menu_group_conflict', 'The target menu belongs to another populated WPML translation group and cannot be moved.', 409 );
+		/* Only a standalone menu may be linked. That includes a member of the source group, whose language would change. */
+		if ( (int) $prior['trid'] === $source_trid || count( $state['target_group']['translations'] ) > 1 ) {
+			return self::error( 'wpcmcp_wpml_menu_group_conflict', 'The target menu belongs to a populated WPML translation group and cannot be moved.', 409 );
 		}
 
 		return array( 'no_op' => false );
@@ -374,7 +390,17 @@ final class WPCMCP_WPML_Menus {
 			$prior_trid = (int) $prior['trid'];
 			$prior_lang = (string) $prior['language'];
 			$prior_tt   = (int) $prior['term_taxonomy_id'];
-			$existing   = self::group_members_by_trid( $prior_trid );
+			$languages  = self::active_languages();
+			if ( is_wp_error( $languages ) ) {
+				return $languages;
+			}
+			if ( ! in_array( $prior_lang, $languages, true ) ) {
+				return self::error( 'wpcmcp_wpml_language_unknown', 'The prior language of the menu is no longer active in WPML.', 409 );
+			}
+			$existing = self::in_all_languages( static function () use ( $prior_trid ) { return self::group_members_by_trid( $prior_trid ); } );
+			if ( is_wp_error( $existing ) ) {
+				return $existing;
+			}
 			foreach ( $existing as $member ) {
 				if ( (string) $member['language'] === $prior_lang && (int) $member['term_taxonomy_id'] !== $prior_tt ) {
 					return self::error( 'wpcmcp_wpml_menu_restore_slot_occupied', 'Cannot restore the menu because its prior translation slot is now occupied by another menu.', 409 );
@@ -382,7 +408,30 @@ final class WPCMCP_WPML_Menus {
 			}
 		}
 
-		return self::restore_pair_state( $state );
+		$restored = self::restore_pair_state( $state );
+		if ( is_wp_error( $restored ) ) {
+			return $restored;
+		}
+		$after = self::checkpoint_read( $resource_id );
+		if ( is_wp_error( $after ) ) {
+			return $after;
+		}
+		$target_tt = (int) $prior['term_taxonomy_id'];
+		if ( $after['fingerprints'] !== $current['fingerprints'] || self::other_members( $after, $target_tt ) !== self::other_members( $current, $target_tt ) ) {
+			return self::error( 'wpcmcp_wpml_menu_restore_side_effect', 'The restore also changed menu items, theme locations or another menu of the group.', 500 );
+		}
+		return true;
+	}
+
+	/** The source group without the restored menu. */
+	private static function other_members( $state, $target_tt ) {
+		$others = array();
+		foreach ( $state['source_group']['translations'] as $member ) {
+			if ( (int) $member['term_taxonomy_id'] !== $target_tt ) {
+				$others[] = $member;
+			}
+		}
+		return $others;
 	}
 
 	private static function restore_pair_state( $state ) {
@@ -403,6 +452,10 @@ final class WPCMCP_WPML_Menus {
 	}
 
 	private static function read_pair_state( $source_menu_id, $target_menu_id ) {
+		return self::in_all_languages( static function () use ( $source_menu_id, $target_menu_id ) { return self::load_pair_state( $source_menu_id, $target_menu_id ); } );
+	}
+
+	private static function load_pair_state( $source_menu_id, $target_menu_id ) {
 		$source_group = self::load_menu_group( $source_menu_id );
 		if ( is_wp_error( $source_group ) ) {
 			return $source_group;
@@ -428,9 +481,13 @@ final class WPCMCP_WPML_Menus {
 			'source_language'  => $assigned ? $target_details['source_language_code'] : null,
 		);
 
+		$members = $assigned ? self::group_members_by_trid( $target_trid, $target_tt ) : array();
+		if ( is_wp_error( $members ) ) {
+			return $members;
+		}
 		$target_group = array(
 			'trid'         => $assigned ? $target_trid : 0,
-			'translations' => $assigned ? self::group_members_by_trid( $target_trid ) : array(),
+			'translations' => $members,
 		);
 
 		return array(
@@ -474,23 +531,9 @@ final class WPCMCP_WPML_Menus {
 			return self::error( 'wpcmcp_wpml_untracked', 'WPML gives this navigation menu no language or translation group.', 409 );
 		}
 
-		$translations = self::group_members_by_trid( $trid );
-		$found_self   = false;
-		foreach ( $translations as $member ) {
-			if ( (int) $member['term_taxonomy_id'] === $tt_id ) {
-				$found_self = true;
-				break;
-			}
-		}
-		if ( ! $found_self ) {
-			$translations[] = array(
-				'language'         => (string) $details['language_code'],
-				'menu_id'          => (int) $menu->term_id,
-				'term_taxonomy_id' => $tt_id,
-				'name'             => (string) $menu->name,
-				'is_original'      => null === $details['source_language_code'] || '' === (string) $details['source_language_code'],
-			);
-			usort( $translations, array( __CLASS__, 'compare_members' ) );
+		$translations = self::group_members_by_trid( $trid, $tt_id );
+		if ( is_wp_error( $translations ) ) {
+			return $translations;
 		}
 
 		return array(
@@ -508,10 +551,12 @@ final class WPCMCP_WPML_Menus {
 		);
 	}
 
-	private static function group_members_by_trid( $trid ) {
-		$rows = apply_filters( 'wpml_get_element_translations', null, (int) $trid, self::element_type() );
+	/** The members of a group. With $must_hold, a group that does not list this menu counts as unreadable, not as empty. */
+	private static function group_members_by_trid( $trid, $must_hold = 0 ) {
+		$unreadable = self::error( 'wpcmcp_wpml_menu_group_unavailable', 'WPML did not return the translation group of this menu.', 503 );
+		$rows       = apply_filters( 'wpml_get_element_translations', null, (int) $trid, self::element_type() );
 		if ( ! is_array( $rows ) ) {
-			return array();
+			return $unreadable;
 		}
 		$members = array();
 		foreach ( $rows as $key => $row ) {
@@ -533,6 +578,9 @@ final class WPCMCP_WPML_Menus {
 				'name'             => $menu ? (string) $menu->name : '',
 				'is_original'      => null !== $original ? 1 === (int) $original : ( null === $src_lang || '' === (string) $src_lang ),
 			);
+		}
+		if ( $must_hold && ! in_array( (int) $must_hold, array_column( $members, 'term_taxonomy_id' ), true ) ) {
+			return $unreadable;
 		}
 		usort( $members, array( __CLASS__, 'compare_members' ) );
 		return $members;
@@ -665,13 +713,21 @@ final class WPCMCP_WPML_Menus {
 	}
 
 	private static function locations_fingerprint() {
-		$locations = (array) get_nav_menu_locations();
+		// The stored map: get_nav_menu_locations() passes through WPML, which changes the IDs per language.
+		$mods      = get_option( 'theme_mods_' . get_option( 'stylesheet' ) );
+		$locations = is_array( $mods ) && isset( $mods['nav_menu_locations'] ) ? (array) $mods['nav_menu_locations'] : (array) get_nav_menu_locations();
 		ksort( $locations, SORT_STRING );
 		return hash( 'sha256', wp_json_encode( $locations ) );
 	}
 
 	public static function same_state( $now, $state ) {
 		return is_array( $now ) && is_array( $state ) && WPCMCP_Guard::state_hash( $now ) === WPCMCP_Guard::state_hash( $state );
+	}
+
+	/** For a manual restore: only the assignment of the target menu goes back. Later links and item edits stay. */
+	public static function same_assignment( $now, $state ) {
+		return is_array( $now ) && isset( $now['target_prior'] ) && is_array( $state ) && isset( $state['target_prior'] )
+			&& WPCMCP_Guard::state_hash( $now['target_prior'] ) === WPCMCP_Guard::state_hash( $state['target_prior'] );
 	}
 
 	public static function public_state( $state ) {
