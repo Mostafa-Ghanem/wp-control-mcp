@@ -42,7 +42,7 @@ final class WPCMCP_Plugin {
 			array( \WP\MCP\Transport\HttpTransport::class ),
 			\WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler::class,
 			\WP\MCP\Infrastructure\Observability\NullMcpObservabilityHandler::class,
-			WPCMCP_Abilities::tool_names(),
+			array_merge( WPCMCP_Abilities::tool_names(), self::module_tool_names() ),
 			array(),
 			array(),
 			static function () {
@@ -51,6 +51,30 @@ final class WPCMCP_Plugin {
 				return true;
 			}
 		);
+	}
+
+	/* Module tools that the direct endpoint also lists. One that is not registered (module absent) is left out. */
+	private static function module_tool_names() {
+		$names = array(
+			'seo-content-get',
+			'seo-content-update',
+			'rank-math-modules-list',
+			'rank-math-module-set',
+			'rank-math-redirections-list',
+			'rank-math-redirection-create',
+			'rank-math-redirection-update',
+			'rank-math-redirection-delete',
+			'rank-math-404-list',
+			'rank-math-settings-get',
+			'rank-math-settings-update',
+		);
+		$tools = array();
+		foreach ( $names as $name ) {
+			if ( function_exists( 'wp_has_ability' ) && wp_has_ability( 'grenada-wp-control/' . $name ) ) {
+				$tools[] = 'grenada-wp-control/' . $name;
+			}
+		}
+		return $tools;
 	}
 
 	public function dependency_notices() {

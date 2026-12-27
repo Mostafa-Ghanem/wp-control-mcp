@@ -2,9 +2,12 @@
 
 defined( 'ABSPATH' ) || exit;
 
+require_once dirname( __DIR__, 2 ) . '/includes/class-wpcmcp-rank-math-onpage.php';
+
 /*
  * SEO title, meta description and canonical URL for every item that WPCMCP_Content_Read serves (posts, pages,
- * products, custom post types). Writes go through WPCMCP_Guard. The page tools in WPCMCP_SEO_Abilities are unchanged.
+ * products, custom post types). Writes go through WPCMCP_Guard, with the field adapter in WPCMCP_Rank_Math_Onpage,
+ * which the page tools in WPCMCP_SEO_Abilities share.
  */
 final class WPCMCP_SEO_Content {
 	/* The guard's resource type for these checkpoints and audit entries. It is not a post type. */
@@ -28,7 +31,7 @@ final class WPCMCP_SEO_Content {
 			array(
 				'name'          => 'seo-content-update',
 				'label'         => 'Update Content SEO Meta',
-				'description'   => 'Updates the SEO title, meta description or canonical URL of one content item. Give at least one field; an empty string deletes that override. Requires confirm=true and expected_state_hash from seo-content-get. dry_run=true returns the current state and hash without writing. Each write makes a state checkpoint, verifies the stored values, rolls back on failure, and writes an audit entry.',
+				'description'   => 'Updates the SEO title, meta description, canonical URL or other on-page fields (robots, social, schema and more; Rank Math, robots only for Yoast) of one content item. Give at least one field; omitted fields are kept, and an empty value deletes that override. Requires confirm=true and expected_state_hash from seo-content-get. dry_run=true returns the current state and hash without writing. Each write makes a state checkpoint, verifies the stored values, rolls back on failure, and writes an audit entry.',
 				'mode'          => 'write',
 				'capability'    => 'edit_posts',
 				'callback'      => array( __CLASS__, 'update_meta' ),
@@ -58,20 +61,21 @@ final class WPCMCP_SEO_Content {
 		if ( is_wp_error( $post ) ) { return $post; }
 		$values = self::prepare_values( $post, $plugin, $input );
 		if ( is_wp_error( $values ) ) { return $values; }
+		$plan = self::plan( $post, $plugin, $input );
+		if ( is_wp_error( $plan ) ) { return $plan; }
 
 		$post_id = (int) $post->ID;
-		$result  = WPCMCP_Guard::run_write(
+		$load    = static function () use ( $post_id ) { return self::load_content( array( 'post_id' => $post_id ) ); };
+		$result = WPCMCP_Rank_Math_Onpage::write(
 			array(
 				'ability'       => 'seo-content-update',
-				'operation'     => 'update',
 				'resource_type' => self::RESOURCE_TYPE,
-				'resource_id'   => (string) $post_id,
+				'post_id'       => $post_id,
+				'plugin'        => $plugin,
 				'input'         => $input,
-				'read'          => static function () use ( $post_id, $plugin ) { return self::read_state( $post_id, $plugin ); },
-				'apply'         => static function ( $before ) use ( $post_id, $plugin, $values ) { return self::apply( $post_id, $plugin, $values, $before ); },
-				'verify'        => static function ( $after ) use ( $values ) { return self::verify( $after, $values ); },
-				'restore'       => static function ( $before ) use ( $post_id, $plugin, $values ) { return self::restore( $post_id, $plugin, array_keys( $values ), $before ); },
-				'same'          => static function ( $now, $before ) { return self::same( $now, $before ); },
+				'load'          => $load,
+				'legacy'        => $values,
+				'extra'         => $plan['writes'],
 			)
 		);
 		if ( is_wp_error( $result ) ) { return $result; }
@@ -80,6 +84,7 @@ final class WPCMCP_SEO_Content {
 		foreach ( array_keys( WPCMCP_SEO_Abilities::MAX_LENGTHS ) as $field ) {
 			if ( (string) $result['before'][ $field ] !== (string) $result['after'][ $field ] ) { $updated[] = $field; }
 		}
+		if ( $result['applied'] ) { $updated = array_merge( $updated, array_values( array_unique( $plan['fields'] ) ) ); }
 		return array_merge(
 			self::describe( $post, $plugin, $result['after'], $result['state_hash'] ),
 			array(
@@ -90,6 +95,24 @@ final class WPCMCP_SEO_Content {
 				'audit_request_id' => (string) $result['audit_request_id'],
 			)
 		);
+	}
+
+	private static function plan( $post, $plugin, $input ) {
+		$rows = WPCMCP_Rank_Math_Onpage::check_rows( $post, $plugin );
+		if ( is_wp_error( $rows ) ) { return $rows; }
+		return WPCMCP_Rank_Math_Onpage::plan( $post, $plugin, $input );
+	}
+
+	/* Restorers for both SEO tool families. */
+	public static function boot() {
+		add_filter( 'wpcmcp_checkpoint_restorers', array( __CLASS__, 'restorers' ) );
+	}
+
+	public static function restorers( $restorers ) {
+		$restorers = is_array( $restorers ) ? $restorers : array();
+		$restorers[ self::RESOURCE_TYPE ] = WPCMCP_Rank_Math_Onpage::restorer( static function ( $id ) { return self::load_content( array( 'post_id' => $id ) ); } );
+		$restorers['page_seo']            = WPCMCP_Rank_Math_Onpage::restorer( static function ( $id ) { return WPCMCP_Page_Support::load_editable_page( array( 'page_id' => $id ) ); } );
+		return $restorers;
 	}
 
 	/* The item must be of a type WPCMCP_Content_Read serves, and this user must be able to edit it. A missing item and an unserved type get the same reply. */
@@ -105,24 +128,12 @@ final class WPCMCP_SEO_Content {
 		return $post;
 	}
 
-	/* Read callback for the guard: the same checks as load_content(), so an item whose access changed during the write is refused. */
-	private static function read_state( $post_id, $plugin ) {
-		$post = self::load_content( array( 'post_id' => $post_id ) );
-		if ( is_wp_error( $post ) ) { return $post; }
-		return self::state( $post, $plugin );
-	}
-
-	/* The guard's state: the plugin and the three values. A missing row is null, so a restore can delete it again. */
 	private static function state( $post, $plugin ) {
-		$state = array( 'seo_plugin' => $plugin );
-		foreach ( WPCMCP_SEO_Abilities::META_KEYS[ $plugin ] as $field => $key ) {
-			$state[ $field ] = metadata_exists( 'post', $post->ID, $key ) ? (string) get_post_meta( $post->ID, $key, true ) : null;
-		}
-		return $state;
+		return WPCMCP_Rank_Math_Onpage::state( $post, $plugin );
 	}
 
 	private static function describe( $post, $plugin, $state, $hash ) {
-		return array(
+		$out = array(
 			'post_id'     => (int) $post->ID,
 			'post_type'   => (string) $post->post_type,
 			'seo_plugin'  => $plugin,
@@ -131,6 +142,9 @@ final class WPCMCP_SEO_Content {
 			'canonical'   => (string) $state['canonical'],
 			'state_hash'  => (string) $hash,
 		);
+		$overrides = isset( $state['extra'] ) ? WPCMCP_Rank_Math_Onpage::overrides( $plugin, $state['extra'] ) : array();
+		if ( $overrides ) { $out['overrides'] = $overrides; }
+		return $out;
 	}
 
 	/**
@@ -171,45 +185,10 @@ final class WPCMCP_SEO_Content {
 			}
 			$values[ $field ] = $value;
 		}
-		if ( ! $values ) {
+		if ( ! $values && ! WPCMCP_Rank_Math_Onpage::supplied( $input ) ) {
 			return new WP_Error( 'wpcmcp_no_changes', __( 'Supply at least one of title, description or canonical.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
 		return $values;
-	}
-
-	/* Writes only the fields whose stored value differs from the state read before the guard's checkpoint. */
-	private static function apply( $post_id, $plugin, $values, $before ) {
-		foreach ( $values as $field => $value ) {
-			if ( (string) $before[ $field ] === $value ) { continue; }
-			self::write( $post_id, WPCMCP_SEO_Abilities::META_KEYS[ $plugin ][ $field ], '' === $value ? null : $value );
-		}
-		return true;
-	}
-
-	/* Every supplied field must read back as the value that was stored. A missing row reads as '' and matches a delete. */
-	private static function verify( $after, $values ) {
-		foreach ( $values as $field => $value ) {
-			if ( (string) $after[ $field ] !== $value ) {
-				return new WP_Error( 'wpcmcp_seo_verification_failed', __( 'The SEO metadata was not stored as requested.', 'wp-control-mcp' ), array( 'status' => 500 ) );
-			}
-		}
-		return true;
-	}
-
-	/* Puts back the fields the write touched, as they were before it. null deletes the row, so a key that did not exist is removed again. */
-	private static function restore( $post_id, $plugin, $fields, $before ) {
-		foreach ( $fields as $field ) {
-			self::write( $post_id, WPCMCP_SEO_Abilities::META_KEYS[ $plugin ][ $field ], $before[ $field ] );
-		}
-		return true;
-	}
-
-	/* An empty row and a missing row both mean "no override", and Yoast deletes a row that would become empty. */
-	private static function same( $now, $before ) {
-		foreach ( array_keys( WPCMCP_SEO_Abilities::MAX_LENGTHS ) as $field ) {
-			if ( '' === $before[ $field ] && null === $now[ $field ] ) { $now[ $field ] = ''; }
-		}
-		return WPCMCP_Guard::state_hash( $now ) === WPCMCP_Guard::state_hash( $before );
 	}
 
 	/* Rank Math strips tags written as entities (&lt;img&gt;) in its own REST route. A direct meta write does not pass there. */
@@ -221,14 +200,6 @@ final class WPCMCP_SEO_Content {
 			$decoded = $next;
 		}
 		return preg_match( '@<[a-z/!?]@i', $decoded ) ? wp_strip_all_tags( $decoded ) : $value;
-	}
-
-	private static function write( $post_id, $key, $value ) {
-		if ( null === $value ) {
-			delete_post_meta( $post_id, $key );
-			return;
-		}
-		update_post_meta( $post_id, $key, wp_slash( $value ) );
 	}
 
 	/* WPCMCP_Content_Read decides which types are served. If that class did not load, nothing is served. */
@@ -261,7 +232,7 @@ final class WPCMCP_SEO_Content {
 
 	public static function update_input_schema() {
 		return WPCMCP_Guard::write_schema(
-			array(
+			WPCMCP_Rank_Math_Onpage::input_properties() + array(
 				'post_id'     => self::post_id_schema(),
 				'title'       => array( 'type' => 'string', 'maxLength' => WPCMCP_SEO_Abilities::MAX_LENGTHS['title'], 'description' => 'New SEO title. An empty string deletes the override.' ),
 				'description' => array( 'type' => 'string', 'maxLength' => WPCMCP_SEO_Abilities::MAX_LENGTHS['description'], 'description' => 'New meta description. An empty string deletes the override.' ),
@@ -281,17 +252,19 @@ final class WPCMCP_SEO_Content {
 			'canonical'   => array( 'type' => 'string' ),
 			'state_hash'  => array( 'type' => 'string' ),
 		);
-		return array( 'type' => 'object', 'properties' => $properties, 'required' => array_keys( $properties ), 'additionalProperties' => false );
+		$required = array_keys( $properties );
+		$properties['overrides'] = array( 'type' => 'object', 'additionalProperties' => true );
+		return array( 'type' => 'object', 'properties' => $properties, 'required' => $required, 'additionalProperties' => false );
 	}
 
 	public static function update_output_schema() {
 		$schema = self::get_output_schema();
 		$schema['properties']['applied']          = array( 'type' => 'boolean' );
 		$schema['properties']['dry_run']          = array( 'type' => 'boolean' );
-		$schema['properties']['updated_fields']   = array( 'type' => 'array', 'items' => array( 'type' => 'string', 'enum' => array_keys( WPCMCP_SEO_Abilities::MAX_LENGTHS ) ) );
+		$schema['properties']['updated_fields']   = array( 'type' => 'array', 'items' => array( 'type' => 'string' ) );
 		$schema['properties']['checkpoint_id']    = array( 'type' => 'integer' );
 		$schema['properties']['audit_request_id'] = array( 'type' => 'string' );
-		$schema['required']                       = array_keys( $schema['properties'] );
+		$schema['required']                       = array_merge( $schema['required'], array( 'applied', 'dry_run', 'updated_fields', 'checkpoint_id', 'audit_request_id' ) );
 		return $schema;
 	}
 }

@@ -2,6 +2,8 @@
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/class-wpcmcp-rank-math-onpage.php';
+
 /**
  * Per-page SEO title, meta description and canonical URL for Rank Math or Yoast SEO.
  *
@@ -103,51 +105,56 @@ final class WPCMCP_SEO_Abilities {
 		if ( is_wp_error( $conflict ) ) { return $conflict; }
 
 		// SEO meta writes do not move post_modified_gmt, so the values themselves are versioned too.
+		$rows = WPCMCP_Rank_Math_Onpage::check_rows( $page, $plugin );
+		if ( is_wp_error( $rows ) ) { return $rows; }
 		$before = self::snapshot( $page->ID, $plugin );
-		$hash   = self::hash( $plugin, $before );
+		$extra  = self::extra( $page, $plugin );
+		$hash   = self::hash( $plugin, $before, $extra );
 		if ( $hash !== (string) $input['expected_seo_hash'] ) {
 			return new WP_Error( 'wpcmcp_seo_edit_conflict', __( 'The SEO metadata changed since it was read. Call seo-get-meta again before writing.', 'wp-control-mcp' ), array( 'status' => 409, 'current_seo_hash' => $hash ) );
 		}
 
 		$changes = self::prepare_changes( $page->ID, $plugin, $input, $before );
 		if ( is_wp_error( $changes ) ) { return $changes; }
+		$plan = WPCMCP_Rank_Math_Onpage::plan( $page, $plugin, $input );
+		if ( is_wp_error( $plan ) ) { return $plan; }
+		$locked = WPCMCP_Page_Support::lock_conflict( $page->ID );
+		if ( is_wp_error( $locked ) ) { return $locked; }
 
-		$before_audit = self::audit_state( $plugin, $before );
-		if ( ! $changes ) {
-			$audit_id = WPCMCP_Audit::log( 'seo-update-meta', 'update', 'page', $page->ID, $before_audit, $before_audit, 'success' );
+		if ( ! $changes && ! $plan['writes'] ) {
+			$before_audit = self::audit_state( $plugin, $before, $extra );
+			$audit_id     = WPCMCP_Audit::log( 'seo-update-meta', 'update', 'page_seo', $page->ID, $before_audit, $before_audit, 'success' );
 			return self::result( $page, $plugin, array(), 0, $audit_id );
 		}
 
-		$checkpoint_id = self::create_checkpoint( $page, $plugin, $before );
-		if ( is_wp_error( $checkpoint_id ) ) {
-			WPCMCP_Audit::log( 'seo-update-meta', 'update', 'page', $page->ID, $before_audit, array(), 'failed', $checkpoint_id->get_error_code() );
-			return $checkpoint_id;
-		}
-
-		$failure = '';
-		try {
-			foreach ( $changes as $field => $value ) {
-				self::write( $page->ID, self::META_KEYS[ $plugin ][ $field ], '' === $value ? null : $value );
-			}
-			$after = self::snapshot( $page->ID, $plugin );
-			foreach ( $changes as $field => $value ) {
-				if ( (string) $after[ $field ] !== $value ) { $failure = 'wpcmcp_seo_verification_failed'; break; }
-			}
-		} catch ( Throwable $error ) {
-			$failure = 'wpcmcp_seo_write_failed';
-		}
-
-		if ( '' !== $failure ) {
-			$restored = self::restore( $page->ID, $plugin, $before, array_keys( $changes ) );
-			WPCMCP_Audit::log( 'seo-update-meta', 'update', 'page', $page->ID, $before_audit, array(), $restored ? 'rolled_back' : 'failed', $failure, $checkpoint_id );
-			$message = $restored
+		// The legacy tokens were just checked against this state. The guard works with its own hash of the same state.
+		$post_id  = (int) $page->ID;
+		$state    = WPCMCP_Rank_Math_Onpage::state( $page, $plugin );
+		$load     = static function () use ( $post_id ) { return WPCMCP_Page_Support::load_editable_page( array( 'page_id' => $post_id ) ); };
+		$result   = WPCMCP_Rank_Math_Onpage::write(
+			array(
+				'ability'       => 'seo-update-meta',
+				'resource_type' => 'page_seo',
+				'post_id'       => $post_id,
+				'plugin'        => $plugin,
+				'input'         => array( 'confirm' => true, 'expected_state_hash' => WPCMCP_Guard::state_hash( $state ) ),
+				'load'          => $load,
+				'legacy'        => $changes,
+				'extra'         => $plan['writes'],
+			)
+		);
+		if ( is_wp_error( $result ) ) {
+			$data = $result->get_error_data();
+			if ( 'wpcmcp_write_failed' !== $result->get_error_code() ) { return $result; }
+			$restored = ! empty( $data['rolled_back'] );
+			$cause    = 'wpcmcp_callback_exception' === $data['cause'] ? 'wpcmcp_seo_write_failed' : $data['cause'];
+			$message  = $restored
 				? __( 'The SEO metadata could not be saved as requested; the previous values were restored.', 'wp-control-mcp' )
 				: __( 'The SEO metadata could not be saved and automatic rollback failed. Check the page manually.', 'wp-control-mcp' );
-			return new WP_Error( $failure, $message, array( 'status' => 500, 'rolled_back' => $restored, 'checkpoint_id' => $checkpoint_id ) );
+			return new WP_Error( $cause, $message, array( 'status' => 500, 'rolled_back' => $restored, 'checkpoint_id' => $data['checkpoint_id'] ) );
 		}
-
-		$audit_id = WPCMCP_Audit::log( 'seo-update-meta', 'update', 'page', $page->ID, $before_audit, self::audit_state( $plugin, $after ), 'success', '', $checkpoint_id );
-		return self::result( $page, $plugin, array_keys( $changes ), $checkpoint_id, $audit_id );
+		$updated = array_merge( array_keys( $changes ), array_values( array_unique( $plan['fields'] ) ) );
+		return self::result( $page, $plugin, $updated, $result['checkpoint_id'], $result['audit_request_id'] );
 	}
 
 	/**
@@ -157,7 +164,7 @@ final class WPCMCP_SEO_Abilities {
 	 */
 	private static function prepare_changes( $page_id, $plugin, $input, $before ) {
 		$changes  = array();
-		$supplied = false;
+		$supplied = (bool) WPCMCP_Rank_Math_Onpage::supplied( $input );
 		foreach ( self::MAX_LENGTHS as $field => $max ) {
 			if ( ! array_key_exists( $field, $input ) ) { continue; }
 			$supplied = true;
@@ -218,27 +225,10 @@ final class WPCMCP_SEO_Abilities {
 		return $values;
 	}
 
-	private static function write( $page_id, $key, $value ) {
-		if ( null === $value ) {
-			delete_post_meta( $page_id, $key );
-			return;
-		}
-		update_post_meta( $page_id, $key, wp_slash( $value ) );
-	}
-
-	private static function restore( $page_id, $plugin, $before, $fields ) {
-		try {
-			foreach ( $fields as $field ) { self::write( $page_id, self::META_KEYS[ $plugin ][ $field ], $before[ $field ] ); }
-			$now = self::snapshot( $page_id, $plugin );
-		} catch ( Throwable $error ) {
-			return false;
-		}
-		foreach ( $fields as $field ) {
-			if ( $now[ $field ] !== $before[ $field ] ) { return false; }
-		}
-		return true;
-	}
-
+	/*
+	 * Writer of the historical wpcmcp_seo_ckpt records. New writes use page_seo state checkpoints; this is kept as the
+	 * reference for the format that audit-read and checkpoint-info still read.
+	 */
 	private static function create_checkpoint( $page, $plugin, $before ) {
 		$checkpoint_id = wp_insert_post(
 			array(
@@ -280,15 +270,19 @@ final class WPCMCP_SEO_Abilities {
 
 	private static function describe( $page, $plugin ) {
 		$values = self::snapshot( $page->ID, $plugin );
-		return array(
+		$extra  = self::extra( $page, $plugin );
+		$out    = array(
 			'page_id'      => (int) $page->ID,
 			'seo_plugin'   => $plugin,
 			'title'        => (string) $values['title'],
 			'description'  => (string) $values['description'],
 			'canonical'    => (string) $values['canonical'],
 			'modified_gmt' => (string) $page->post_modified_gmt,
-			'seo_hash'     => self::hash( $plugin, $values ),
+			'seo_hash'     => self::hash( $plugin, $values, $extra ),
 		);
+		$overrides = $extra ? WPCMCP_Rank_Math_Onpage::overrides( $plugin, $extra ) : array();
+		if ( $overrides ) { $out['overrides'] = $overrides; }
+		return $out;
 	}
 
 	private static function result( $page, $plugin, $updated, $checkpoint_id, $audit_id ) {
@@ -298,12 +292,22 @@ final class WPCMCP_SEO_Abilities {
 		);
 	}
 
-	private static function hash( $plugin, $values ) {
-		return hash( 'sha256', wp_json_encode( self::audit_state( $plugin, $values ) ) );
+	/* The stored new overrides. Empty when there are none, which keeps the legacy hash. */
+	private static function extra( $page, $plugin ) {
+		return WPCMCP_Rank_Math_Onpage::snapshot( $page, $plugin );
 	}
 
-	private static function audit_state( $plugin, $values ) {
-		return array( 'seo_plugin' => $plugin, 'title' => (string) $values['title'], 'description' => (string) $values['description'], 'canonical' => (string) $values['canonical'] );
+	private static function hash( $plugin, $values, $extra = array() ) {
+		return hash( 'sha256', wp_json_encode( self::audit_state( $plugin, $values, $extra ) ) );
+	}
+
+	private static function audit_state( $plugin, $values, $extra = array() ) {
+		$state = array( 'seo_plugin' => $plugin, 'title' => (string) $values['title'], 'description' => (string) $values['description'], 'canonical' => (string) $values['canonical'] );
+		if ( $extra ) {
+			ksort( $extra );
+			$state['extra'] = $extra;
+		}
+		return $state;
 	}
 
 	private static function length( $value ) {
@@ -315,7 +319,7 @@ final class WPCMCP_SEO_Abilities {
 	}
 
 	public static function update_input_schema() {
-		return array(
+		$schema = array(
 			'type'                 => 'object',
 			'properties'           => array(
 				'page_id'               => array( 'type' => 'integer', 'minimum' => 1 ),
@@ -329,6 +333,8 @@ final class WPCMCP_SEO_Abilities {
 			'required'             => array( 'page_id', 'confirm', 'expected_modified_gmt', 'expected_seo_hash' ),
 			'additionalProperties' => false,
 		);
+		$schema['properties'] += WPCMCP_Rank_Math_Onpage::input_properties();
+		return $schema;
 	}
 
 	public static function get_output_schema() {
@@ -341,7 +347,10 @@ final class WPCMCP_SEO_Abilities {
 			'modified_gmt' => array( 'type' => 'string' ),
 			'seo_hash'     => array( 'type' => 'string' ),
 		);
-		return array( 'type' => 'object', 'properties' => $properties, 'required' => array_keys( $properties ), 'additionalProperties' => false );
+		$required = array_keys( $properties );
+		// Only present when a new override is configured.
+		$properties['overrides'] = array( 'type' => 'object', 'additionalProperties' => true );
+		return array( 'type' => 'object', 'properties' => $properties, 'required' => $required, 'additionalProperties' => false );
 	}
 
 	public static function update_output_schema() {
@@ -349,7 +358,7 @@ final class WPCMCP_SEO_Abilities {
 		$schema['properties']['updated_fields']   = array( 'type' => 'array', 'items' => array( 'type' => 'string' ) );
 		$schema['properties']['checkpoint_id']    = array( 'type' => 'integer' );
 		$schema['properties']['audit_request_id'] = array( 'type' => 'string' );
-		$schema['required']                       = array_keys( $schema['properties'] );
+		$schema['required']                       = array_merge( $schema['required'], array( 'updated_fields', 'checkpoint_id', 'audit_request_id' ) );
 		return $schema;
 	}
 }

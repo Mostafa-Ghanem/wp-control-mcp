@@ -1,8 +1,9 @@
 <?php
 /**
  * GR1: what a write would change. A resolver takes the ability input and returns
- * array( 'posts' => int[], 'types' => string[], 'areas' => string[] ), or null when it cannot tell.
- * Later modules add their own through the filter wpcmcp_guardrail_targets.
+ * array( 'posts' => int[], 'types' => string[], 'areas' => string[] ), or null when it cannot tell. 'site' => true marks a
+ * write that changes rules for the whole site. Later modules add their own through the filter wpcmcp_guardrail_targets,
+ * and resources of guarded writes and checkpoints through wpcmcp_guardrail_resource_targets ( targets, type, id ).
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -26,9 +27,23 @@ final class WPCMCP_Guardrail_Targets {
 
 	/** Layer 2: the resource of a guarded write. A type that is not listed was already resolved by layer 1. */
 	public static function resource( $type, $id ) {
+		return apply_filters( 'wpcmcp_guardrail_resource_targets', self::default_resource( $type, $id ), $type, $id );
+	}
+
+	private static function default_resource( $type, $id ) {
 		switch ( $type ) {
-			case 'content':
 			case 'content_seo':
+			case 'page_seo':
+				return self::seo_post( $id );
+			case 'rank_math_settings':
+				return in_array( $id, array( 'sitemap', 'titles', 'general' ), true ) ? self::site_wide() : null;
+			case 'rank_math_module':
+				return self::module_targets( $id );
+			case 'rank_math_redirection':
+				return self::rank_math_redirect( $id );
+			case 'rank_math_redirect_path':
+				return self::endpoints( array( $id ) );
+			case 'content':
 			case 'page':
 			case 'media':
 			case 'elementor':
@@ -69,6 +84,7 @@ final class WPCMCP_Guardrail_Targets {
 				return null;
 			}
 		}
+		$site  = ! empty( $targets['site'] );
 		$posts = array();
 		$types = array();
 		$areas = array();
@@ -132,7 +148,8 @@ final class WPCMCP_Guardrail_Targets {
 				$areas[] = 'menus';
 			}
 		}
-		return array( 'posts' => array_values( $posts ), 'types' => array_values( array_unique( $types ) ), 'areas' => array_values( array_unique( $areas ) ) );
+		$found = array( 'posts' => array_values( $posts ), 'types' => array_values( array_unique( $types ) ), 'areas' => array_values( array_unique( $areas ) ) );
+		return $site ? $found + array( 'site' => true ) : $found;
 	}
 
 	/** One entry for every present write that is not on the blocked list. */
@@ -156,7 +173,8 @@ final class WPCMCP_Guardrail_Targets {
 
 		// Legacy tools.
 		$add( array( 'wordpress-create-page' ), $types( 'page' ) );
-		$add( array( 'wordpress-update-page', 'wordpress-publish-page', 'wordpress-trash-page', 'wordpress-restore-page', 'seo-update-meta', 'elementor-update-widget', 'elementor-regenerate-css', 'elementor-clear-cache' ), $post( 'page_id' ) );
+		$add( array( 'wordpress-update-page', 'wordpress-publish-page', 'wordpress-trash-page', 'wordpress-restore-page', 'elementor-update-widget', 'elementor-regenerate-css', 'elementor-clear-cache' ), $post( 'page_id' ) );
+		$add( array( 'seo-update-meta' ), static function ( $input ) { return self::seo_post( self::value( $input, 'page_id' ) ); } );
 		$add( array( 'media-update-alt' ), $post( 'media_id' ) );
 		$add( array( 'plugin-create-managed', 'plugin-activate', 'plugin-deactivate', 'plugin-update-managed-file' ), $areas( 'plugins' ) );
 		// theme-*: only style.css, theme.json and a new inactive child theme. backup-*: copies, no site content.
@@ -167,7 +185,23 @@ final class WPCMCP_Guardrail_Targets {
 			$type = self::value( $input, 'post_type' );
 			return is_string( $type ) && '' !== $type ? self::types( $type ) : null;
 		} );
-		$add( array( 'content-update', 'content-set-status', 'content-trash', 'content-restore', 'seo-content-update' ), $post( 'post_id' ) );
+		$add( array( 'content-update', 'content-set-status', 'content-trash', 'content-restore' ), $post( 'post_id' ) );
+		$add( array( 'seo-content-update' ), static function ( $input ) { return self::seo_post( self::value( $input, 'post_id' ) ); } );
+
+		// Rank Math: modules and settings are site-wide, redirections also reach both endpoints.
+		$add( array( 'rank-math-module-set' ), static function ( $input ) { return self::module_targets( self::value( $input, 'module' ) ); } );
+		$add( array( 'rank-math-settings-update' ), static function ( $input ) { return self::resource( 'rank_math_settings', self::value( $input, 'group' ) ); } );
+		$add( array( 'rank-math-redirection-create' ), static function ( $input ) {
+			return self::endpoints( array( self::value( $input, 'source' ), self::value( $input, 'destination' ) ) );
+		} );
+		$add( array( 'rank-math-redirection-update', 'rank-math-redirection-delete' ), static function ( $input ) {
+			$current  = self::rank_math_redirect( (string) absint( self::value( $input, 'id' ) ) );
+			$proposed = null === self::value( $input, 'destination' ) ? array() : self::endpoints( array( self::value( $input, 'destination' ) ) );
+			if ( null === $current || null === $proposed ) {
+				return null;
+			}
+			return array_merge_recursive( $current, $proposed );
+		} );
 		$add( array( 'content-set-terms' ), static function ( $input ) {
 			$found = self::posts( array( self::value( $input, 'post_id' ) ) );
 			return 'nav_menu' === self::value( $input, 'taxonomy' ) ? self::both( $found, self::areas( 'menus' ) ) : $found;
@@ -283,11 +317,78 @@ final class WPCMCP_Guardrail_Targets {
 		$info = WPCMCP_Checkpoint_Info::describe( $checkpoint_id );
 		$type = isset( $info['resource_type'] ) ? (string) $info['resource_type'] : '';
 		$id   = isset( $info['resource_id'] ) ? (string) $info['resource_id'] : '';
-		if ( in_array( $type, array( 'content', 'content_seo', 'page', 'media', 'elementor', 'elementor_document', 'contact-form-7-form' ), true ) ) {
+		if ( in_array( $type, array( 'content', 'page', 'media', 'elementor', 'elementor_document', 'contact-form-7-form' ), true ) ) {
 			return self::posts( array( $id ) );
 		}
-		// Anything else, a redirect too, does not say enough about what a restore would change.
-		return 'menu' === $type || 'kit' === $type ? self::resource( $type, $id ) : null;
+		if ( in_array( $type, array( 'content_seo', 'page_seo', 'rank_math_settings', 'rank_math_module', 'rank_math_redirection', 'menu', 'kit' ), true ) ) {
+			return self::resource( $type, $id );
+		}
+		// Anything else, a redirect too, does not say enough about what a restore would change, unless a module says so.
+		return apply_filters( 'wpcmcp_guardrail_resource_targets', null, $type, $id );
+	}
+
+	private static function seo_post( $id ) {
+		return self::both( self::posts( array( $id ) ), self::areas( 'seo' ) );
+	}
+
+	private static function site_wide() {
+		return array( 'areas' => array( 'seo' ), 'site' => true );
+	}
+
+	private static function module_targets( $slug ) {
+		if ( ! in_array( $slug, array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' ), true ) ) {
+			return null;
+		}
+		$targets = self::site_wide();
+		if ( 'redirections' === $slug ) {
+			$targets['areas'][] = 'redirects';
+		}
+		return $targets;
+	}
+
+	/* The content behind each path or URL, and the redirects and seo areas. */
+	private static function endpoints( $urls ) {
+		$sources = array();
+		foreach ( $urls as $url ) {
+			$sources[] = array( $url, false );
+		}
+		$found = self::redirect( $sources );
+		if ( null !== $found ) {
+			$found['areas'][] = 'seo';
+		}
+		return $found;
+	}
+
+	/* $id is a Rank Math record ID, or "new:/path" for the checkpoint of a create. */
+	private static function rank_math_redirect( $id ) {
+		if ( ! class_exists( 'WPCMCP_Rank_Math_Operations' ) ) {
+			return null;
+		}
+		$id     = (string) $id;
+		$urls   = array();
+		$record = null;
+		if ( 0 === strpos( $id, 'new:/' ) ) {
+			$urls[] = substr( $id, 4 );
+			$record = WPCMCP_Rank_Math_Operations::record_by_source( substr( $id, 5 ) );
+		} elseif ( ctype_digit( $id ) ) {
+			$record = WPCMCP_Rank_Math_Operations::record_by_id( (int) $id );
+			if ( ! $record ) {
+				return null;
+			}
+		} else {
+			return null;
+		}
+		if ( $record ) {
+			foreach ( $record['sources'] as $source ) {
+				// A pattern can match any page, so it cannot be resolved.
+				if ( 'exact' !== $source['comparison'] ) {
+					return null;
+				}
+				$urls[] = '/' . trim( $source['pattern'], '/' );
+			}
+			$urls[] = $record['url_to'];
+		}
+		return self::endpoints( $urls );
 	}
 
 	private static function stored_redirect( $input ) {
