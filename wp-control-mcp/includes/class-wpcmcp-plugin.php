@@ -67,6 +67,14 @@ final class WPCMCP_Plugin {
 			'rank-math-404-list',
 			'rank-math-settings-get',
 			'rank-math-settings-update',
+			'site-settings-get',
+			'site-settings-update',
+			'astra-settings-get',
+			'astra-settings-update',
+			'wpml-strings-search',
+			'wpml-string-translate',
+			'wpml-menu-translations-get',
+			'wpml-menu-link',
 		);
 		$tools = array();
 		foreach ( $names as $name ) {
