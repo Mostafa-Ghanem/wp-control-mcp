@@ -8,10 +8,21 @@ require __DIR__ . '/../lib/harness.php';
 register_post_type( 'page', array( 'public' => true, 'show_ui' => true, 'label' => 'Pages' ) );
 register_post_type( 'post', array( 'public' => true, 'show_ui' => true, 'label' => 'Posts' ) );
 
-load_module( 'guardrails' );
-load_module( 'rollback' );
-load_module( 'wpml-strings' );
-manifest_check( 'wpml-strings' );
+load_foundation();
+foreach ( array( 'checkpoint-info', 'guardrails', 'rollback', 'wpml-strings' ) as $slug ) {
+	need( "modules/$slug/module.php" );
+	$r = WPCMCP_Module_Registry::load_module( WPT_PLUGIN . "/modules/$slug" );
+	check( "module $slug loads", true === $r, $r );
+}
+WPCMCP_Module_Registry::boot();
+WPCMCP_Module_Registry::register_abilities();
+
+$manifest_file = dirname( __DIR__ ) . '/manifest/wpml-strings.txt';
+$manifest_want = preg_split( '/\s+/', trim( file_get_contents( $manifest_file ) ), -1, PREG_SPLIT_NO_EMPTY );
+$manifest_have = array_column( WPCMCP_WPML_Strings::abilities(), 'name' );
+sort( $manifest_want );
+sort( $manifest_have );
+check( 'tests/manifest/wpml-strings.txt lists exactly wpml-strings abilities', $manifest_want === $manifest_have, $manifest_have );
 
 /* Ensure elevated capabilities are NOT granted to the service role allowlist. */
 check( 'manage_options is not in service cap allowlist', ! in_array( 'manage_options', WPCMCP_Module_Registry::SERVICE_CAP_ALLOWLIST, true ) );
@@ -242,13 +253,15 @@ t3_st_set_translation_raw( 101, 'ar', 'وفر 50% الآن!', 10 );
 $r = call( 'wpml-string-translate', array( 'string_id' => 101, 'language' => 'ar', 'value' => 'جديد', 'dry_run' => true ) );
 check( 'translate fails closed when native write API is missing', 'wpcmcp_wpml_st_write_unavailable' === code( $r ) && 409 === err( $r, 'status' ), $r );
 
-/* Now provide native WPML String Translation write function. */
-function icl_add_string_translation( $string_id, $language, $value, $status = 10 ) {
-	$GLOBALS['t3_st']['write_calls']++;
-	if ( ! empty( $GLOBALS['t3_st']['ignore_write'] ) ) {
-		return 0;
+/* Now provide native WPML String Translation write function at runtime. */
+if ( ! function_exists( 'icl_add_string_translation' ) ) {
+	function icl_add_string_translation( $string_id, $language, $value, $status = 10 ) {
+		$GLOBALS['t3_st']['write_calls']++;
+		if ( ! empty( $GLOBALS['t3_st']['ignore_write'] ) ) {
+			return 0;
+		}
+		return t3_st_set_translation_raw( $string_id, $language, $value, $status );
 	}
-	return t3_st_set_translation_raw( $string_id, $language, $value, $status );
 }
 
 /* 5. Missing native delete API -> adding new translation fails closed BEFORE writing, while updating existing succeeds. */
@@ -290,7 +303,7 @@ $p1 = call( 'wpml-strings-search', array() );
 check( 'default search returns 20 items in stable ID order with next_cursor', ! is_wp_error( $p1 ) && 20 === count( $p1['items'] ?? array() ) && 1 === $p1['items'][0]['string_id'] && 20 === $p1['items'][19]['string_id'] && true === ( $p1['has_more'] ?? false ) && is_string( $p1['next_cursor'] ?? null ), $p1 );
 
 $p2 = call( 'wpml-strings-search', array( 'cursor' => $p1['next_cursor'] ) );
-check( 'continuation cursor returns remaining 8 items with has_more false', ! is_wp_error( $p2 ) && 8 === count( $p2['items'] ?? array() ) && 21 === $p2['items'][0]['string_id'] && 103 === $p2['items'][7]['string_id'] && false === ( $p2['has_more'] ?? true ) && null === ( $p2['next_cursor'] ?? 'x' ), $p2 );
+check( 'continuation cursor returns remaining 8 items with has_more false', ! is_wp_error( $p2 ) && 8 === count( $p2['items'] ?? array() ) && 21 === $p2['items'][0]['string_id'] && 103 === $p2['items'][7]['string_id'] && false === ( $p2['has_more'] ?? true ) && array_key_exists( 'next_cursor', $p2 ) && null === $p2['next_cursor'], $p2 );
 
 check( 'per_page > 50 rejected', 'ability_invalid_input' === code( call( 'wpml-strings-search', array( 'per_page' => 51 ) ) ) );
 check( 'invalid cursor rejected', 'wpcmcp_wpml_string_cursor_invalid' === code( call( 'wpml-strings-search', array( 'cursor' => 'not-a-cursor' ) ) ) );
