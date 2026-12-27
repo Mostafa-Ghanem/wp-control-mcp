@@ -422,13 +422,14 @@ final class WPCMCP_Code_PHP {
 		}
 
 		self::$active_run['running'] = false;
+		// Read it first: after a memory error the old limit can be too low to set, and that warning would replace the fatal error.
+		$error = error_get_last();
 		self::restore_runtime_limits();
 		// The snippet may have used up the memory, and it is not freed yet. The record needs some of its own.
 		$limit = self::memory_limit_bytes( ini_get( 'memory_limit' ) );
 		if ( $limit > 0 ) {
 			@ini_set( 'memory_limit', (string) max( $limit, memory_get_usage( true ) + 67108864 ) );
 		}
-		$error  = error_get_last();
 		$fatal  = self::is_new_fatal_error( $error, self::$active_run['previous_error'] );
 		self::close_output_buffers();
 		$output = self::gate_output( self::$active_run['output'], self::$active_run['output_truncated'] );

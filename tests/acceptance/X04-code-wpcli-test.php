@@ -197,12 +197,16 @@ if ( '' === $x04_phase ) {
 		check( 'disabled proc_open subprocess starts', false );
 	}
 
-	foreach ( array(
+	$unavailable = array(
 		'a binary name without a path (it would be searched for)' => array( 'relative-path' ),
 		'a batch file, which cmd.exe would run'                   => array( 'batch-path' ),
 		'a binary that does not exist'                            => array( 'absent-path' ),
 		'a host without proc_terminate'                           => array( 'no-terminate', '-d', 'disable_functions=proc_terminate' ),
-	) as $label => $phase ) {
+	);
+	if ( '\\' !== DIRECTORY_SEPARATOR ) {
+		unset( $unavailable['a batch file, which cmd.exe would run'] ); // There is no cmd.exe, so .bat is a name like any other.
+	}
+	foreach ( $unavailable as $label => $phase ) {
 		$name    = array_shift( $phase );
 		$process = proc_open( array_merge( array( PHP_BINARY ), $phase, array( __FILE__, $name ) ), array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $phase_pipes );
 		$text    = stream_get_contents( $phase_pipes[1] );

@@ -169,11 +169,11 @@ function x02_code_logs() {
 	return $out;
 }
 
-function x02_child( $mode ) {
+function x02_child( $mode, $options = array() ) {
 	$path = $GLOBALS['x02_root'] . DIRECTORY_SEPARATOR . 'child-' . $mode . '.json';
 	$child_root = $GLOBALS['x02_root'] . DIRECTORY_SEPARATOR . 'child-root-' . $mode;
 	$process = proc_open(
-		array( PHP_BINARY, realpath( __FILE__ ), 'child', $mode, $path, $child_root ),
+		array_merge( array( PHP_BINARY ), $options, array( realpath( __FILE__ ), 'child', $mode, $path, $child_root ) ),
 		array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ),
 		$pipes
 	);
@@ -185,8 +185,10 @@ function x02_child( $mode ) {
 	fclose( $pipes[2] );
 	$exit = proc_close( $process );
 	$data = is_file( $path ) ? json_decode( file_get_contents( $path ), true ) : null;
+	$log  = $child_root . DIRECTORY_SEPARATOR . 'code-gate.log';
+	$log  = is_file( $log ) ? file_get_contents( $log ) : ''; // Also there when PHP died before the child could report.
 	x02_remove_tree( $child_root );
-	return array( 'exit' => $exit, 'data' => $data, 'text' => $stdout . $stderr );
+	return array( 'exit' => $exit, 'data' => $data, 'log' => $log, 'text' => $stdout . $stderr );
 }
 
 function x02_remove_tree( $path ) {
@@ -209,7 +211,7 @@ load_module( 'code-php' );
 manifest_check( 'code-php' );
 
 if ( 'child' === $x02_phase ) {
-	if ( in_array( $x02_result_path, array( 'exit', 'fatal', 'loop', 'exit-large', 'exit-user', 'memory' ), true ) ) {
+	if ( in_array( $x02_result_path, array( 'exit', 'fatal', 'loop', 'exit-large', 'exit-user', 'memory', 'memory-deep', 'memory-raised' ), true ) ) {
 		$mode = $x02_result_path;
 		$path = isset( $argv[3] ) ? (string) $argv[3] : '';
 		x02_open_window();
@@ -225,7 +227,9 @@ if ( 'child' === $x02_phase ) {
 		);
 		$codes = array(
 			'exit-large' => 'echo DB_PASSWORD, str_repeat( "x", 70000 ); exit;',
-			'memory'     => 'echo str_repeat( "m", 70000 ); $o = null; while ( true ) { $n = new stdClass(); $n->p = $o; $o = $n; }',
+			'memory'     => 'echo str_repeat( "m", 70000 ); global $x02_fill; $x02_fill = array_fill( 0, 600000, 0 ); for ( $i = 0; true; $i++ ) { $x02_fill[ $i ] = str_repeat( "z", 200 ); }', // Fills the last page and, being global, still holds it at shutdown.
+			'memory-deep' => 'echo str_repeat( "m", 70000 ); $o = null; while ( true ) { $n = new stdClass(); $n->p = $o; $o = $n; }',
+			'memory-raised' => 'ini_set( "memory_limit", "256M" ); $GLOBALS["x02_fill"] = str_repeat( "z", 160000000 ); trigger_error( "fatal detail", E_USER_ERROR );',
 			'exit-user'  => 'wp_set_current_user( 99 ); exit;',
 		);
 		$code = isset( $codes[ $mode ] ) ? $codes[ $mode ] : ( 'exit' === $mode ? 'echo "before-exit"; exit;' : ( 'fatal' === $mode ? 'trigger_error("fatal detail", E_USER_ERROR);' : 'while ( true ) { }' ) );
@@ -396,9 +400,29 @@ $x02_user = x02_child( 'exit-user' );
 $x02_last = x02_last_event( $x02_user['data']['audits'] ?? array() );
 check( 'the end is recorded for the administrator who sent the code, also when the snippet switches the user and exits', 7 === ( $x02_last['user_id'] ?? 0 ) && 7 === ( $x02_last['actor_user_id'] ?? 0 ), $x02_last );
 
-$x02_memory = x02_child( 'memory' );
+// A finite limit, as on a normal host: the used memory is then above the limit that the plugin restores.
+$x02_limit = array( '-d', 'memory_limit=128M' );
+// Some PHP builds end the process on a memory error without calling any shutdown function. Nothing can write the end then.
+$x02_probe = proc_open( array_merge( array( PHP_BINARY ), $x02_limit, array( '-r', 'register_shutdown_function( static function () { echo "shutdown-ran"; } ); $a = str_repeat( "x", 200000000 );' ) ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $x02_pipes );
+$x02_survives = false !== strpos( stream_get_contents( $x02_pipes[1] ), 'shutdown-ran' );
+proc_close( $x02_probe );
+$x02_events = static function ( $child ) {
+	return array_map( static function ( $line ) { $entry = json_decode( $line, true ); return ( $entry['event'] ?? '' ) . ':' . ( $entry['exit_state'] ?? '' ); }, array_values( array_filter( explode( "\n", $child['log'] ) ) ) );
+};
+
+$x02_memory = x02_child( 'memory', $x02_limit );
 $x02_last   = x02_last_event( $x02_memory['data']['audits'] ?? array() );
-check( 'a snippet that uses up the memory still leaves a full record', 'fatal' === ( $x02_last['exit_state'] ?? '' ) && false !== strpos( $x02_last['fatal_message'] ?? '', 'memory' ) && array_key_exists( 'active', (array) $x02_memory['data'] ) && null === $x02_memory['data']['active'], array( substr( $x02_memory['text'], -300 ), array_keys( $x02_last ) ) );
+if ( ! $x02_survives ) {
+	// Only the started record is left. The marker stays with it, so the gate reports an unknown outcome (tested in X01).
+	check( 'when PHP dies on a memory error, the started record stays and no end is invented', null === $x02_memory['data'] && array( 'started:running' ) === $x02_events( $x02_memory ), array( substr( $x02_memory['text'], -300 ), $x02_events( $x02_memory ) ) );
+} else {
+	check( 'a snippet that uses up the memory still leaves a full record', 'fatal' === ( $x02_last['exit_state'] ?? '' ) && false !== strpos( $x02_last['fatal_message'] ?? '', 'memory' ) && array_key_exists( 'active', (array) $x02_memory['data'] ) && null === $x02_memory['data']['active'], array( substr( $x02_memory['text'], -300 ), array_diff_key( $x02_last, array( 'output' => 1 ) ) ) );
+}
+$x02_raised = x02_last_event( x02_child( 'memory-raised', $x02_limit )['data']['audits'] ?? array() );
+check( 'a fatal error is recorded as fatal when the snippet holds more memory than the limit that is restored', 'fatal' === ( $x02_raised['exit_state'] ?? '' ) && false !== strpos( $x02_raised['fatal_message'] ?? '', 'fatal detail' ), $x02_raised );
+// PHP can overflow its own stack when it frees a very deep structure. The run may then have no end, but never a wrong one.
+$x02_deep = $x02_events( x02_child( 'memory-deep', $x02_limit ) );
+check( 'a memory error in a deep structure is never recorded as a normal end', in_array( $x02_deep, array( array( 'started:running' ), array( 'started:running', 'finished:fatal' ) ), true ), $x02_deep );
 
 $x02_switched = call( 'code-run-php', x02_input( 'wp_set_current_user( 99 ); return get_current_user_id();' ) );
 $x02_logs = x02_code_logs();
