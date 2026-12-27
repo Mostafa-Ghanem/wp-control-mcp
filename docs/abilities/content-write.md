@@ -27,6 +27,7 @@ The answer has `applied`, `dry_run`, `state_hash`, `checkpoint_id`, `audit_reque
 - **Trash** is refused when `EMPTY_TRASH_DAYS` is 0, because WordPress would delete the item for good.
 - **Restore** gives a draft, as WordPress does since 5.6. If the site filters `wp_untrash_post_status` to the old status, a public status is used only when the user has `publish_posts`.
 - Items in Trash cannot be updated or given a status. Restore them first.
+- **Older page tools.** `wordpress-update-page` also refuses `content` on pages with `_elementor_data` (`wpcmcp_use_elementor_tools`, 409), and both `wordpress-update-page` and `wordpress-publish-page` refuse active post locks (`wpcmcp_content_locked`, 409).
 
 ## What the service role gets
 
