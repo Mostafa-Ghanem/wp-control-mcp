@@ -3,6 +3,7 @@
 require __DIR__ . '/../lib/harness.php';
 need( 'includes/class-wpcmcp-module-registry.php' );
 require WPT_PLUGIN . '/wp-control-mcp.php';
+add_role( 'administrator', 'Administrator', array( 'manage_options' => true ) );
 do_action( 'init' ); do_action( 'wp_abilities_api_categories_init' ); do_action( 'wp_abilities_api_init' );
 $read = static function ( $f ) { return preg_split( '/\s+/', trim( file_get_contents( $f ) ), -1, PREG_SPLIT_NO_EMPTY ); }; $dir = dirname( __DIR__ ) . '/manifest';
 $legacy = $read( "$dir/legacy.txt" ); $want = $legacy;
@@ -18,4 +19,6 @@ check( 'state checkpoint post type is registered', post_type_exists( 'wpcmcp_sta
 $role = get_role( WPCMCP_Roles::ROLE );
 foreach ( WPCMCP_Module_Registry::service_caps() as $cap ) { check( "the service role has $cap", $role->has_cap( $cap ) ); }
 foreach ( array( 'manage_options', 'edit_theme_options', 'unfiltered_html', 'wpcmcp_execute_code', 'wpcmcp_manage_backups' ) as $cap ) { check( "the service role does not have $cap", ! $role->has_cap( $cap ) ); }
+/* Opt-in by design: B01 says an administrator grants wpcmcp_manage_backups. A role grant would open it to every administrator connection. */
+check( 'loading the plugin adds no capability to the administrator role', array( 'manage_options' => true ) === get_role( 'administrator' )->capabilities, get_role( 'administrator' )->capabilities );
 finish();

@@ -74,7 +74,8 @@ function trailingslashit( $s ) { return rtrim( $s, '/\\' ) . '/'; }
 function plugin_dir_path( $f ) { return trailingslashit( dirname( $f ) ); }
 function current_time( $t, $gmt = 0 ) { return gmdate( 'Y-m-d H:i:s' ); }
 function rest_sanitize_boolean( $v ) { return is_string( $v ) ? ! in_array( strtolower( $v ), array( 'false', '0', '' ), true ) : (bool) $v; }
-function home_url( $p = '' ) { return 'https://example.test' . $p; }
+/** $GLOBALS['wps_home'] is the home address of a site in a subdirectory or on a port. */
+function home_url( $p = '' ) { return ( isset( $GLOBALS['wps_home'] ) ? $GLOBALS['wps_home'] : 'https://example.test' ) . $p; }
 function get_permalink( $p ) { return 'https://example.test/?p=' . ( is_object( $p ) ? $p->ID : $p ); }
 function _doing_it_wrong( $f, $m, $v ) { $GLOBALS['wps']['wrong'][] = $f; }
 function clean_post_cache( $id ) {}

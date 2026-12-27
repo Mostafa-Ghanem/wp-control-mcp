@@ -83,6 +83,7 @@ load_module( 'oauth-resource' );
 manifest_check( 'oauth-resource' );
 if ( isset( $argv[1] ) && 'serve' === $argv[1] ) {
 	$_SERVER['REQUEST_URI'] = $argv[2]; $_SERVER['REQUEST_METHOD'] = $argv[3];
+	if ( isset( $argv[4] ) ) { $GLOBALS['wps_home'] = $argv[4]; }
 	WPCMCP_OAuth_Resource::maybe_serve_metadata( null );
 	echo 'not served'; exit;
 }
@@ -240,7 +241,7 @@ oauth_request( '/wp-json/wp/v2/users' );
 check( 'other routes get no challenge', '' === oauth_challenge( $app ) );
 
 /* ---- Metadata: "resource" is what clients send back as the token audience. ---- */
-$at = static function ( $uri, $method = 'GET' ) { return shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __FILE__ ) . ' serve ' . escapeshellarg( $uri ) . ' ' . $method ); };
+$at = static function ( $uri, $method = 'GET', $home = 'https://example.test' ) { return shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __FILE__ ) . ' serve ' . escapeshellarg( $uri ) . ' ' . $method . ' ' . escapeshellarg( $home ) ); };
 foreach ( array( '' => $mcp, '/wp-json/wp-control-mcp/mcp' => $mcp, '/wp-json/wp-control-mcp/meta' => $meta ) as $suffix => $resource ) {
 	$doc = json_decode( (string) $at( '/.well-known/oauth-protected-resource' . $suffix ), true );
 	check( "metadata at '$suffix' names one endpoint as resource", $resource === ( $doc['resource'] ?? null ), $doc );
@@ -249,6 +250,24 @@ foreach ( array( '' => $mcp, '/wp-json/wp-control-mcp/mcp' => $mcp, '/wp-json/wp
 check( 'metadata of another path is not served', 'not served' === $at( '/.well-known/oauth-protected-resource/wp-json/wp/v2/users' ) );
 check( 'metadata refuses POST', false !== strpos( (string) $at( '/.well-known/oauth-protected-resource', 'POST' ), 'method_not_allowed' ) );
 check( 'metadata allows HEAD', false === strpos( (string) $at( '/.well-known/oauth-protected-resource', 'HEAD' ), 'method_not_allowed' ) );
+
+/* ---- A site in a subdirectory: RFC 9728 section 3 puts the well-known path directly after the host. ---- */
+foreach ( array( 'https://example.test/wp' => 'https://example.test', 'https://example.test:8443/a/b' => 'https://example.test:8443' ) as $home => $origin ) {
+	$GLOBALS['wps_home'] = $home; $base = (string) parse_url( $home, PHP_URL_PATH );
+	check( "$home: the root document is at the root of the host", $origin . '/.well-known/oauth-protected-resource' === WPCMCP_OAuth_Resource::metadata_url(), WPCMCP_OAuth_Resource::metadata_url() );
+	foreach ( array( 'mcp', 'meta' ) as $name ) {
+		$path = '/.well-known/oauth-protected-resource' . $base . '/wp-json/wp-control-mcp/' . $name;
+		check( "$home: metadata_url( $name ) has the subdirectory once, after the well-known path", $origin . $path === WPCMCP_OAuth_Resource::metadata_url( $name ), WPCMCP_OAuth_Resource::metadata_url( $name ) );
+		$doc = json_decode( (string) $at( $path, 'GET', $home ), true );
+		check( "$home: that address serves the document of $name", $home . '/wp-json/wp-control-mcp/' . $name === ( $doc['resource'] ?? null ), $doc );
+	}
+}
+$GLOBALS['wps_home'] = 'https://example.test/wp';
+oauth_request( '/wp-json/wp-control-mcp/mcp' );
+WPCMCP_OAuth_Resource::determine_current_user( false );
+$sub = oauth_challenge( WPCMCP_OAuth_Resource::rest_authentication_errors( null ) );
+check( 'the 401 of a site in a subdirectory names that address', false !== strpos( $sub, 'resource_metadata="https://example.test/.well-known/oauth-protected-resource/wp/wp-json/wp-control-mcp/mcp"' ), $sub );
+unset( $GLOBALS['wps_home'] );
 
 /* ---- Scopes. ---- */
 function oauth_as( $scopes ) {

@@ -137,6 +137,9 @@ function o02_phase( $name ) {
 
 $metadata_document = WPCMCP_OAuth_Server::metadata_document();
 check( 'authorization metadata advertises code, refresh, PKCE S256 and the same-site issuer', home_url( '/' ) === ( $metadata_document['issuer'] ?? null ) && array( 'code' ) === ( $metadata_document['response_types_supported'] ?? null ) && array( 'authorization_code', 'refresh_token' ) === ( $metadata_document['grant_types_supported'] ?? null ) && array( 'S256' ) === ( $metadata_document['code_challenge_methods_supported'] ?? null ) );
+$GLOBALS['wps_home'] = 'https://example.test/wp';
+check( 'the server metadata of a site in a subdirectory is at the root of the host (RFC 8414)', 'https://example.test/.well-known/oauth-authorization-server/wp' === WPCMCP_OAuth_Server::metadata_url(), WPCMCP_OAuth_Server::metadata_url() );
+unset( $GLOBALS['wps_home'] );
 check( 'dynamic registration is disabled by default', ! isset( $metadata_document['registration_endpoint'] ) && is_wp_error( WPCMCP_OAuth_Server::register_dynamic_client( array() ) ) );
 
 $loopback_client = WPCMCP_OAuth_Server::save_admin_client( 'o02-loopback-client', 'Loopback Client', array( 'http://127.0.0.1:43111/oauth/callback' ), array( 'read' ) );
