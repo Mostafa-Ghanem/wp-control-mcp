@@ -40,14 +40,14 @@ A write entry with `state` and `restore` may also hold:
 
 Both writes need the `elementor-document` module, a `post_id` of a page or `elementor_library` post, and these rules:
 
-- The post is a **draft**. On a published page Elementor stages the change in an autosave, which the other Elementor tools then refuse.
+- The post is a **draft**. On a published page Elementor stages the change in an autosave, which the other Elementor tools then refuse. The kit (global styles) is refused, also as a draft.
 - The document is built with Elementor, not locked and without newer staged changes (as for any Elementor document state).
 - Element types are `e-*` names without `html`, `shortcode`, `script`, `form`, `code`, `embed`, `component`, `template`, `input`, `textarea`, `select`, `checkbox`, `radio` or `submit` in them, or a type that `WPCMCP_Elementor_Policy` allows. So many V3 and Pro widgets are refused, also ones that Elementor itself would accept.
 - `manage-elements` may delete or move any element, but updates or duplicates only the allowed types, including everything inside a duplicated element.
 - Text may hold simple inline markup. Other tags, event handlers, script or data URLs, registered shortcodes, dynamic tags and custom attributes are refused. `xml_structure` may hold no comments, CDATA or declarations.
 - The native `dry_run` of `build-composition` is refused: the guarded write would report it as applied and use up a checkpoint.
 
-The checkpoint holds the whole document. After the write the bridge compares it with that state. A failed operation in `manage-elements`, a staged save, a change of status, title or page settings, or a change or loss of an element that was not asked for restores the document and returns `wpcmcp_write_failed`. The last case covers Elementor's save filter for users without `unfiltered_html`. Because one failed operation fails the whole call, nothing of it is kept.
+The checkpoint holds the whole document. After the write the bridge compares it with that state. A failed operation in `manage-elements`, a staged save, a change of status, title or page settings, or a change or loss of an element that was not asked for restores the document and returns `wpcmcp_write_failed`. The last case covers Elementor's save filter for users without `unfiltered_html`. Because one failed operation fails the whole call, nothing of it is kept. Operations are judged in order: a move counts for a later `duplicate` or `delete`.
 
 Elementor's own revision (`undo_revision_id` in `result`) is not used for the rollback.
 

@@ -94,6 +94,7 @@ final class WPCMCP_External_Elementor {
 					}
 				}
 			}
+			$known = self::moved( $known, $operation );
 		}
 		return self::check_values( $input );
 	}
@@ -109,7 +110,7 @@ final class WPCMCP_External_Elementor {
 		if ( isset( $input['mode'] ) && 'replace_children' === $input['mode'] ) {
 			$parent = isset( $input['parent_id'] ) ? (string) $input['parent_id'] : 'document';
 			foreach ( $known as $id => $element ) {
-				if ( 'document' === $parent || (string) $element['parent'] === $parent ) {
+				if ( (string) $element['parent'] === $parent ) {
 					$removed = array_merge( $removed, self::subtree( $known, $id ) );
 				}
 			}
@@ -143,6 +144,7 @@ final class WPCMCP_External_Elementor {
 			} elseif ( 'delete' === $operation['action'] && isset( $known[ $id ] ) ) {
 				$removed = array_merge( $removed, self::subtree( $known, $id ) );
 			}
+			$known = self::moved( $known, $operation );
 		}
 		return self::untouched( $before, $after, $changed, $removed );
 	}
@@ -188,6 +190,20 @@ final class WPCMCP_External_Elementor {
 		return $known;
 	}
 
+	/* Elementor applies the operations in order to one tree, so a move decides what a later one copies or removes. */
+	private static function moved( $known, $operation ) {
+		$id     = $operation['element_id'];
+		$parent = isset( $operation['new_parent_id'] ) ? $operation['new_parent_id'] : null;
+		if ( 'move' !== $operation['action'] || ! isset( $known[ $id ] ) || ! is_string( $parent ) || ( 'document' !== $parent && ! isset( $known[ $parent ] ) ) ) {
+			return $known;
+		}
+		// Elementor refuses a move into the element itself. Here it would make a loop.
+		if ( ! in_array( $parent, self::subtree( $known, $id ), true ) ) {
+			$known[ $id ]['parent'] = $parent;
+		}
+		return $known;
+	}
+
 	/* The element and every element inside it. */
 	private static function subtree( $known, $root ) {
 		$ids = array( (string) $root );
@@ -219,6 +235,10 @@ final class WPCMCP_External_Elementor {
 		}
 		if ( 'draft' !== (string) $post->post_status ) {
 			return new WP_Error( 'wpcmcp_elementor_draft_only', __( 'Only drafts can be edited here. On a published page Elementor stages the change in an autosave, and the other Elementor tools then refuse the page.', 'wp-control-mcp' ), array( 'status' => 409 ) );
+		}
+		// The kit holds the global styles of the whole site.
+		if ( (int) get_option( 'elementor_active_kit', 0 ) === $post_id || 'kit' === get_post_meta( $post_id, '_elementor_template_type', true ) ) {
+			return new WP_Error( 'wpcmcp_elementor_kit_refused', __( 'The Elementor kit cannot be changed here.', 'wp-control-mcp' ), array( 'status' => 403 ) );
 		}
 		return $input;
 	}
@@ -268,8 +288,8 @@ final class WPCMCP_External_Elementor {
 					return false;
 				}
 			}
-			// An event handler inside a tag. A quoted ">" does not end the tag, so the search only stops at the next "<".
-			if ( preg_match( '#<[a-z][^<]*?[\s/"\']on[a-z]+\s*=#i', $text ) ) {
+			// An event handler. A quoted "<" or ">" does not end a tag, so everything after the first tag is searched.
+			if ( preg_match( '#<[a-z]#i', $text, $first, PREG_OFFSET_CAPTURE ) && 0 !== preg_match( '#[\s/"\']on[a-z]+\s*=#i', substr( $text, $first[0][1] ) ) ) {
 				return false;
 			}
 		}
