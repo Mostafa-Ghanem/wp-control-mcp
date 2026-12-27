@@ -1,0 +1,2 @@
+wpml-menu-translations-get
+wpml-menu-link

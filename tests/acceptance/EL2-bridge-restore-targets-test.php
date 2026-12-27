@@ -5,6 +5,7 @@ namespace Elementor {
 	class Plugin {
 		public static $instance;
 		public $documents;
+		public $widgets_manager;
 	}
 }
 
@@ -187,6 +188,25 @@ namespace {
 		check( "$kind: restore dry run works by ID", ! is_wp_error( $dry ) && 'elementor_document' === ( $dry['resource_type'] ?? '' ), $dry );
 		$done = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'confirm' => true, 'expected_state_hash' => is_wp_error( $dry ) ? '' : $dry['state_hash'] ) );
 		check( "$kind: restore puts the tree back", ! is_wp_error( $done ) && el2_tree( 5 ) === $before, $done );
+	}
+
+	// A widget with a reviewed key list is writable only where that list is enforced, which the native writes do not do.
+	el2_reset();
+	\Elementor\Plugin::$instance->widgets_manager = new class() {
+		public function get_widget_types( $name = null ) {
+			return 'nav-menu' === $name ? new class() { public function get_controls() { return array( 'menu' => array( 'type' => 'select' ) ); } } : null;
+		}
+	};
+	$tree   = el2_tree( 5 );
+	$tree[] = el2_box( 'navbox', array( el2_widget( 'nav', 'nav-menu', array( 'menu' => 'main' ) ) ), 'container' );
+	el2_put( 5, $tree );
+	check( 'nav-menu is writable for our own writers', true === WPCMCP_Elementor_Policy::widget_allowed( 'nav-menu' ) );
+	foreach ( array(
+		'update'    => $manage( array( $op( 'update', 'nav', array( 'settings' => array( 'unreviewed' => 'x' ) ) ) ) ),
+		'duplicate' => $manage( array( $op( 'duplicate', 'navbox' ) ) ),
+		'build'     => $build( array( 'xml_structure' => '<nav-menu configuration-id="a"></nav-menu>' ) ),
+	) as $kind => $r ) {
+		check( "nav-menu $kind is refused through the bridge", 'wpcmcp_elementor_input_blocked' === $error_of( $r ) && array() === $GLOBALS['el2_ran'] && $tree === el2_tree( 5 ), $r );
 	}
 
 	// Pruning is per page.

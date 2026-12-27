@@ -1,0 +1,2 @@
+wpml-strings-search
+wpml-string-translate

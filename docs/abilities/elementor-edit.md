@@ -78,6 +78,26 @@ A widget at the document root is refused: put it in a container.
 - `duplicate` refuses an element that is, or holds, an `html`, `shortcode`, `form`, `global`, `template`, `code-highlight`, `wp-widget-*` or atomic `e-*` widget.
 - Atomic `e-*` elements cannot be named by any operation. A container that holds one can be moved or deleted.
 
+## Legacy section and column settings
+
+`update` also takes an existing legacy `section` or `column`. Only settings change: ID, children, their order and the hierarchy stay. Sections and columns still cannot be added, and `duplicate`, `delete` and `move` keep their rules. Every key in `settings` and `unset` must be in the list below, and the value after the merge must be valid.
+
+| Keys | Element | Values |
+|---|---|---|
+| `layout`, `content_width`, `gap`, `gap_columns_custom`, `height`, `height_inner`, `custom_height`, `custom_height_inner`, `column_position`, `content_position`, `overflow`, `stretch_section`, `reverse_order_tablet`, `reverse_order_mobile` | section | Elementor's option values; sliders are `{unit, size}` |
+| `structure` | section | a preset for the present number of columns: `10`, `20` to `22`, `30` to `34`, `40` to `100`. It does not change column widths |
+| `_inline_size` (1 to 100), `content_position`, `align`, `space_between_widgets` | column | |
+| `background_background`, `background_color`, `background_color_b`, the two color stops, gradient type, angle and position, `background_image`, `background_position`, `background_attachment`, `background_repeat`, `background_size` | both | colors are hex, `rgb()` or `hsl()`; an image is `{id, url}` of an attachment |
+| `margin`, `padding`, `z_index` | both | `{unit, top, right, bottom, left, isLinked}`; at most 5000 px or 100 em/rem |
+| `hide_desktop`, `hide_tablet`, `hide_mobile` and the other breakpoints | both | `""` or `hidden-<device>` |
+| `css_classes` | both | letters, digits, `-`, `_` and spaces |
+
+Responsive suffixes (`_tablet`, `_mobile` and the other breakpoints) are taken for spacing, sizes, heights, alignment and the background image. `_column_size`, custom CSS and custom attributes are not writable.
+
+## nav-menu
+
+The `nav-menu` widget can be added and updated, with the reviewed keys of [elementor-widget-schema](elementor-widget-schema.md) only, while the widget is installed.
+
 ## Refused
 
 Other statuses such as `pending` or `trash` (`wpcmcp_elementor_status_refused`), the kit, a locked page, a newer autosave, a page not built with Elementor, a guardrail on the post. No page settings, no raw tree, no "replace all".

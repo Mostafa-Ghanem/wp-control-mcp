@@ -262,6 +262,11 @@ final class WPCMCP_Elementor_Widget_Schema {
 
 			if ( isset( $control['options'] ) && is_array( $control['options'] ) ) {
 				$options = self::normalize_options( $control['options'] );
+				$rule    = class_exists( 'WPCMCP_Elementor_Policy' ) && WPCMCP_Elementor_Policy::has_listed_keys( $widget_name ) ? WPCMCP_Elementor_Policy::control_rule( $widget_name, $key ) : null;
+				if ( isset( $rule['values'] ) ) {
+					// Only the values that the writers take.
+					$options = array_intersect_key( $options, array_flip( $rule['values'] ) );
+				}
 				if ( ! empty( $options ) ) {
 					$item['options'] = $options;
 				}
@@ -351,6 +356,10 @@ final class WPCMCP_Elementor_Widget_Schema {
 		$tab = isset( $control['tab'] ) && is_string( $control['tab'] ) ? sanitize_key( $control['tab'] ) : '';
 		if ( ! in_array( $tab, $allowed_tabs, true ) ) {
 			return true;
+		}
+		// A type with a reviewed list shows exactly the keys that the writers take. No sample value fits all of them.
+		if ( class_exists( 'WPCMCP_Elementor_Policy' ) && WPCMCP_Elementor_Policy::has_listed_keys( $widget_name ) ) {
+			return null === WPCMCP_Elementor_Policy::control_rule( $widget_name, $key );
 		}
 		if ( class_exists( 'WPCMCP_Elementor_Policy' ) && method_exists( 'WPCMCP_Elementor_Policy', 'check_settings' ) ) {
 			$checked = WPCMCP_Elementor_Policy::check_settings( $widget_name, array( $key => 'x' ) );

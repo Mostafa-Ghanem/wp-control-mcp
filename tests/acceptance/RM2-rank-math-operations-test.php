@@ -44,9 +44,19 @@ namespace RankMath {
 	}
 }
 namespace {
+	class RM2_Manager {
+		public $modules = array();
+		public $available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
+		public function setup_modules() { $this->modules = array_fill_keys( $this->available_modules, true ); }
+	}
+
 	define( 'RANK_MATH_VERSION', '1.0.285' );
 	require dirname( __DIR__ ) . '/lib/rank-math-env.php';
-	function rank_math() { return (object) array( 'manager' => (object) array( 'modules' => array_fill_keys( array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor' ), true ) ) ); }
+	function rank_math() {
+		static $instance = null;
+		if ( null === $instance ) { $instance = (object) array( 'manager' => new RM2_Manager() ); }
+		return $instance;
+	}
 	need( 'includes/class-wpcmcp-seo-abilities.php' );
 	need( 'includes/class-wpcmcp-rank-math-onpage.php' );
 	load_module( 'guardrails' );
@@ -63,12 +73,22 @@ namespace {
 	function fixture() {
 		wps_reset();
 		$GLOBALS['rm_rows'] = array(); $GLOBALS['rm_next'] = 0; $GLOBALS['rm_logs'] = array(); $GLOBALS['rm_purged'] = array(); $GLOBALS['rm_fail_save'] = $GLOBALS['rm_corrupt'] = $GLOBALS['rm_ignore_module'] = false;
+		rank_math()->manager->modules = array();
+		rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
 		$GLOBALS['wps']['options']['rank_math_modules'] = array( 'redirections', '404-monitor', 'link-counter' );
 		wps_post( 10, array( 'post_type' => 'page', 'post_status' => 'publish', 'post_name' => 'protected' ) );
 	}
 	function w( $name, $input ) {
 		$dry = call( $name, $input + array( 'dry_run' => true ) );
 		return is_wp_error( $dry ) ? $dry : call( $name, $input + array( 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+	}
+	function w_rest_module_set( $input ) {
+		rank_math()->manager->modules = array();
+		$dry = call( 'rank-math-module-set', $input + array( 'dry_run' => true ) );
+		if ( is_wp_error( $dry ) ) { return $dry; }
+		// A confirmed write arrives in a new REST request with a fresh manager.
+		rank_math()->manager->modules = array();
+		return call( 'rank-math-module-set', $input + array( 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
 	}
 	function restore_cp( $cp ) { return w( 'checkpoint-restore', array( 'checkpoint_id' => (int) $cp ) ); }
 	function create( $source, $dest = '/target', $extra = array() ) { return w( 'rank-math-redirection-create', array( 'source' => $source, 'destination' => $dest, 'code' => 301 ) + $extra ); }
@@ -77,14 +97,22 @@ namespace {
 	fixture();
 	$list = rm_arr( call( 'rank-math-modules-list' ) );
 	$by = array(); foreach ( $list['modules'] ?? array() as $m ) { $by[ $m['slug'] ] = $m; }
+	$available = count( array_filter( $by, static function ( $m ) { return true === $m['available']; } ) );
 	check( 'six modules are listed', 6 === count( $by ), $list );
-	check( 'availability, state and writability', true === $by['redirections']['active'] && false === $by['sitemap']['active'] && false === $by['image-seo']['available'] && false === $by['image-seo']['writable'], $by );
-	$r = w( 'rank-math-module-set', array( 'module' => 'sitemap', 'active' => true ) );
-	check( 'a module is activated and others kept', ! is_wp_error( $r ) && array( 'redirections', '404-monitor', 'link-counter', 'sitemap' ) === stored(), $r );
+	check( 'the empty REST registry is initialized with all six installed modules', 6 === $available && true === $by['redirections']['active'] && false === $by['sitemap']['active'] && true === $by['image-seo']['writable'], $by );
+	$r = w_rest_module_set( array( 'module' => 'sitemap', 'active' => true ) );
+	check( 'module set initializes an empty REST registry and activates the module', ! is_wp_error( $r ) && array( 'redirections', '404-monitor', 'link-counter', 'sitemap' ) === stored(), $r );
 	$x = restore_cp( $r['checkpoint_id'] );
 	check( 'restore returns the module membership', ! is_wp_error( $x ) && ! in_array( 'sitemap', stored(), true ) && in_array( 'link-counter', stored(), true ), $x );
+	$r = w_rest_module_set( array( 'module' => 'redirections', 'active' => false ) );
+	check( 'module set initializes an empty REST registry and deactivates the module', ! is_wp_error( $r ) && ! in_array( 'redirections', stored(), true ) && in_array( '404-monitor', stored(), true ) && in_array( 'link-counter', stored(), true ), $r );
+	$x = is_wp_error( $r ) ? $r : restore_cp( $r['checkpoint_id'] );
+	check( 'REST module deactivation can be restored', ! is_wp_error( $x ) && in_array( 'redirections', stored(), true ), $x );
 	check( 'unknown module is refused', 'ability_invalid_input' === code( call( 'rank-math-module-set', array( 'module' => 'link-counter', 'active' => false, 'dry_run' => true ) ) ) );
-	check( 'unavailable module is refused', 'wpcmcp_rank_math_unavailable' === code( w( 'rank-math-module-set', array( 'module' => 'image-seo', 'active' => true ) ) ) );
+	rank_math()->manager->modules = array();
+	rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor' );
+	check( 'a module absent from the installed Rank Math edition is refused', 'wpcmcp_rank_math_unavailable' === code( w( 'rank-math-module-set', array( 'module' => 'image-seo', 'active' => true ) ) ) );
+	rank_math()->manager->available_modules[] = 'image-seo';
 	check( 'a string boolean is refused', 'ability_invalid_input' === code( call( 'rank-math-module-set', array( 'module' => 'sitemap', 'active' => 'true', 'dry_run' => true ) ) ) );
 	check( 'the callback itself refuses a value that is not a boolean', 'wpcmcp_rank_math_invalid_value' === code( WPCMCP_Rank_Math_Operations::module_set( array( 'module' => 'redirections', 'active' => 'true', 'dry_run' => true ) ) ) );
 	$GLOBALS['wps']['denied'] = array( 'rank_math_sitemap' );

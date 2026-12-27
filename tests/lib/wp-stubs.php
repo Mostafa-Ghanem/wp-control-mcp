@@ -61,6 +61,7 @@ function __( $s ) { return $s; }
 function esc_html__( $s ) { return $s; }
 function wp_kses_post( $s ) { return (string) $s; }
 function esc_url_raw( $s ) { return (string) $s; }
+function wp_specialchars_decode( $s, $q = ENT_NOQUOTES ) { return htmlspecialchars_decode( (string) $s, $q ); }
 function esc_html( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES ); }
 function absint( $v ) { return abs( (int) $v ); }
 function sanitize_text_field( $s ) { return trim( strip_tags( (string) $s ) ); }
@@ -91,7 +92,8 @@ function current_user_can( $cap, ...$args ) {
 
 /* Options. */
 function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['wps']['options'] ) ? $GLOBALS['wps']['options'][ $k ] : $d; }
-function update_option( $k, $v ) { $GLOBALS['wps']['options'][ $k ] = $v; return true; }
+// WordPress sanitizes every option on write; a test that defines sanitize_option() gets that too.
+function update_option( $k, $v ) { if ( function_exists( 'sanitize_option' ) ) { $v = sanitize_option( $k, $v ); } $GLOBALS['wps']['options'][ $k ] = $v; return true; }
 function delete_option( $k ) { unset( $GLOBALS['wps']['options'][ $k ] ); return true; }
 
 /* Posts and post meta. */

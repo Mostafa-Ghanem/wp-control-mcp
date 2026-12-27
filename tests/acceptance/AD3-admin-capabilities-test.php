@@ -24,7 +24,6 @@ function wp_nonce_field( $action, $name = '_wpnonce', $referer = true, $display 
 	return $html;
 }
 function add_options_page( $page_title, $menu_title, $capability, $slug, $callback ) { $GLOBALS['t_menu'][] = array( $capability, $slug, $callback ); return $slug; }
-function wp_specialchars_decode( $s, $flags = ENT_NOQUOTES ) { return htmlspecialchars_decode( (string) $s, ENT_QUOTES ); }
 function wp_strip_all_tags( $s ) { return trim( strip_tags( (string) $s ) ); }
 function is_multisite() { return $GLOBALS['t_multisite']; }
 function is_super_admin( $id = 0 ) { return in_array( $id ? (int) $id : get_current_user_id(), $GLOBALS['t_super'], true ); }
