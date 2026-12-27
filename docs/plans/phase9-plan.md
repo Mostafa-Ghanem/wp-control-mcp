@@ -102,6 +102,7 @@ Later tasks use exactly these. A change needs the coordinator.
 | `WPCMCP_Elementor_Write_Abilities::sanitize_settings_patch( $patch, $widget_type )` | E03 | ED1 |
 | `WPCMCP_Checkpoint_Info::describe( $checkpoint_id )` and the output field `checkpoint` | V03 | GR1, AD2 |
 | Optional `public` callback in a checkpoint restorer | V03 | ED1, EL2, KT1 |
+| Optional `verify` callback in a checkpoint restorer, `fn( $after, $checkpoint_state, $before )`, for a restore that leaves some fields as they are now | ED1 review | ED1 |
 | `WPCMCP_Site_Context::cache_plugins()` | SC1 | CP1, AD1, EL5 |
 | Filter `wpcmcp_active_guardrails` | SC1 reads, GR1 fills | |
 | Filter `wpcmcp_guardrail_targets`: name → `fn( $input )` → `posts`, `types`, `areas`, or null | GR1 | CP1, EL2, EL3, EL4, MU1, KT1 |
