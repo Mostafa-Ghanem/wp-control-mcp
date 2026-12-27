@@ -104,9 +104,12 @@ final class WPCMCP_Elementor_Policy {
 					return self::error( 'wpcmcp_elementor_widget_not_allowed', __( 'A new or changed element has a type that may not be written.', 'wp-control-mcp' ), 400 );
 				}
 			}
-			// Old widgets with children, such as nested tabs, keep exactly the children they have.
-			if ( $children && 'container' !== $el_type && ! ( $unchanged && ( 'widget' !== $el_type || $known[ $id ]['children'] === self::child_ids( $element ) ) ) ) {
+			if ( $children && 'container' !== $el_type && ! $unchanged ) {
 				return self::invalid( __( 'Only containers may have children.', 'wp-control-mcp' ) );
+			}
+			// Old widgets with children, such as nested tabs, keep exactly the children they have.
+			if ( 'widget' === $el_type && $unchanged && $known[ $id ]['children'] !== self::child_ids( $element ) ) {
+				return self::invalid( __( 'The children of a widget cannot be added, removed or moved.', 'wp-control-mcp' ) );
 			}
 
 			$problem = self::walk( $children, $depth + 1, $known, $seen );

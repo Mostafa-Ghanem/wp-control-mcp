@@ -21,7 +21,7 @@ No abilities. Two classes that other Elementor tasks use. Task: [docs/tasks/ED1.
 
 ## Checkpoint restorer `elementor_document`
 
-`read`, `restore`, `same`, `public`. `checkpoint-restore` works with it. Because `same()` compares status and title, a restore of a document whose status or title changed since the checkpoint is rolled back and reported as `wpcmcp_write_failed`. The status stays as it is.
+`read`, `restore`, `same`, `verify`, `public`. `checkpoint-restore` works with it. A document that was published or renamed since the checkpoint is restored, and keeps its present status and title: `verify` compares those two with the state just before the restore, and everything else with the checkpoint. The dry run shows the present status in `before`, so the client sees that it changes a live page. If the status or title moves during the restore, the answer is `wpcmcp_write_failed`. `same()` stays strict, so a write that moved the status is never reported as rolled back.
 
 ## `WPCMCP_Elementor_Policy`
 

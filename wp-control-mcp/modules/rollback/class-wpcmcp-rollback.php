@@ -19,6 +19,7 @@ final class WPCMCP_Rollback {
 		'page'      => array( 'title, content and excerpt', 'terms', 'thumbnail', 'SEO meta', 'comments' ),
 		'media'     => array( 'title, caption and description', 'file' ),
 		'elementor' => array( 'title', 'page settings', 'terms', 'thumbnail', 'SEO meta', 'comments' ),
+		'elementor_document' => array( 'title', 'status', 'terms', 'thumbnail', 'SEO meta', 'comments' ),
 	);
 
 	public static function abilities() {
@@ -264,7 +265,11 @@ final class WPCMCP_Rollback {
 						}
 						return $restored;
 					},
-					'verify'        => static function ( $after ) use ( &$restorer, &$target ) {
+					'verify'        => static function ( $after, $before ) use ( &$restorer, &$target ) {
+						// A restorer that leaves some fields as they are now, such as the status, compares them with $before.
+						if ( isset( $restorer['verify'] ) ) {
+							return is_callable( $restorer['verify'] ) && true === self::call_restorer( $restorer, 'verify', array( $after, $target['state'], $before ) );
+						}
 						return true === self::call_restorer( $restorer, 'same', array( $after, $target['state'] ) );
 					},
 					'restore'       => static function ( $before ) use ( &$restorer, &$target ) { return self::call_restorer( $restorer, 'restore', array( $target['id'], $before ) ); },
@@ -285,7 +290,7 @@ final class WPCMCP_Rollback {
 		$result['restored_checkpoint_id'] = $checkpoint_id;
 		$result['resource_type']          = $resource_type;
 		$result['resource_id']            = $resource_id;
-		$result['css_regenerated']        = ! $result['dry_run'] && ( 'elementor' === $resource_type || ( 'content' === $resource_type && self::is_elementor_state( $target['state'] ) ) );
+		$result['css_regenerated']        = ! $result['dry_run'] && ( in_array( $resource_type, array( 'elementor', 'elementor_document' ), true ) || ( 'content' === $resource_type && self::is_elementor_state( $target['state'] ) ) );
 		$result['not_restored']           = $not_restored;
 		$result['restore_info']           = $info;
 		return $result;

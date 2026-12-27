@@ -27,6 +27,7 @@ final class WPCMCP_Elementor_Document {
 			'read'    => static function ( $id ) { return self::state( $id ); },
 			'restore' => static function ( $id, $state ) { return self::restore( $id, $state ); },
 			'same'    => static function ( $now, $before ) { return self::same( $now, $before ); },
+			'verify'  => static function ( $after, $target, $before ) { return self::restored( $after, $target, $before ); },
 			'public'  => static function ( $state ) { return self::public_view( $state ); },
 		);
 		return $restorers;
@@ -145,6 +146,23 @@ final class WPCMCP_Elementor_Document {
 		return WPCMCP_Guard::state_hash( $now ) === WPCMCP_Guard::state_hash( $before );
 	}
 
+	/**
+	 * Did checkpoint-restore do its work? What restore() writes must equal the checkpoint. The status and the title, which it
+	 * never writes, must equal what they were just before, so a page published since the checkpoint stays published.
+	 */
+	private static function restored( $after, $target, $before ) {
+		if ( ! is_array( $after ) || ! is_array( $target ) || ! is_array( $before ) ) {
+			return false;
+		}
+		foreach ( array( 'status', 'title' ) as $key ) {
+			if ( ! array_key_exists( $key, $before ) ) {
+				return false;
+			}
+			$target[ $key ] = $before[ $key ];
+		}
+		return self::same( $after, $target );
+	}
+
 	/** What a client may see. Never settings. */
 	public static function public_view( $state ) {
 		$values = is_array( $state ) ? $state : array();
@@ -230,7 +248,11 @@ final class WPCMCP_Elementor_Document {
 		if ( is_callable( array( '\\Elementor\\Core\\Settings\\Manager', 'get_settings_managers' ) ) ) {
 			$manager = \Elementor\Core\Settings\Manager::get_settings_managers( 'page' );
 			if ( is_object( $manager ) && is_callable( array( $manager, 'save_settings' ) ) ) {
-				$manager->save_settings( is_array( $settings ) ? $settings : array(), $post_id );
+				try {
+					$manager->save_settings( is_array( $settings ) ? $settings : array(), $post_id );
+				} catch ( Throwable $error ) {
+					unset( $error ); // It builds CSS too, which can fail. The exact meta is written below and the CSS is built again after it.
+				}
 			}
 		}
 		self::put_meta( $post_id, self::SETTINGS_META, $settings );
