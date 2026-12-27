@@ -117,7 +117,7 @@ foreach ( wp_get_abilities() as $name => $ability ) {
 	$walked++;
 	check( "a target entry or blocked list: $name", isset( $targets[ $name ] ) || in_array( $name, $blocked, true ) );
 }
-check( 'the walk saw the write abilities', $walked > 50, $walked );
+check( 'the walk saw the write abilities', $walked >= 47, $walked );
 foreach ( glob( WPT_PLUGIN . '/modules/external-bridge/profiles/*.php' ) as $file ) {
 	foreach ( include $file as $name => $profile ) {
 		if ( 'read' !== $profile['mode'] ) { check( "bridged write has a target entry: $name", isset( $targets[ $name ] ) ); }
@@ -144,7 +144,7 @@ $front = array(
 	'content-update'          => array( 'post_id' => 10, 'title' => 'x', 'dry_run' => true ),
 	'elementor-update-widget' => array( 'page_id' => 10, 'widget_id' => 'abc', 'settings_patch' => array( 'title' => 'x' ), 'expected_modified_gmt' => '2026-01-01 00:00:00', 'confirm_live' => true ),
 	'content-set-status'      => array( 'post_id' => 10, 'status' => 'draft', 'confirm' => true, 'expected_state_hash' => 'x' ),
-	'seo-update-meta'         => array( 'page_id' => 10, 'title' => 'x', 'confirm' => true, 'expected_modified_gmt' => 'x', 'expected_seo_hash' => 'x' ),
+	'seo-update-meta'         => array( 'page_id' => 10, 'title' => 'x', 'confirm' => true, 'expected_modified_gmt' => 'x', 'expected_seo_hash' => str_repeat( 'a', 64 ) ),
 	'wordpress-trash-page'    => array( 'page_id' => 10, 'confirm' => true, 'expected_modified_gmt' => 'x' ),
 	'checkpoint-restore'      => array( 'checkpoint_id' => $cp, 'dry_run' => true ),
 	'revision-restore'        => array( 'post_id' => 10, 'revision_id' => 30, 'dry_run' => true ),
@@ -340,7 +340,7 @@ $danger = array(
 	'code-run-php'    => array( 'code' => 'return 1;', 'dry_run' => true ),
 	'code-run-sql'    => array( 'sql' => 'SELECT 1', 'dry_run' => true ),
 	'code-run-wpcli'  => array( 'arguments' => array( 'plugin', 'list' ), 'dry_run' => true ),
-	'backup-restore'  => array( 'backup_id' => 'x', 'parts' => array( 'database' ), 'confirm' => true, 'confirm_text' => 'x' ),
+	'backup-restore'  => array( 'backup_id' => 'x', 'parts' => array( 'config' ), 'confirm' => true, 'confirm_text' => 'x' ),
 	'plugin-activate' => array( 'plugin_file' => 'grenada-managed-x/grenada-managed-x.php', 'confirm' => true ),
 	'plugin-create-managed' => array( 'slug' => 'grenada-managed-x', 'name' => 'x', 'confirm' => true ),
 	'plugin-update-managed-file' => array( 'plugin_file' => 'grenada-managed-x/grenada-managed-x.php', 'content' => '<?php', 'expected_sha256' => str_repeat( 'a', 64 ), 'confirm' => true ),

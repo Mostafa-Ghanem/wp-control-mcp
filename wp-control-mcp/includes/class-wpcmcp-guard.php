@@ -41,6 +41,12 @@ final class WPCMCP_Guard {
 			return new WP_Error( 'wpcmcp_state_hash_required', __( 'The expected state hash is required.', 'wp-control-mcp' ), array( 'status' => 400 ) );
 		}
 
+		// Guardrails (GR1): before the first read, for a dry run too.
+		$allowed = apply_filters( 'wpcmcp_guard_write_allowed', true, $spec );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
+		}
+
 		$read = isset( $spec['read'] ) && is_callable( $spec['read'] ) ? $spec['read'] : null;
 		if ( ! $read ) {
 			return self::error( 'wpcmcp_read_failed', __( 'The current state could not be read.', 'wp-control-mcp' ), array( 'status' => 500 ) );
