@@ -34,8 +34,55 @@ namespace RankMath\Redirections {
 namespace RankMath\Monitor {
 	class DB { public static function get_logs( $args ) { $GLOBALS['rm_log_args'] = $args; return array( 'logs' => $GLOBALS['rm_logs'], 'count' => count( $GLOBALS['rm_logs'] ) ); } }
 }
+namespace RankMath\Instant_Indexing {
+	class Api {
+		public static $instance = null;
+		public static $get_calls = 0;
+		public static $key_generated = false;
+		public static $submit_calls = array();
+		public static $next_result = true;
+		public static $next_code = 200;
+		public static $next_throw = false;
+		public $last_response_header_code = 0;
+
+		public static function reset() {
+			self::$instance      = null;
+			self::$get_calls     = 0;
+			self::$key_generated = false;
+			self::$submit_calls  = array();
+			self::$next_result   = true;
+			self::$next_code     = 200;
+			self::$next_throw    = false;
+		}
+
+		public static function get() {
+			self::$get_calls++;
+			if ( null === self::$instance ) {
+				self::$instance      = new self();
+				self::$key_generated = true;
+			}
+			return self::$instance;
+		}
+
+		public function submit( $urls, $is_manual = false ) {
+			self::$submit_calls[] = array( 'urls' => $urls, 'manual' => $is_manual );
+			if ( self::$next_throw ) {
+				throw new \RuntimeException( 'Upstream secret-key-12345 raw failure' );
+			}
+			$this->last_response_header_code = self::$next_code;
+			return self::$next_result;
+		}
+
+		public function get_response_code() {
+			return $this->last_response_header_code;
+		}
+	}
+}
 namespace RankMath {
 	class Helper {
+		public static function is_woocommerce_active() {
+			return ! empty( $GLOBALS['rm_woo_active'] );
+		}
 		public static function update_modules( $modules ) {
 			$stored = get_option( 'rank_math_modules', array() );
 			foreach ( $modules as $slug => $state ) { $stored = array_values( array_diff( $stored, array( $slug ) ) ); if ( 'on' === $state ) { $stored[] = $slug; } }
@@ -44,10 +91,26 @@ namespace RankMath {
 	}
 }
 namespace {
+	class RM2_Module {
+		private $disabled;
+		public function __construct( $disabled = false ) { $this->disabled = (bool) $disabled; }
+		public function is_disabled() { return $this->disabled; }
+	}
 	class RM2_Manager {
 		public $modules = array();
-		public $available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
-		public function setup_modules() { $this->modules = array_fill_keys( $this->available_modules, true ); }
+		public $available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo', 'llms-txt', 'instant-indexing', 'woocommerce', 'acf' );
+		public function setup_modules() {
+			$this->modules = array();
+			foreach ( $this->available_modules as $slug ) {
+				$disabled = false;
+				if ( 'woocommerce' === $slug ) {
+					$disabled = ! \RankMath\Helper::is_woocommerce_active();
+				} elseif ( 'acf' === $slug ) {
+					$disabled = ! empty( $GLOBALS['rm_acf_disabled'] );
+				}
+				$this->modules[ $slug ] = new RM2_Module( $disabled );
+			}
+		}
 	}
 
 	define( 'RANK_MATH_VERSION', '1.0.285' );
@@ -72,11 +135,23 @@ namespace {
 	}
 	function fixture() {
 		wps_reset();
+		unset( $GLOBALS['wps_home'] );
+		\RankMath\Instant_Indexing\Api::reset();
 		$GLOBALS['rm_rows'] = array(); $GLOBALS['rm_next'] = 0; $GLOBALS['rm_logs'] = array(); $GLOBALS['rm_purged'] = array(); $GLOBALS['rm_fail_save'] = $GLOBALS['rm_corrupt'] = $GLOBALS['rm_ignore_module'] = false;
+		$GLOBALS['rm_woo_active'] = true; $GLOBALS['rm_acf_disabled'] = false; $GLOBALS['rm_changed'] = array();
+		rank_math()->registration = (object) array( 'invalid' => false );
 		rank_math()->manager->modules = array();
-		rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo' );
+		rank_math()->manager->available_modules = array( 'sitemap', 'local-seo', 'redirections', 'rich-snippet', '404-monitor', 'image-seo', 'llms-txt', 'instant-indexing', 'woocommerce', 'acf' );
 		$GLOBALS['wps']['options']['rank_math_modules'] = array( 'redirections', '404-monitor', 'link-counter' );
+		$GLOBALS['wps']['options']['rewrite_rules'] = array( 'rule' => 'cached' );
+		register_post_type( 'post', array( 'public' => true, 'publicly_queryable' => true ) );
+		register_post_type( 'page', array( 'public' => true, 'publicly_queryable' => false ) );
+		register_post_type( 'internal_note', array( 'public' => false, 'publicly_queryable' => false ) );
 		wps_post( 10, array( 'post_type' => 'page', 'post_status' => 'publish', 'post_name' => 'protected' ) );
+		wps_post( 11, array( 'post_type' => 'post', 'post_status' => 'publish', 'post_name' => 'public-post' ) );
+		wps_post( 12, array( 'post_type' => 'post', 'post_status' => 'draft', 'post_name' => 'draft-post' ) );
+		wps_post( 13, array( 'post_type' => 'post', 'post_status' => 'publish', 'post_name' => 'secret-post', 'post_password' => 'pw' ) );
+		wps_post( 14, array( 'post_type' => 'internal_note', 'post_status' => 'publish', 'post_name' => 'private-cpt' ) );
 	}
 	function w( $name, $input ) {
 		$dry = call( $name, $input + array( 'dry_run' => true ) );
@@ -98,8 +173,42 @@ namespace {
 	$list = rm_arr( call( 'rank-math-modules-list' ) );
 	$by = array(); foreach ( $list['modules'] ?? array() as $m ) { $by[ $m['slug'] ] = $m; }
 	$available = count( array_filter( $by, static function ( $m ) { return true === $m['available']; } ) );
-	check( 'six modules are listed', 6 === count( $by ), $list );
-	check( 'the empty REST registry is initialized with all six installed modules', 6 === $available && true === $by['redirections']['active'] && false === $by['sitemap']['active'] && true === $by['image-seo']['writable'], $by );
+	check( 'ten modules are listed', 10 === count( $by ), $list );
+	check( 'the empty REST registry is initialized with all ten installed modules', 10 === $available && true === $by['redirections']['active'] && false === $by['sitemap']['active'] && true === $by['image-seo']['writable'] && true === $by['llms-txt']['writable'] && true === $by['instant-indexing']['writable'] && true === $by['woocommerce']['writable'] && true === $by['acf']['writable'], $by );
+
+	/* Dependency-present and dependency-absent states for woocommerce and acf. */
+	$GLOBALS['rm_woo_active'] = false; $GLOBALS['rm_acf_disabled'] = true;
+	rank_math()->manager->modules = array();
+	$list = rm_arr( call( 'rank-math-modules-list' ) );
+	$by = array(); foreach ( $list['modules'] ?? array() as $m ) { $by[ $m['slug'] ] = $m; }
+	check( 'woocommerce and acf report unavailable when dependencies are absent', false === $by['woocommerce']['available'] && false === $by['woocommerce']['writable'] && false === $by['acf']['available'] && false === $by['acf']['writable'], $by );
+	check( 'disabled woocommerce cannot be toggled', 'wpcmcp_rank_math_unavailable' === code( w( 'rank-math-module-set', array( 'module' => 'woocommerce', 'active' => true ) ) ) );
+	check( 'disabled acf cannot be toggled', 'wpcmcp_rank_math_unavailable' === code( w( 'rank-math-module-set', array( 'module' => 'acf', 'active' => true ) ) ) );
+	$GLOBALS['rm_woo_active'] = true; $GLOBALS['rm_acf_disabled'] = false;
+	rank_math()->manager->modules = array();
+
+	/* llms-txt invalidates rewrite rules on apply AND on restore, and fires rank_math/module_changed. */
+	add_action( 'rank_math/module_changed', static function ( $slug, $state ) { $GLOBALS['rm_changed'][] = "$slug:$state"; }, 10, 2 );
+	$r = w_rest_module_set( array( 'module' => 'llms-txt', 'active' => true ) );
+	check( 'llms-txt activates, invalidates rewrite rules, and fires module_changed', ! is_wp_error( $r ) && in_array( 'llms-txt', stored(), true ) && false === get_option( 'rewrite_rules', false ) && array( 'llms-txt:on' ) === $GLOBALS['rm_changed'], array( $r, $GLOBALS['rm_changed'] ) );
+	update_option( 'rewrite_rules', array( 'rule' => 'rebuilt' ) );
+	$x = is_wp_error( $r ) ? $r : restore_cp( $r['checkpoint_id'] );
+	check( 'llms-txt restore invalidates rewrite rules and fires module_changed', ! is_wp_error( $x ) && ! in_array( 'llms-txt', stored(), true ) && false === get_option( 'rewrite_rules', false ) && array( 'llms-txt:on', 'llms-txt:off' ) === $GLOBALS['rm_changed'], array( $x, $GLOBALS['rm_changed'] ) );
+
+	/* Dual capability checks for the four new modules. */
+	$GLOBALS['wps']['denied'] = array( 'rank_math_general' );
+	foreach ( array( 'llms-txt', 'instant-indexing', 'woocommerce', 'acf' ) as $mod ) {
+		check( "$mod requires rank_math_general", 'wpcmcp_forbidden' === code( w( 'rank-math-module-set', array( 'module' => $mod, 'active' => true ) ) ) );
+	}
+	$GLOBALS['wps']['denied'] = array();
+
+	/* Toggling instant-indexing, woocommerce, acf works when available. */
+	foreach ( array( 'instant-indexing', 'woocommerce', 'acf' ) as $mod ) {
+		$r = w_rest_module_set( array( 'module' => $mod, 'active' => true ) );
+		check( "$mod activates", ! is_wp_error( $r ) && in_array( $mod, stored(), true ), $r );
+		$x = is_wp_error( $r ) ? $r : restore_cp( $r['checkpoint_id'] );
+		check( "$mod restores", ! is_wp_error( $x ) && ! in_array( $mod, stored(), true ), $x );
+	}
 	$r = w_rest_module_set( array( 'module' => 'sitemap', 'active' => true ) );
 	check( 'module set initializes an empty REST registry and activates the module', ! is_wp_error( $r ) && array( 'redirections', '404-monitor', 'link-counter', 'sitemap' ) === stored(), $r );
 	$x = restore_cp( $r['checkpoint_id'] );
@@ -218,6 +327,86 @@ namespace {
 	$GLOBALS['wpdb'] = new class() { public $prefix = 'wp_'; public function prepare( $q, $v ) { return $v; } public function get_var( $q ) { return null; } };
 	check( 'a missing table is refused', 'wpcmcp_rank_math_unavailable' === code( create( '/x' ) ) && 'wpcmcp_rank_math_unavailable' === code( call( 'rank-math-404-list' ) ) );
 	unset( $GLOBALS['wpdb'] );
+
+	/* IndexNow submission (rank-math-indexnow-submit). */
+	fixture();
+	$GLOBALS['wps']['options']['rank_math_modules'] = array( 'instant-indexing' );
+	$in_ability = wp_get_ability( WPT_PREFIX . 'rank-math-indexnow-submit' );
+	check( 'indexnow ability is non-idempotent write', $in_ability && false === ( $in_ability->get_meta()['annotations']['idempotent'] ?? null ), $in_ability ? $in_ability->get_meta() : null );
+
+	/* Dry run: validates, resolves, deduplicates, zero network calls, zero key generation, zero audits. */
+	$dry = call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10, 11, 10 ), 'dry_run' => true ) );
+	check( 'indexnow dry_run by post_ids resolves and deduplicates without API call or key generation', ! is_wp_error( $dry ) && true === $dry['dry_run'] && 0 === $dry['submitted_count'] && array( 'https://example.test/?p=10', 'https://example.test/?p=11' ) === $dry['urls'] && 0 === \RankMath\Instant_Indexing\Api::$get_calls && false === \RankMath\Instant_Indexing\Api::$key_generated && 0 === count( audits() ), $dry );
+	$dry_u = call( 'rank-math-indexnow-submit', array( 'urls' => array( 'https://example.test/?p=11', 'https://example.test:443/?p=11' ), 'dry_run' => true ) );
+	check( 'indexnow dry_run by canonical URLs accepts effective default port and deduplicates', ! is_wp_error( $dry_u ) && array( 'https://example.test/?p=11' ) === $dry_u['urls'] && 0 === \RankMath\Instant_Indexing\Api::$get_calls, $dry_u );
+
+	/* Confirmation gate. */
+	check( 'indexnow requires confirm=true', 'wpcmcp_confirmation_required' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ) ) ) ) );
+	check( 'indexnow rejects confirm=false', 'wpcmcp_confirmation_required' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'confirm' => false ) ) ) );
+	check( 'indexnow dry_run wins over confirm', ! is_wp_error( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'dry_run' => true, 'confirm' => true ) ) ) && 0 === \RankMath\Instant_Indexing\Api::$get_calls );
+
+	/* Live submission: single native call, sanitized audit with actor/count/status. */
+	\RankMath\Instant_Indexing\Api::$next_result = true;
+	\RankMath\Instant_Indexing\Api::$next_code   = 202;
+	$live = call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10, 11, 10 ), 'confirm' => true ) );
+	check( 'indexnow live submit invokes native Api::submit once with manual=true', ! is_wp_error( $live ) && false === $live['dry_run'] && 2 === $live['submitted_count'] && 202 === $live['response_code'] && 1 === count( \RankMath\Instant_Indexing\Api::$submit_calls ) && true === \RankMath\Instant_Indexing\Api::$submit_calls[0]['manual'] && array( 'https://example.test/?p=10', 'https://example.test/?p=11' ) === \RankMath\Instant_Indexing\Api::$submit_calls[0]['urls'], $live );
+	$all_audits = audits();
+	$last       = end( $all_audits );
+	check( 'indexnow live success is audited with actor, count, and status', is_array( $last ) && 'rank-math-indexnow-submit' === $last['ability_name'] && 7 === $last['actor_user_id'] && 'success' === $last['status'] && false !== strpos( $last['resource_id'], '2' ) && false !== strpos( $last['resource_id'], '202' ), $last );
+
+	/* Live failure: sanitized WP_Error and sanitized failure audit (no raw error/key leak). */
+	\RankMath\Instant_Indexing\Api::reset();
+	\RankMath\Instant_Indexing\Api::$next_result = false;
+	\RankMath\Instant_Indexing\Api::$next_code   = 429;
+	$fail = call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'confirm' => true ) );
+	check( 'indexnow native false returns sanitized error and audits failure', 'wpcmcp_indexnow_submit_failed' === code( $fail ) && 429 === err( $fail, 'response_code' ) && 'failed' === last_audit( 'status' ), $fail );
+	\RankMath\Instant_Indexing\Api::reset();
+	\RankMath\Instant_Indexing\Api::$next_throw = true;
+	$ex = call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'confirm' => true ) );
+	$ex_audits = audits();
+	check( 'indexnow exception does not leak raw upstream text or key', 'wpcmcp_indexnow_submit_failed' === code( $ex ) && false === strpos( $ex->get_error_message(), 'secret-key-12345' ) && false === strpos( json_encode( end( $ex_audits ) ), 'secret-key-12345' ), $ex );
+
+	/* Mutually exclusive inputs, batch bounds, URL/origin/post eligibility bounds. */
+	\RankMath\Instant_Indexing\Api::reset();
+	check( 'indexnow refuses both urls and post_ids', 'wpcmcp_rank_math_invalid_value' === code( call( 'rank-math-indexnow-submit', array( 'urls' => array( 'https://example.test/?p=10' ), 'post_ids' => array( 10 ), 'dry_run' => true ) ) ) );
+	check( 'indexnow refuses neither urls nor post_ids', 'wpcmcp_rank_math_invalid_value' === code( call( 'rank-math-indexnow-submit', array( 'dry_run' => true ) ) ) );
+	check( 'indexnow refuses >20 post_ids even with duplicates', 'ability_invalid_input' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array_fill( 0, 21, 10 ), 'dry_run' => true ) ) ) );
+	check( 'indexnow refuses empty urls', 'ability_invalid_input' === code( call( 'rank-math-indexnow-submit', array( 'urls' => array(), 'dry_run' => true ) ) ) );
+	check( 'indexnow refuses draft, password-protected, private CPT, and missing posts', 'wpcmcp_rank_math_invalid_value' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 12 ), 'dry_run' => true ) ) ) && 'wpcmcp_rank_math_invalid_value' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 13 ), 'dry_run' => true ) ) ) && 'wpcmcp_rank_math_invalid_value' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 14 ), 'dry_run' => true ) ) ) && 'wpcmcp_rank_math_invalid_value' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 9999 ), 'dry_run' => true ) ) ) );
+	foreach ( array(
+		'http://example.test/?p=10',
+		'https://other.test/?p=10',
+		'https://example.test:8443/?p=10',
+		'https://user:pass@example.test/?p=10',
+		'https://example.test/?p=10#section',
+		'https://example.test/?p=10&utm_source=x',
+		'https://example.test/protected',
+		'https://example.test/?p=12',
+	) as $bad_url ) {
+		check( "indexnow refuses $bad_url", 'wpcmcp_rank_math_invalid_value' === code( call( 'rank-math-indexnow-submit', array( 'urls' => array( $bad_url ), 'dry_run' => true ) ) ) );
+	}
+	$GLOBALS['wps_home'] = 'https://other-origin.test';
+	check( 'indexnow checks generated permalink origin against home_url', 'wpcmcp_rank_math_invalid_value' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'dry_run' => true ) ) ) );
+	unset( $GLOBALS['wps_home'] );
+
+	/* Gates: setup pending, inactive module, capabilities, guardrails. */
+	rank_math()->registration->invalid = true;
+	check( 'indexnow refuses pending Rank Math setup', 'wpcmcp_rank_math_unavailable' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'dry_run' => true ) ) ) );
+	rank_math()->registration->invalid = false;
+	$GLOBALS['wps']['options']['rank_math_modules'] = array();
+	check( 'indexnow refuses inactive instant-indexing module', 'wpcmcp_rank_math_unavailable' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'dry_run' => true ) ) ) );
+	$GLOBALS['wps']['options']['rank_math_modules'] = array( 'instant-indexing' );
+	$GLOBALS['wps']['denied'] = array( 'rank_math_general' );
+	check( 'indexnow requires rank_math_general', 'wpcmcp_forbidden' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'dry_run' => true ) ) ) );
+	$GLOBALS['wps']['denied'] = array( 'manage_options' );
+	check( 'indexnow requires manage_options', 'ability_invalid_permissions' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'dry_run' => true ) ) ) );
+	$GLOBALS['wps']['denied'] = array();
+	WPCMCP_Guardrails::save( array( array( 'type' => 'area', 'value' => 'seo' ) ), 'allow' );
+	check( 'seo area blocks indexnow and new module writes', 'wpcmcp_guardrail_blocked' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'dry_run' => true ) ) ) && 'wpcmcp_guardrail_blocked' === code( w( 'rank-math-module-set', array( 'module' => 'llms-txt', 'active' => true ) ) ) );
+	WPCMCP_Guardrails::save( array( array( 'type' => 'post', 'value' => 10 ) ), 'allow' );
+	check( 'post rule blocks indexnow for protected post and allows unrelated post', 'wpcmcp_guardrail_blocked' === code( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 10 ), 'dry_run' => true ) ) ) && ! is_wp_error( call( 'rank-math-indexnow-submit', array( 'post_ids' => array( 11 ), 'dry_run' => true ) ) ) );
+	WPCMCP_Guardrails::save( array(), 'allow' );
+	fixture();
 
 	// Last: the constant cannot be unset.
 	WPCMCP_Guardrails::save( array(), 'allow' );
