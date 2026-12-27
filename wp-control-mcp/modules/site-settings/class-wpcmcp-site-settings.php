@@ -11,7 +11,7 @@ final class WPCMCP_Site_Settings {
 	const TEXT_LIMITS   = array( 'blogname' => 250, 'blogdescription' => 500 );
 
 	public static function abilities() {
-		$settings = self::settings_schema();
+		$settings = self::output_settings_schema();
 		return array(
 			array(
 				'name'          => 'site-settings-get',
@@ -64,10 +64,13 @@ final class WPCMCP_Site_Settings {
 		);
 	}
 
-	private static function settings_schema() {
+	/* The write limits do not apply to what another tool already stored. */
+	private static function output_settings_schema() {
+		$properties = self::setting_properties();
+		foreach ( array_keys( self::TEXT_LIMITS ) as $key ) { unset( $properties[ $key ]['maxLength'] ); }
 		return array(
 			'type'                 => 'object',
-			'properties'           => self::setting_properties(),
+			'properties'           => $properties,
 			'required'             => self::OPTION_KEYS,
 			'additionalProperties' => false,
 		);
@@ -183,7 +186,7 @@ final class WPCMCP_Site_Settings {
 			'read'          => static function () { return self::read_state(); },
 			'apply'         => static function ( $state ) use ( $validated ) { return self::apply_patch( $state, $validated ); },
 			'verify'        => static function ( $after, $state ) use ( $validated ) { return self::verify_patch( $after, $state, $validated ); },
-			'restore'       => static function ( $state ) { return self::restore_state( self::RESOURCE_ID, $state ); },
+			'restore'       => static function ( $state ) { return self::restore_state( self::RESOURCE_ID, $state, true ); },
 			'same'          => array( __CLASS__, 'same_state' ),
 		);
 		$result = WPCMCP_Guard::run_write( $spec );
@@ -211,6 +214,12 @@ final class WPCMCP_Site_Settings {
 				if ( ! self::valid_plain_text( $value, self::TEXT_LIMITS[ $key ], 'blogname' !== $key ) ) {
 					return self::error( 'wpcmcp_site_settings_field_invalid', 'A site title or tagline must be bounded plain text.', 400 );
 				}
+				// Compare with what WordPress will store: it sanitizes and escapes these two options.
+				$value = self::plain_text( function_exists( 'sanitize_option' ) ? sanitize_option( $key, $value ) : $value );
+				if ( 'blogname' === $key && '' === trim( $value ) ) {
+					return self::error( 'wpcmcp_site_settings_field_invalid', 'The site title cannot be empty.', 400 );
+				}
+				$patch[ $key ] = $value;
 			} elseif ( 'site_icon' === $key ) {
 				if ( ! is_int( $value ) || $value < 0 || ( $value > 0 && ! self::valid_image_attachment( $value ) ) ) {
 					return self::error( 'wpcmcp_site_settings_icon_invalid', 'site_icon must be zero or an existing, non-trashed image attachment.', 400 );
@@ -304,17 +313,21 @@ final class WPCMCP_Site_Settings {
 		return true;
 	}
 
-	private static function restore_state( $site, $state ) {
+	/**
+	 * $undo: the automatic undo of a failed write. It returns to the state of a moment ago, stale references included.
+	 * A manual restore does not bring back a page or icon that is gone, but one that is stale already does not block it.
+	 */
+	private static function restore_state( $site, $state, $undo = false ) {
 		if ( ! current_user_can( 'manage_options' ) || self::RESOURCE_ID !== $site || ! self::valid_snapshot( $state ) ) {
 			return self::error( 'wpcmcp_site_settings_restore_unsafe', 'This site settings checkpoint cannot be restored safely.', 409 );
 		}
 		$target_values = self::values_from_options( $state['options'] );
-		if ( ! self::valid_restored_values( $target_values ) ) {
-			return self::error( 'wpcmcp_site_settings_restore_unsafe', 'A saved page or icon is no longer safe to restore.', 409 );
-		}
 		$current = self::read_state();
 		if ( is_wp_error( $current ) ) {
 			return $current;
+		}
+		if ( ! self::valid_restored_values( $target_values, $undo ? $target_values : $current['values'] ) ) {
+			return self::error( 'wpcmcp_site_settings_restore_unsafe', 'A saved page or icon is no longer safe to restore.', 409 );
 		}
 		if ( self::same_state( $current, $state ) ) {
 			return true;
@@ -354,7 +367,7 @@ final class WPCMCP_Site_Settings {
 			delete_option( $key );
 		}
 		$state = self::read_state();
-		if ( is_wp_error( $state ) || $state['options'][ $key ] !== $stored ) {
+		if ( is_wp_error( $state ) || ! self::same_entry( $key, $state['options'][ $key ], $stored ) ) {
 			return self::error( 'wpcmcp_site_settings_restore_failed', 'WordPress site settings could not be restored exactly.', 500 );
 		}
 		return true;
@@ -372,7 +385,25 @@ final class WPCMCP_Site_Settings {
 	}
 
 	public static function same_state( $now, $state ) {
-		return self::valid_snapshot( $now ) && self::valid_snapshot( $state ) && $now['options'] === $state['options'];
+		if ( ! self::valid_snapshot( $now ) || ! self::valid_snapshot( $state ) ) { return false; }
+		foreach ( self::OPTION_KEYS as $key ) {
+			if ( ! self::same_entry( $key, $now['options'][ $key ], $state['options'][ $key ] ) ) { return false; }
+		}
+		return true;
+	}
+
+	/* Same presence and same meaning: WordPress may store '10' as 10 and & as &amp;. */
+	private static function same_entry( $key, $a, $b ) {
+		return $a['exists'] === $b['exists'] && ( $a['value'] === $b['value'] || ( $a['exists'] && self::effective_value( $key, $a['value'] ) === self::effective_value( $key, $b['value'] ) ) );
+	}
+
+	private static function effective_value( $key, $value ) {
+		if ( in_array( $key, array( 'site_icon', 'page_on_front', 'page_for_posts' ), true ) ) { return self::stored_integer( $value ); }
+		return isset( self::TEXT_LIMITS[ $key ] ) && is_string( $value ) ? self::plain_text( $value ) : $value;
+	}
+
+	private static function plain_text( $value ) {
+		return wp_specialchars_decode( (string) $value, ENT_QUOTES );
 	}
 
 	private static function public_state( $state ) {
@@ -394,9 +425,8 @@ final class WPCMCP_Site_Settings {
 			$value   = get_option( $key, $missing );
 			$exists  = $missing !== $value;
 			$options[ $key ] = array( 'exists' => $exists, 'value' => $exists ? $value : null );
-			$effective = $exists ? $value : $defaults[ $key ];
+			$effective = self::effective_value( $key, $exists ? $value : $defaults[ $key ] );
 			if ( in_array( $key, array( 'site_icon', 'page_on_front', 'page_for_posts' ), true ) ) {
-				$effective = self::stored_integer( $effective );
 				if ( $effective < 0 ) { return self::error( 'wpcmcp_site_settings_store_corrupt', 'A WordPress page or icon setting is invalid.', 500 ); }
 			} elseif ( 'show_on_front' === $key ) {
 				if ( ! is_string( $effective ) || ! in_array( $effective, array( 'posts', 'page' ), true ) ) { return self::error( 'wpcmcp_site_settings_store_corrupt', 'The WordPress front-page mode is invalid.', 500 ); }
@@ -426,18 +456,20 @@ final class WPCMCP_Site_Settings {
 		$values = array();
 		foreach ( self::OPTION_KEYS as $key ) {
 			$value = $options[ $key ]['exists'] ? $options[ $key ]['value'] : $defaults[ $key ];
-			if ( in_array( $key, array( 'site_icon', 'page_on_front', 'page_for_posts' ), true ) ) { $value = self::stored_integer( $value ); }
-			$values[ $key ] = $value;
+			$values[ $key ] = self::effective_value( $key, $value );
 		}
 		return $values;
 	}
 
-	private static function valid_restored_values( $values ) {
+	/* References that are equal in $current change nothing, so they are not checked. */
+	private static function valid_restored_values( $values, $current ) {
 		if ( ! is_array( $values ) || ! isset( $values['show_on_front'] ) || ! in_array( $values['show_on_front'], array( 'posts', 'page' ), true ) || ! isset( $values['blogname'], $values['blogdescription'] ) || ! is_string( $values['blogname'] ) || ! is_string( $values['blogdescription'] ) ) { return false; }
-		if ( ! self::valid_page_reference( $values['page_on_front'] ) || ! self::valid_page_reference( $values['page_for_posts'] ) ) { return false; }
-		$icon_id = self::stored_integer( $values['site_icon'] );
-		if ( $icon_id < 0 || ( $icon_id > 0 && ! self::valid_image_attachment( $icon_id ) ) ) { return false; }
-		return self::valid_reading_config( $values, true );
+		$icon_id = $values['site_icon'];
+		if ( $icon_id < 0 || ( $icon_id > 0 && $icon_id !== $current['site_icon'] && ! self::valid_image_attachment( $icon_id ) ) ) { return false; }
+		foreach ( array( 'show_on_front', 'page_on_front', 'page_for_posts' ) as $key ) {
+			if ( $values[ $key ] !== $current[ $key ] ) { return self::valid_reading_config( $values, true ); }
+		}
+		return true;
 	}
 
 	private static function valid_reading_config( $values, $check_pages ) {
@@ -449,11 +481,6 @@ final class WPCMCP_Site_Settings {
 		if ( $check_pages && $front > 0 && ! self::valid_published_page( $front ) ) { return false; }
 		if ( $check_pages && $posts > 0 && ! self::valid_published_page( $posts ) ) { return false; }
 		return true;
-	}
-
-	private static function valid_page_reference( $id ) {
-		$id = self::stored_integer( $id );
-		return 0 === $id || self::valid_published_page( $id );
 	}
 
 	private static function valid_published_page( $id ) {
@@ -473,8 +500,8 @@ final class WPCMCP_Site_Settings {
 		return true;
 	}
 
-	private static function valid_plain_text( $value, $max_bytes, $allow_empty ) {
-		if ( ! is_string( $value ) || strlen( $value ) > $max_bytes || false === preg_match( '//u', $value ) || preg_match( '/[\x00-\x1F\x7F<>]/u', $value ) ) {
+	private static function valid_plain_text( $value, $max_characters, $allow_empty ) {
+		if ( ! is_string( $value ) || 1 !== preg_match( '//u', $value ) || preg_match_all( '/./us', $value ) > $max_characters || preg_match( '/[\x00-\x1F\x7F<>]/u', $value ) ) {
 			return false;
 		}
 		return $allow_empty || '' !== trim( $value );
@@ -482,6 +509,7 @@ final class WPCMCP_Site_Settings {
 
 	private static function stored_integer( $value ) {
 		if ( is_int( $value ) ) { return $value; }
+		if ( '' === $value ) { return 0; }
 		if ( is_string( $value ) && preg_match( '/\A[0-9]+\z/', $value ) ) { return (int) $value; }
 		return -1;
 	}

@@ -61,6 +61,7 @@ function __( $s ) { return $s; }
 function esc_html__( $s ) { return $s; }
 function wp_kses_post( $s ) { return (string) $s; }
 function esc_url_raw( $s ) { return (string) $s; }
+function wp_specialchars_decode( $s, $q = ENT_NOQUOTES ) { return htmlspecialchars_decode( (string) $s, $q ); }
 function esc_html( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES ); }
 function absint( $v ) { return abs( (int) $v ); }
 function sanitize_text_field( $s ) { return trim( strip_tags( (string) $s ) ); }

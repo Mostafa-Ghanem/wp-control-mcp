@@ -16,6 +16,8 @@ final class WPCMCP_Astra_Settings {
 	const UNITS          = array( 'px', 'em', 'rem', 'vw' );
 	const LAYOUTS        = array( 'normal-width-container', 'narrow-width-container', 'full-width-container' );
 	const SIDEBARS       = array( 'default', 'left-sidebar', 'right-sidebar', 'no-sidebar' );
+	const SIZE_LIMITS    = array( 'px' => array( 1, 200 ), 'em' => array( 0.1, 20 ), 'rem' => array( 0.1, 20 ), 'vw' => array( 0.1, 25 ) );
+	const EXTRAS         = array( 'body-font-extras', 'headings-font-extras' );
 	const SETTINGS       = array(
 		'body-font-family', 'headings-font-family', 'body-font-weight', 'headings-font-weight',
 		'font-size-body', 'font-size-h1', 'font-size-h2', 'font-size-h3', 'font-size-h4', 'font-size-h5', 'font-size-h6',
@@ -91,26 +93,21 @@ final class WPCMCP_Astra_Settings {
 		$properties['ast-site-content-layout'] = array( 'type' => 'string', 'enum' => self::LAYOUTS );
 		$properties['site-content-width'] = array( 'type' => 'number', 'minimum' => 500, 'maximum' => 2500 );
 		foreach ( array( 'site-sidebar-layout', 'single-page-sidebar-layout', 'single-post-sidebar-layout', 'archive-post-sidebar-layout' ) as $key ) {
-			$properties[ $key ] = array( 'type' => 'string', 'enum' => self::SIDEBARS );
+			$properties[ $key ] = array( 'type' => 'string', 'enum' => self::sidebar_values( $key ) );
 		}
 		return array( 'type' => 'object', 'properties' => $properties, 'additionalProperties' => false );
 	}
 
+	/* Open on purpose: Astra and its importers also store values that this module does not write. */
 	private static function output_settings_schema() {
 		$properties = array();
-		foreach ( self::FONTS as $key ) { $properties[ $key ] = array( 'type' => array( 'string', 'null' ) ); }
-		foreach ( self::WEIGHTS as $key ) { $properties[ $key ] = array( 'type' => array( 'string', 'null' ) ); }
+		foreach ( array_diff( self::SETTINGS, self::RESPONSIVE ) as $key ) { $properties[ $key ] = array( 'type' => array( 'string', 'number', 'null' ) ); }
 		$responsive = array( 'type' => 'object', 'properties' => array(), 'additionalProperties' => false );
 		foreach ( self::DEVICES as $device ) {
 			$responsive['properties'][ $device ] = array( 'type' => array( 'number', 'string' ) );
-			$responsive['properties'][ $device . '-unit' ] = array( 'type' => 'string', 'enum' => self::UNITS );
+			$responsive['properties'][ $device . '-unit' ] = array( 'type' => array( 'string', 'number' ) );
 		}
 		foreach ( self::RESPONSIVE as $key ) { $properties[ $key ] = $responsive; }
-		$properties['body-font-extras.line-height'] = array( 'type' => array( 'number', 'string', 'null' ) );
-		$properties['headings-font-extras.line-height'] = array( 'type' => array( 'number', 'string', 'null' ) );
-		$properties['ast-site-content-layout'] = array( 'type' => array( 'string', 'null' ) );
-		$properties['site-content-width'] = array( 'type' => array( 'number', 'null' ) );
-		foreach ( array( 'site-sidebar-layout', 'single-page-sidebar-layout', 'single-post-sidebar-layout', 'archive-post-sidebar-layout' ) as $key ) { $properties[ $key ] = array( 'type' => array( 'string', 'null' ) ); }
 		return array( 'type' => 'object', 'properties' => $properties, 'required' => self::SETTINGS, 'additionalProperties' => false );
 	}
 
@@ -221,10 +218,14 @@ final class WPCMCP_Astra_Settings {
 					$path = array( $field, $part );
 					$leaves[ implode( '.', $path ) ] = array( 'path' => $path, 'value' => $part_value );
 				}
+				if ( ! self::valid_effective_sizes( $field, $value, $state ) ) { return self::error( 'wpcmcp_astra_settings_field_invalid', 'A font size is outside the range of its unit: px 1 to 200, em and rem 0.1 to 20, vw 0.1 to 25.', 400 ); }
 				continue;
 			}
 			if ( ! self::valid_control_value( $field, $value ) ) {
 				return self::error( 'wpcmcp_astra_settings_field_invalid', 'An Astra control value is invalid.', 400 );
+			}
+			if ( in_array( $field, array( 'body-font-extras.line-height', 'headings-font-extras.line-height' ), true ) && '' !== $value && ! in_array( self::line_height_unit( substr( $field, 0, -12 ) ), array( '', 'em' ), true ) ) {
+				return self::error( 'wpcmcp_astra_settings_line_height_unit', 'Astra uses a px or rem line height here, and this tool writes only ratios. Change the unit in the Customizer first.', 409 );
 			}
 			$path = self::path_for( $field );
 			$leaves[ $field ] = array( 'path' => $path, 'value' => $value );
@@ -257,6 +258,11 @@ final class WPCMCP_Astra_Settings {
 		$option = self::option_value();
 		if ( is_wp_error( $option ) ) { return $option; }
 		$merged = $option['exists'] ? $option['value'] : array();
+		// Astra merges its defaults per top-level key only, so a new group must be complete.
+		foreach ( $patch['leaves'] as $leaf ) {
+			$group = $leaf['path'][0];
+			if ( isset( $current['seeds'][ $group ] ) && ! array_key_exists( $group, $merged ) ) { $merged[ $group ] = $current['seeds'][ $group ]; }
+		}
 		foreach ( $patch['leaves'] as $leaf ) { self::set_path( $merged, $leaf['path'], $leaf['value'] ); }
 		$expected_option_hash = WPCMCP_Guard::state_hash( $merged );
 		update_option( 'astra-settings', $merged );
@@ -296,8 +302,15 @@ final class WPCMCP_Astra_Settings {
 			if ( $entry['exists'] ) { self::set_path( $merged, $path, $entry['value'] ); }
 			else { self::unset_path( $merged, $path ); }
 		}
+		// Drop a group that did not exist, unless someone has since changed one of its other values.
 		foreach ( $state['containers'] as $container => $existed ) {
-			if ( ! $existed && isset( $merged[ $container ] ) && is_array( $merged[ $container ] ) && ! $merged[ $container ] ) { unset( $merged[ $container ] ); }
+			if ( $existed || ! isset( $merged[ $container ] ) || ! is_array( $merged[ $container ] ) ) { continue; }
+			$seed   = isset( $state['seeds'][ $container ] ) ? $state['seeds'][ $container ] : array();
+			$edited = false;
+			foreach ( $merged[ $container ] as $key => $value ) {
+				if ( ! array_key_exists( $key, $seed ) || $seed[ $key ] !== $value ) { $edited = true; }
+			}
+			if ( ! $edited ) { unset( $merged[ $container ] ); }
 		}
 		$expected_exists = $state['option_exists'] || (bool) $merged;
 		if ( ! $expected_exists ) {
@@ -355,7 +368,7 @@ final class WPCMCP_Astra_Settings {
 		$managed = array();
 		foreach ( self::direct_paths() as $key => $path ) {
 			$entry = self::path_value( $raw, $path );
-			if ( $entry['exists'] && ! self::valid_existing_value( $key, $entry['value'] ) ) {
+			if ( $entry['exists'] && ! self::valid_existing_value( $entry['value'] ) ) {
 				return self::error( 'wpcmcp_astra_settings_store_unsupported', 'A managed Astra setting has an unsupported stored value.', 409 );
 			}
 			$managed[ $key ] = $entry;
@@ -364,18 +377,21 @@ final class WPCMCP_Astra_Settings {
 			foreach ( self::responsive_keys() as $part ) {
 				$key = $field . '.' . $part;
 				$entry = self::path_value( $raw, array( $field, $part ) );
-				if ( $entry['exists'] && ! self::valid_existing_responsive_value( $part, $entry['value'] ) ) {
+				if ( $entry['exists'] && ! self::valid_existing_value( $entry['value'] ) ) {
 					return self::error( 'wpcmcp_astra_settings_store_unsupported', 'A responsive Astra font setting has an unsupported stored value.', 409 );
 				}
 				$managed[ $key ] = $entry;
 			}
 		}
 		$containers = array();
-		foreach ( array_merge( self::RESPONSIVE, array( 'body-font-extras', 'headings-font-extras' ) ) as $container ) {
+		$seeds      = array();
+		$defaults   = is_callable( array( 'Astra_Theme_Options', 'defaults' ) ) ? Astra_Theme_Options::defaults() : array();
+		foreach ( array_merge( self::RESPONSIVE, self::EXTRAS ) as $container ) {
 			if ( array_key_exists( $container, $raw ) && ! is_array( $raw[ $container ] ) ) {
 				return self::error( 'wpcmcp_astra_settings_store_unsupported', 'A nested Astra option has an unsupported shape.', 409 );
 			}
 			$containers[ $container ] = array_key_exists( $container, $raw );
+			if ( ! $containers[ $container ] && is_array( $defaults ) && isset( $defaults[ $container ] ) && is_array( $defaults[ $container ] ) ) { $seeds[ $container ] = array_filter( $defaults[ $container ], 'is_scalar' ); }
 		}
 		return array(
 			'version'        => self::VERSION,
@@ -383,6 +399,7 @@ final class WPCMCP_Astra_Settings {
 			'option_hash'    => WPCMCP_Guard::state_hash( $option['exists'] ? $option['value'] : array( '__absent' => true ) ),
 			'managed'        => $managed,
 			'containers'     => $containers,
+			'seeds'          => $seeds,
 		);
 	}
 
@@ -427,34 +444,55 @@ final class WPCMCP_Astra_Settings {
 		if ( 'ast-site-content-layout' === $key ) { return is_string( $value ) && in_array( $value, self::LAYOUTS, true ); }
 		if ( 'site-content-width' === $key ) { return self::valid_number( $value, 500, 2500 ); }
 		if ( in_array( $key, array( 'site-sidebar-layout', 'single-page-sidebar-layout', 'single-post-sidebar-layout', 'archive-post-sidebar-layout' ), true ) ) {
-			return is_string( $value ) && in_array( $value, self::SIDEBARS, true );
+			return is_string( $value ) && in_array( $value, self::sidebar_values( $key ), true );
 		}
 		return false;
 	}
 
-	private static function valid_existing_value( $key, $value ) {
-		if ( in_array( $key, array( 'body-font-family', 'headings-font-family' ), true ) ) { return self::valid_font_family( $value, true ); }
-		if ( in_array( $key, self::WEIGHTS, true ) ) { return is_string( $value ) && in_array( $value, self::weight_values(), true ); }
-		if ( in_array( $key, array( 'body-font-extras.line-height', 'headings-font-extras.line-height' ), true ) ) { return self::valid_line_height( $value ); }
-		if ( 'ast-site-content-layout' === $key ) { return is_string( $value ) && in_array( $value, self::LAYOUTS, true ); }
-		if ( 'site-content-width' === $key ) { return self::valid_number( $value, 500, 2500 ); }
-		return is_string( $value ) && in_array( $value, self::SIDEBARS, true );
+	/* The global layout is what 'default' means for the others, so it cannot be 'default' itself. */
+	private static function sidebar_values( $key ) {
+		return 'site-sidebar-layout' === $key ? array_values( array_diff( self::SIDEBARS, array( 'default' ) ) ) : self::SIDEBARS;
+	}
+
+	/* Every size that the patch touches must fit the unit that it will have after the write. */
+	private static function valid_effective_sizes( $field, $patch, $state ) {
+		$now = static function ( $part ) use ( $field, $patch, $state ) {
+			if ( array_key_exists( $part, $patch ) ) { return $patch[ $part ]; }
+			$entry = $state['managed'][ $field . '.' . $part ];
+			if ( $entry['exists'] ) { return $entry['value']; }
+			return isset( $state['seeds'][ $field ][ $part ] ) ? $state['seeds'][ $field ][ $part ] : '';
+		};
+		foreach ( self::DEVICES as $device ) {
+			if ( ! array_key_exists( $device, $patch ) && ! array_key_exists( $device . '-unit', $patch ) ) { continue; }
+			$size = $now( $device );
+			$unit = $now( $device . '-unit' );
+			$unit = isset( self::SIZE_LIMITS[ $unit ] ) ? $unit : 'px';
+			if ( '' !== $size && ! self::valid_number( $size, self::SIZE_LIMITS[ $unit ][0], self::SIZE_LIMITS[ $unit ][1] ) ) { return false; }
+		}
+		return true;
+	}
+
+	private static function line_height_unit( $group ) {
+		$option = self::option_value();
+		$unit   = is_wp_error( $option ) ? array( 'value' => '' ) : self::path_value( $option['value'], array( $group, 'line-height-unit' ) );
+		return (string) $unit['value'];
+	}
+
+	/* Stored values may be outside the write rules (font weight 400 as a number, a % size, a px line height). They only have to be safe to show and to put back. */
+	private static function valid_existing_value( $value ) {
+		return is_int( $value ) || ( is_float( $value ) && is_finite( $value ) ) || ( is_string( $value ) && strlen( $value ) <= 1000 && 1 === preg_match( '/\A[^\x00-\x1F\x7F<>{};]*\z/u', $value ) );
 	}
 
 	private static function valid_responsive_value( $part, $value ) {
 		if ( in_array( $part, self::DEVICES, true ) ) {
-			return '' === $value || self::valid_number( $value, 1, 200 );
+			return '' === $value || self::valid_number( $value, 0.1, 200 );
 		}
 		$device = substr( $part, 0, -5 );
 		return in_array( $device, self::DEVICES, true ) && is_string( $value ) && in_array( $value, self::UNITS, true );
 	}
 
-	private static function valid_existing_responsive_value( $part, $value ) {
-		return self::valid_responsive_value( $part, $value );
-	}
-
-	private static function valid_font_family( $value, $stored = false ) {
-		return is_string( $value ) && ( '' === $value ? $stored : ( strlen( $value ) <= 80 && 1 === preg_match( '/\A[\p{L}\p{N} _\x27",.-]+\z/u', $value ) ) );
+	private static function valid_font_family( $value ) {
+		return is_string( $value ) && 1 === preg_match( '/\A[\p{L}\p{N} _\x27",.-]{1,80}\z/u', $value ) && 0 === substr_count( $value, "'" ) % 2 && 0 === substr_count( $value, '"' ) % 2;
 	}
 
 	private static function valid_line_height( $value ) {
@@ -530,25 +568,16 @@ final class WPCMCP_Astra_Settings {
 	}
 
 	private static function valid_snapshot( $state ) {
-		if ( ! is_array( $state ) || ! isset( $state['version'], $state['managed'], $state['containers'], $state['option_exists'], $state['option_hash'] ) || self::VERSION !== $state['version'] || ! is_bool( $state['option_exists'] ) || ! is_string( $state['option_hash'] ) || ! preg_match( '/\A[a-f0-9]{64}\z/', $state['option_hash'] ) || ! is_array( $state['managed'] ) || ! is_array( $state['containers'] ) ) { return false; }
+		if ( ! is_array( $state ) || ! isset( $state['version'], $state['managed'], $state['containers'], $state['seeds'], $state['option_exists'], $state['option_hash'] ) || self::VERSION !== $state['version'] || ! is_bool( $state['option_exists'] ) || ! is_string( $state['option_hash'] ) || ! preg_match( '/\A[a-f0-9]{64}\z/', $state['option_hash'] ) || ! is_array( $state['managed'] ) || ! is_array( $state['containers'] ) ) { return false; }
 		$want = array_keys( self::all_paths() );
 		if ( $want !== array_keys( $state['managed'] ) ) { return false; }
 		foreach ( $state['managed'] as $key => $entry ) {
-			if ( ! is_array( $entry ) || array( 'exists', 'value' ) !== array_keys( $entry ) || ! is_bool( $entry['exists'] ) || ( $entry['exists'] && ( ! is_scalar( $entry['value'] ) || ! self::valid_snapshot_value( $key, $entry['value'] ) ) ) || ( ! $entry['exists'] && null !== $entry['value'] ) ) { return false; }
+			if ( ! is_array( $entry ) || array( 'exists', 'value' ) !== array_keys( $entry ) || ! is_bool( $entry['exists'] ) || ( $entry['exists'] && ! self::valid_existing_value( $entry['value'] ) ) || ( ! $entry['exists'] && null !== $entry['value'] ) ) { return false; }
 		}
-		$containers = array_merge( self::RESPONSIVE, array( 'body-font-extras', 'headings-font-extras' ) );
+		$containers = array_merge( self::RESPONSIVE, self::EXTRAS );
 		if ( array_keys( $state['containers'] ) !== $containers ) { return false; }
 		foreach ( $state['containers'] as $exists ) { if ( ! is_bool( $exists ) ) { return false; } }
-		return true;
-	}
-
-	private static function valid_snapshot_value( $key, $value ) {
-		if ( false !== strpos( $key, '.' ) ) {
-			$parts = explode( '.', $key );
-			if ( in_array( $parts[0], self::RESPONSIVE, true ) ) { return self::valid_existing_responsive_value( $parts[1], $value ); }
-			return self::valid_existing_value( $key, $value );
-		}
-		return self::valid_existing_value( $key, $value );
+		return is_array( $state['seeds'] ) && ! array_diff( array_keys( $state['seeds'] ), $containers ) && array() === array_filter( $state['seeds'], static function ( $seed ) { return ! is_array( $seed ); } );
 	}
 
 	private static function all_paths() {
@@ -589,6 +618,11 @@ final class WPCMCP_Astra_Settings {
 	}
 
 	private static function refresh_astra() {
+		// refresh() alone would reuse the copy of the option that Astra read earlier in this request.
+		if ( property_exists( 'Astra_Theme_Options', 'astra_options' ) ) {
+			$property = new ReflectionProperty( 'Astra_Theme_Options', 'astra_options' );
+			if ( $property->isPublic() && $property->isStatic() ) { Astra_Theme_Options::$astra_options = null; }
+		}
 		try { Astra_Theme_Options::refresh(); } catch ( Throwable $error ) { return self::error( 'wpcmcp_astra_settings_refresh_failed', 'Astra settings could not refresh its in-process option cache.', 500 ); }
 		return true;
 	}
