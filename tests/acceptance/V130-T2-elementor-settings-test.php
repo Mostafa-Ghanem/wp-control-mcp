@@ -299,6 +299,7 @@ namespace {
 		'menu that does not exist'  => array( array( 'menu' => 'gone' ), T2_INVALID ),
 		'bad responsive value'      => array( array( 'align_items_mobile' => 'diagonal' ), T2_INVALID ),
 		'bad color'                 => array( array( 'color_menu_item' => 'expression(1)' ), T2_INVALID ),
+		'option that the installed widget lacks' => array( array( 'pointer' => 'double-line' ), T2_INVALID ),
 		'unbounded font size'       => array( array( 'menu_typography_font_size' => array( 'unit' => 'px', 'size' => 100000 ) ), T2_INVALID ),
 	) as $label => $case ) {
 		t2_refused( "edit: $label", array( t2_up( 'nav0001', $case[0] ) ), $case[1] );

@@ -43,7 +43,12 @@ $GLOBALS['t3_menus'] = array(
 	'seen_set_calls'      => array(),
 	'ignore_set'          => false,
 	'native_auth_allowed' => true,
+	'broken_groups'       => array(), // trids whose group read returns nothing
+	'current_lang'        => 'en',
+	'seen_langs'          => array(),
 );
+add_filter( 'wpml_current_language', static function () { return $GLOBALS['t3_menus']['current_lang']; } );
+add_action( 'wpml_switch_language', static function ( $code ) { $GLOBALS['t3_menus']['current_lang'] = null === $code ? 'en' : $code; } );
 
 function t3_add_nav_menu( $term_id, $tt_id, $name, $slug, $taxonomy = 'nav_menu' ) {
 	$GLOBALS['wps']['menus'][ (int) $term_id ] = (object) array(
@@ -106,6 +111,7 @@ add_filter(
 	static function ( $trid, $element_id, $element_type ) {
 		$GLOBALS['t3_menus']['seen_trid_ids'][]   = (int) $element_id;
 		$GLOBALS['t3_menus']['seen_trid_types'][] = (string) $element_type;
+		$GLOBALS['t3_menus']['seen_langs'][]      = $GLOBALS['t3_menus']['current_lang'];
 		if ( 'tax_nav_menu' !== $element_type ) {
 			return null;
 		}
@@ -117,7 +123,7 @@ add_filter(
 add_filter(
 	'wpml_get_element_translations',
 	static function ( $rows, $trid, $element_type ) {
-		if ( 'tax_nav_menu' !== $element_type ) {
+		if ( 'tax_nav_menu' !== $element_type || in_array( (int) $trid, $GLOBALS['t3_menus']['broken_groups'], true ) ) {
 			return array();
 		}
 		$out = array();
@@ -302,6 +308,54 @@ check( 'unassigned menu links when native absence-restore is available', ! is_wp
 $rb_un_dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $app_un['checkpoint_id'], 'dry_run' => true ) );
 $rb_un = call( 'checkpoint-restore', array( 'checkpoint_id' => $app_un['checkpoint_id'], 'confirm' => true, 'expected_state_hash' => $rb_un_dry['state_hash'] ) );
 check( 'manual restore removes assignment back to unassigned', ! is_wp_error( $rb_un ) && true === $rb_un['applied'] && ! isset( $GLOBALS['t3_menus']['wpml'][1040] ), $rb_un );
+
+/* 11b. WPML swaps a menu for its translation in the current language, so menus are read with all languages on. */
+check( 'menus are read in all languages and the language is put back', array( 'all' ) === array_values( array_unique( $GLOBALS['t3_menus']['seen_langs'] ) ) && 'en' === $GLOBALS['t3_menus']['current_lang'], array_unique( $GLOBALS['t3_menus']['seen_langs'] ) );
+
+/* 11c. A menu that is already in the source group is not standalone, so its language is not changed. */
+$before = $GLOBALS['t3_menus']['wpml'];
+$r = call( 'wpml-menu-link', array( 'source_menu_id' => 11, 'menu_id' => 10, 'language' => 'ar', 'dry_run' => true ) );
+check( 'the original of a group cannot be relabelled through its translation', 'wpcmcp_wpml_menu_group_conflict' === code( $r ), $r );
+
+/* 11d. A group that cannot be read is not taken for an empty one. */
+$GLOBALS['t3_menus']['broken_groups'] = array( 702 );
+$r = call( 'wpml-menu-link', array( 'source_menu_id' => 10, 'menu_id' => 31, 'language' => 'ar', 'dry_run' => true ) );
+check( 'an unreadable target group is refused', 'wpcmcp_wpml_menu_group_unavailable' === code( $r ), $r );
+$GLOBALS['t3_menus']['broken_groups'] = array( 700 );
+$r = call( 'wpml-menu-link', array( 'source_menu_id' => 10, 'menu_id' => 20, 'language' => 'fr', 'dry_run' => true ) );
+check( 'an unreadable source group is refused', 'wpcmcp_wpml_menu_group_unavailable' === code( $r ), $r );
+$GLOBALS['t3_menus']['broken_groups'] = array();
+check( 'refused links changed nothing', $before === $GLOBALS['t3_menus']['wpml'] );
+
+/* 11e. A link can be undone after a later link into the same group and after an edit of the menu items. */
+t3_add_nav_menu( 70, 1070, 'Solo EN', 'solo-en' );
+t3_add_nav_menu( 71, 1071, 'Solo FR', 'solo-fr' );
+t3_set_wpml_menu( 1070, 710, 'en', null );
+t3_set_wpml_menu( 1071, 711, 'fr', null );
+$ids = array();
+foreach ( array( 20 => 'ar', 71 => 'fr' ) as $menu => $language ) {
+	$in  = array( 'source_menu_id' => 70, 'menu_id' => $menu, 'language' => $language );
+	$dry = call( 'wpml-menu-link', $in + array( 'dry_run' => true ) );
+	$r   = call( 'wpml-menu-link', $in + array( 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+	$ids[ $menu ] = is_wp_error( $r ) ? 0 : $r['checkpoint_id'];
+}
+t3_add_menu_item( 20, 904, 'اتصل بنا', 2 );
+$dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $ids[20], 'dry_run' => true ) );
+$r   = call( 'checkpoint-restore', array( 'checkpoint_id' => $ids[20], 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+check( 'the first of two links can be undone', ! is_wp_error( $r ) && 701 === $GLOBALS['t3_menus']['wpml'][1020]['trid'], $r );
+check( 'the later link and the new item stay', 710 === $GLOBALS['t3_menus']['wpml'][1071]['trid'] && 2 === count( $GLOBALS['wps']['menu_items'][20] ) );
+
+/* 11f. A restore that also changes theme locations is undone and reported. */
+$in  = array( 'source_menu_id' => 70, 'menu_id' => 20, 'language' => 'ar' );
+$dry = call( 'wpml-menu-link', $in + array( 'dry_run' => true ) );
+$r   = call( 'wpml-menu-link', $in + array( 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+$cp  = is_wp_error( $r ) ? 0 : $r['checkpoint_id'];
+$dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'dry_run' => true ) );
+add_action( 'wpml_set_element_language_details', static function () { if ( ! empty( $GLOBALS['t3_menus']['break_locations'] ) ) { $GLOBALS['t3_menus']['break_locations'] = false; $GLOBALS['wps']['locations'] = array(); } } );
+$GLOBALS['t3_menus']['break_locations'] = true;
+$r   = call( 'checkpoint-restore', array( 'checkpoint_id' => $cp, 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+check( 'a restore that changes theme locations fails', 'wpcmcp_write_failed' === code( $r ) && 'wpcmcp_wpml_menu_restore_side_effect' === err( $r, 'cause' ), $r );
+$GLOBALS['wps']['locations'] = array( 'primary' => 10, 'mobile' => 20 );
 
 /* 12. Guardrails: menus area blocks both wpml-menu-link and checkpoint-restore; malformed resource ID fails closed. */
 check( 'malformed resource ID fails closed in guardrail_resource_targets', null === WPCMCP_Guardrail_Targets::resource( 'wpml_menu_translation', 'not-valid' ) );

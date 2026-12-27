@@ -371,6 +371,32 @@ $failed = call( 'wpml-string-translate', array( 'string_id' => 101, 'language' =
 $GLOBALS['t3_st']['ignore_write'] = false;
 check( 'failed write reports rollback and preserves prior translation', 'wpcmcp_write_failed' === code( $failed ) && true === err( $failed, 'rolled_back' ) && 'وفر 50% الآن!' === $GLOBALS['t3_st']['translations']['101:ar']['value'], $failed );
 
+/* 12b. A stored value that the tool would not accept from a client still comes back exactly on a manual restore. */
+foreach ( array( 'markup' => '<b>غامق</b> <a href="/x">x</a>', 'empty' => '', 'long' => str_repeat( 'ab ', 2000 ) ) as $label => $stored ) {
+	t3_st_set_translation_raw( 102, 'ar', $stored, 3 );
+	$dry = call( 'wpml-string-translate', array( 'string_id' => 102, 'language' => 'ar', 'value' => 'نص', 'dry_run' => true ) );
+	$upd = call( 'wpml-string-translate', array( 'string_id' => 102, 'language' => 'ar', 'value' => 'نص', 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+	$dry = call( 'checkpoint-restore', array( 'checkpoint_id' => $upd['checkpoint_id'], 'dry_run' => true ) );
+	$rb  = call( 'checkpoint-restore', array( 'checkpoint_id' => $upd['checkpoint_id'], 'confirm' => true, 'expected_state_hash' => $dry['state_hash'] ) );
+	check( "manual restore returns a stored $label value exactly", ! is_wp_error( $rb ) && $stored === $GLOBALS['t3_st']['translations']['102:ar']['value'] && 3 === $GLOBALS['t3_st']['translations']['102:ar']['status'], $rb );
+}
+
+/* A NULL value (a string sent to a translator) cannot be written back through the native API, so it is refused first. */
+$GLOBALS['t3_st']['translations']['102:ar']['value'] = null;
+$writes = $GLOBALS['t3_st']['write_calls'];
+$r = call( 'wpml-string-translate', array( 'string_id' => 102, 'language' => 'ar', 'value' => 'نص', 'dry_run' => true ) );
+check( 'a translation row without a value is refused before writing', 'wpcmcp_wpml_st_rollback_unavailable' === code( $r ) && $writes === $GLOBALS['t3_st']['write_calls'], $r );
+
+/* The schema counts characters, so the callback must too: Arabic takes two bytes per letter. Called directly, as the schema stub counts bytes. */
+$r = WPCMCP_WPML_Strings::translate_string( array( 'string_id' => 101, 'language' => 'ar', 'value' => str_repeat( 'ع', 4096 ), 'dry_run' => true ) );
+check( 'a value of 4096 Arabic letters is accepted', ! is_wp_error( $r ), $r );
+$r = WPCMCP_WPML_Strings::translate_string( array( 'string_id' => 101, 'language' => 'ar', 'value' => str_repeat( 'ع', 4097 ), 'dry_run' => true ) );
+check( 'the callback refuses 4097 letters', 'wpcmcp_wpml_string_value_invalid' === code( $r ), $r );
+$r = WPCMCP_WPML_Strings::search_strings( array( 'text' => str_repeat( 'ع', 200 ) ) );
+check( 'a filter of 200 Arabic letters is accepted', ! is_wp_error( $r ), $r );
+$r = WPCMCP_WPML_Strings::search_strings( array( 'text' => str_repeat( 'ع', 201 ) ) );
+check( 'the callback refuses a filter of 201 letters', 'wpcmcp_wpml_string_input_invalid' === code( $r ), $r );
+
 /* 13. Guardrails: strings are site-wide; front_page/post/post_type rules block both apply and manual restore; malformed resource ID fails closed. */
 check( 'malformed resource ID fails closed in guardrail_resource_targets', null === WPCMCP_Guardrail_Targets::resource( 'wpml_string_translation', 'bad-id' ) );
 wps_post( 55, array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Front' ) );
